@@ -9,6 +9,9 @@
 **StaffMatch Horizon (`staff-matching-framework`)** は、人材派遣・紹介予定派遣業務システムをマルチテナント SaaS として Azure 上に構築・運用するための次世代リファレンスフレームワークです。  
 先行実装（[`rioriost/staff-matching`](https://github.com/rioriost/staff-matching)）の知見と [`rioriost/edi-sample`](https://github.com/rioriost/edi-sample) における **Lean 4 定理証明支援系を用いた品質保証** を融合し、GA となった **Azure HorizonDB** を単なるデータストアではなく**アーキテクチャの核（Architectural Core）**として再設計・実装しています。
 
+![StaffMatch Horizon — Azure Container Apps デプロイ後のオペレーター画面](./images/UI.webp)
+*▲ 本フレームワークを Azure 上へデプロイし、Azure Container Apps のエンドポイント URL をブラウザで開くと表示されるメイン画面（左カラム：求人案件検索・一覧、中央カラム：5軸レーダー比較＆マッチング候補人材一覧、右カラム：ドアツードア通勤経路マップ・派遣先評価履歴・推薦/スカウト操作）*
+
 ---
 
 ## 1. フレームワークの概要とロールモデル
@@ -191,7 +194,14 @@ az containerapp update \
   --name "$APP_NAME" \
   --resource-group "$RG_NAME" \
   --image "${ACR_NAME}.azurecr.io/staff-matching-api-bff:latest"
+
+# 3. デプロイされた Container Apps の URL を確認
+azd env get-value SERVICE_API_BFF_URI
 ```
+
+デプロイ完了後、出力された **Azure Container Apps の URL（`SERVICE_API_BFF_URI`）** をブラウザで開くと、以下のオペレーター向けマッチング業務コンソール画面が表示されます（画面最上部のトグルスイッチで「デモモード ON / OFF」を切り替え可能です）。
+
+![Azure Container Apps を開いた際の画面 (images/UI.webp)](./images/UI.webp)
 
 ---
 
