@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StaffMatch Horizon — 次世代人材派遣マルチテナントSaaS基盤 (Azure HorizonDB + Lean 4 + Fabric IQ)</title>
+  <link rel="stylesheet" href="/styles.css?v=20261209-10" />
+</head>
+<body>
+  <header class="top-appbar" role="banner">
+    <div class="brand-cluster">
+      <div class="brand-logo" aria-hidden="true">SM</div>
+      <div>
+        <div class="brand-title-row">
+          <h1 class="brand-title">StaffMatch Horizon</h1>
+          <span class="badge badge-lean demo-only" title="Lean 4.15.0 定理証明済">Lean 4 Verified (0 sorry)</span>
+          <span class="badge badge-tags demo-only" title="組織ポリシー自動停止防止タグ適用済">SecurityControl=Ignore | CostControl=Ignore</span>
+        </div>
+        <p class="brand-subtitle demo-only">Azure HorizonDB (DiskANN + Apache AGE + PostGIS + FORCE RLS) × Rust Parallel MCMF × Microsoft Fabric IQ</p>
+        <p class="brand-subtitle operator-only">人材派遣・紹介予定派遣 案件検索＆マッチング業務コンソール</p>
+      </div>
+    </div>
+
+    <div class="context-controls" aria-label="表示モード・テナント・オペレーター切替">
+      <div class="ctrl-field demo-toggle-field">
+        <span class="ctrl-label">画面表示モード (PoC / 実務切替)</span>
+        <label class="demo-switch-wrap" for="demo-mode-toggle" title="デモ:OFF にすると技術解説を非表示にし、オペレーターが実務で使う情報のみを表示します">
+          <input id="demo-mode-toggle" type="checkbox" checked aria-label="デモモード ON/OFF トグル" />
+          <span class="demo-switch-slider"></span>
+          <span id="demo-mode-status-label" class="demo-switch-text">デモ: ON (解説表示)</span>
+        </label>
+      </div>
+      <label class="ctrl-field">
+        <span class="ctrl-label">契約テナント (人材派遣企業 5社)</span>
+        <select id="tenant-select" aria-label="契約テナント選択"></select>
+      </label>
+      <label class="ctrl-field">
+        <span class="ctrl-label">担当オペレーター (各社5名)</span>
+        <select id="operator-select" aria-label="操作オペレーター選択"></select>
+      </label>
+      <label class="ctrl-field">
+        <span class="ctrl-label">RBAC ロール (個人情報表示権限)</span>
+        <select id="role-select" aria-label="RBACロール選択">
+          <option value="Operator">Operator (一般オペレーター / 初期マスク)</option>
+          <option value="BranchManager">BranchManager (拠点長 / 連絡先開示)</option>
+          <option value="ComplianceOfficer">ComplianceOfficer (法務統括 / 全項目開示)</option>
+          <option value="SecurityAdmin">SecurityAdmin (システム管理 / 個人情報非表示)</option>
+          <option value="FabricAnalyticsReader">FabricAnalyticsReader (統計分析 / 匿名化)</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <nav class="workspace-tabs" role="tablist" aria-label="メイン業務ワークスペース切替">
+    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="matching">
+      <span class="tab-step">1</span>
+      <div>
+        <strong>求人案件検索 → 案件選択 → マッチング人材選定</strong>
+        <small>1,000案件検索・500名候補マッチング・通勤経路・紹介手続</small>
+      </div>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="fabric-copilot">
+      <span class="tab-step">2</span>
+      <div>
+        <strong>定着率分析 &amp; AI アシスタント</strong>
+        <small>オペレーター別実績比較・スカウト文面作成支援</small>
+      </div>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="security-pii">
+      <span class="tab-step">3</span>
+      <div>
+        <strong>登録スタッフ一覧・個人情報開示履歴</strong>
+        <small>ロール別連絡先確認・開示ログ監査</small>
+      </div>
+    </button>
+    <button class="tab-btn demo-only" role="tab" aria-selected="false" data-tab="saas-admin">
+      <span class="tab-step">4</span>
+      <div>
+        <strong>SaaS 統制・Wasm拡張・初期データ</strong>
+        <small>Deployment Stamps/RLS・法令マスタ</small>
+      </div>
+    </button>
+  </nav>
+
+  <main class="main-container">
+    <section class="onboarding-strip" aria-label="クイック操作ガイド">
+      <div class="guide-pill demo-only">
+        <strong>オペレーター業務フロー:</strong>
+        <span>① 左ペインで<b>求人案件（各社1,000件）を検索・フィルタ</b>し案件カードをクリック</span>
+        <span>→ ② 中央ペインに<b>選択案件に対するマッチング人材（母集団500名）</b>が表示（5軸レーダー比較・ピン留め・理由評価で <code>w_u</code> 即時学習）</span>
+        <span>→ ③ 右ペインで候補者の<b>公開通勤経路マップ・過去就業評価・客観エビデンス・派遣/紹介手続</b>を実施</span>
+      </div>
+      <div id="status-toast" class="status-toast" role="status" aria-live="polite">準備完了 — HorizonDB &amp; Lean 4 Guard 稼働中</div>
+    </section>
+
+    <!-- TAB 1: OPERATOR CORE WORKFLOW (JOB SEARCH -> SELECT JOB -> MATCHED STAFF -> DEEP DIVE & LIFECYCLE) -->
+    <section id="tab-matching" class="tab-panel active" role="tabpanel">
+      <div class="operator-workbench-grid">
+        <!-- LEFT PANE: STEP 1 - JOB SEARCH, FILTER & SELECTION + OPERATOR WEIGHTS -->
+        <aside id="job-search-pane" class="sidebar-card">
+          <div class="card-header">
+            <h2>① 求人案件の検索・選択</h2>
+            <span class="badge badge-tags" id="job-count-badge">0件</span>
+          </div>
+          <p class="card-desc demo-only">
+            キーワード・契約形態（通常派遣／紹介予定派遣）・募集状態・職種で求人案件を絞り込み、マッチング対象とする案件を選択してください。
+          </p>
+
+          <div class="job-filter-box" role="search" aria-label="求人案件検索フィルタ">
+            <input
+              id="job-search-q"
+              type="text"
+              placeholder="キーワード検索 (例: Rust, 経理, 貿易, 看護師, CAD, 新宿)"
+              aria-label="求人検索キーワード"
+            />
+            <div class="filter-row-2col">
+              <select id="job-filter-business-type" aria-label="契約形態フィルタ">
+                <option value="all">形態: すべて</option>
+                <option value="dispatch">通常派遣</option>
+                <option value="placement">紹介予定派遣</option>
+              </select>
+              <select id="job-filter-status" aria-label="募集状態フィルタ">
+                <option value="open" selected>状態: 募集中</option>
+                <option value="all">状態: すべて (1,000件)</option>
+                <option value="closed">状態: 終了のみ</option>
+              </select>
+            </div>
+            <div class="filter-row-full">
+              <select id="job-filter-occupation" aria-label="職種カテゴリフィルタ">
+                <option value="">職種: すべて (全12職種カテゴリ)</option>
+                <option value="ISCO-2512">IT・システム開発・クラウド (ISCO-2512)</option>
+                <option value="ISCO-2511">データサイエンス・AI・BI (ISCO-2511)</option>
+                <option value="ISCO-2522">インフラ・ネットワーク・SRE (ISCO-2522)</option>
+                <option value="ISCO-4110">一般事務・営業事務・OAクラーク (ISCO-4110)</option>
+                <option value="ISCO-3313">経理・財務・英文経理 (ISCO-3313)</option>
+                <option value="ISCO-3331">貿易事務・国際物流・通関 (ISCO-3331)</option>
+                <option value="ISCO-4416">人事・労務・法務・総務 (ISCO-4416)</option>
+                <option value="ISCO-2221">看護師・臨床開発(CRC)・健診 (ISCO-2221)</option>
+                <option value="ISCO-2262">薬剤師・医薬情報(DI)・PV (ISCO-2262)</option>
+                <option value="ISCO-3118">機械設計・3D-CAD・BIM (ISCO-3118)</option>
+                <option value="ISCO-3116">化学分析・研究開発・品質管理 (ISCO-3116)</option>
+                <option value="ISCO-2431">Webマーケ・UI/UX・CS (ISCO-2431)</option>
+                <option value="建設">建設作業 (派遣法第4条禁止検証)</option>
+              </select>
+            </div>
+            <div class="filter-action-row">
+              <button id="btn-search-jobs" class="btn btn-primary" type="button">🔍 案件を検索</button>
+              <button id="btn-reset-jobs" class="btn btn-secondary" type="button">条件リセット</button>
+            </div>
+          </div>
+
+          <div id="job-pagination-bar" class="job-pagination-bar" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div id="job-list-sidebar" class="job-mini-list" role="listbox" aria-label="求人案件リスト"></div>
+
+          <div id="operator-weights-section" class="demo-only">
+            <div class="divider"></div>
+            <div class="card-header">
+              <h3>オペレーター評価重み (<code>w_u</code>)</h3>
+              <span class="pill-accent" id="op-retention-badge">6ヶ月定着率: 94.2%</span>
+            </div>
+            <p class="card-desc">
+              候補者カードでの採否・理由フィードバックにより5軸の重み（500bp〜3000bp）を自動学習し、選択中案件の候補者順位へ即時反映します（<code>INV-LEARN-04</code>）。
+            </p>
+            <div id="weight-bars-container" class="weight-bars"></div>
+          </div>
+        </aside>
+
+        <!-- CENTER PANE: STEP 2 - SELECTED JOB HEADER + RADAR COMPARISON + MATCHED CANDIDATES -->
+        <div id="job-candidates-pane" class="proposals-column">
+          <!-- Selected Job Summary Banner -->
+          <div id="selected-job-detail" class="card selected-job-banner"></div>
+
+          <!-- 5-Axis Radar Comparison & Candidate Summary Toolbar -->
+          <div class="card radar-comparison-card">
+            <div class="section-toolbar" style="margin-bottom:8px">
+              <div>
+                <h2 id="center-section-title">② 選択案件に対するマッチング人材比較・5軸レーダー</h2>
+                <p class="toolbar-sub demo-only">
+                  DiskANN ベクトル検索 × Apache AGE 資格・実績グラフ × PostGIS 通勤圏 × オペレーター個人重み <code>w_u</code> × Wasm テナント拡張
+                </p>
+              </div>
+              <div class="recalc-toolbar-actions">
+                <label class="checkbox-label" style="font-size:12.5px;font-weight:600">
+                  <input id="toggle-show-ineligible" type="checkbox" checked />
+                  条件外・法令除外候補も表示
+                </label>
+                <span id="recalc-status-badge" class="badge badge-lean">初回計算済</span>
+                <button id="btn-refresh-proposals" class="btn btn-primary" type="button">🔄 マッチング再計算</button>
+              </div>
+            </div>
+
+            <div id="candidates-summary-bar" class="candidates-kpi-strip"></div>
+            <div id="global-mcmf-banner" class="demo-only" style="margin-bottom:10px"></div>
+
+            <div class="radar-layout demo-only">
+              <div class="radar-svg-wrap">
+                <svg id="candidate-radar-svg" viewBox="0 0 300 250" role="img" aria-label="候補者5軸比較レーダーチャート"></svg>
+              </div>
+              <div class="radar-legend-wrap">
+                <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;color:#1e3a8a">
+                  上位適格候補 5軸スコア比較（クリックで右ペイン詳細切替）
+                </div>
+                <div id="radar-legend" class="radar-legend-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Candidate Pagination Bar (10 / 20 / 50 per page) -->
+          <div id="candidate-pagination-bar" class="candidate-pagination-bar"></div>
+
+          <!-- Matched Candidate List for Selected Job -->
+          <div id="proposals-container" class="proposals-list"></div>
+        </div>
+
+        <!-- RIGHT PANE: STEP 3 - CANDIDATE DEEP-DIVE (PUBLIC COMMUTE MAP, EMPLOYMENT HISTORY, EVIDENCE, LIFECYCLE) -->
+        <aside id="candidate-detail-pane" class="sidebar-card candidate-deepdive-card">
+          <div class="card-header">
+            <h2>③ 候補人材詳細・通勤経路・紹介手続</h2>
+            <span class="badge badge-lean" id="selected-candidate-badge">候補者選択中</span>
+          </div>
+          <div id="candidate-deepdive-header" class="deepdive-profile-box"></div>
+
+          <div class="divider"></div>
+          <h3>🗺️ 通勤経路・所要時間マップ</h3>
+          <p class="card-desc demo-only">
+            精確な自宅住所（Class B PII）を秘匿したまま、居住エリア代表点から乗換駅・派遣先事業所までの経路と通勤負荷を可視化します。
+          </p>
+          <div class="commute-map-box">
+            <svg id="commute-map-svg" viewBox="0 0 360 190" role="img" aria-label="公開通勤経路マップ"></svg>
+            <div id="commute-route-summary" class="commute-meta-text"></div>
+          </div>
+
+          <div class="divider"></div>
+          <h3>📋 過去の派遣就業履歴・派遣先評価</h3>
+          <div id="candidate-employment-history" class="job-mini-list"></div>
+
+          <div class="divider"></div>
+          <h3>📎 スキル・資格確認記録</h3>
+          <p class="card-desc demo-only">
+            主観的・差別的記述を排し、客観的に検証可能な事実（資格証確認・勤怠実績・スキル検証結果）のみを記録します。
+          </p>
+          <div id="candidate-evidence-list" class="job-mini-list"></div>
+          <form id="add-evidence-form" class="evidence-form">
+            <div class="filter-row-2col">
+              <select id="evidence-kind-select" aria-label="エビデンス種別">
+                <option value="skill_verification">種別: スキル検証</option>
+                <option value="attendance_record">種別: 勤怠実績</option>
+                <option value="qualification_check">種別: 資格証確認</option>
+                <option value="work_fact">種別: 業務実績事実</option>
+              </select>
+              <select id="evidence-source-select" aria-label="情報源">
+                <option value="skill_sheet">出典: スキルシート</option>
+                <option value="qualification_cert">出典: 資格証明書</option>
+                <option value="authorized_reference">出典: 就業先記録</option>
+              </select>
+            </div>
+            <div class="input-action-row">
+              <input id="evidence-note-input" type="text" placeholder="客観的事実メモ (例: コード審査合格)" required />
+              <button type="submit" class="btn btn-secondary">＋ 追記</button>
+            </div>
+          </form>
+
+          <div class="divider"></div>
+          <h3>🤝 派遣・紹介予定派遣 選考手続</h3>
+          <p class="card-desc demo-only">
+            選択中の案件×候補者ペアを「候補選定済」として登録し、契約形態に応じたコンプライアンス制御下でステータスを進めます（通常派遣では派遣法第26条第6項により派遣先事前面談を自動ブロック）。
+          </p>
+          <div class="input-action-row" style="margin-bottom:10px">
+            <input id="intro-note-input" type="text" placeholder="選定コメント (例: 5軸総合1位)" />
+            <button id="btn-create-intro" type="button" class="btn btn-primary">候補選定に登録</button>
+          </div>
+          <div id="introductions-list" class="job-mini-list"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: FABRIC IQ / M365 COPILOT NL ANALYTICS & AI OPERATOR COPILOT -->
+    <section id="tab-fabric-copilot" class="tab-panel" role="tabpanel">
+      <div class="grid-two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>Microsoft Fabric / Fabric IQ × M365 Copilot 自然言語データ解析</h2>
+            <span class="badge badge-lean">K-匿名性 (k≥5) &amp; PII自動遮断</span>
+          </div>
+          <p class="card-desc">
+            HorizonDB から OneLake へゼロETLミラーリングされた DirectLake セマンティックモデルに対し、自然言語で高度な定着率・要因分析を実行します。
+          </p>
+          <div class="prompt-box">
+            <label for="fabric-question-input" class="ctrl-label">M365 Copilot / Fabric IQ 分析プロンプト</label>
+            <textarea id="fabric-question-input" rows="2">オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください</textarea>
+            <div class="prompt-actions">
+              <button id="btn-run-fabric-iq" class="btn btn-primary">Fabric IQ 定着率＆原因分析を実行</button>
+            </div>
+          </div>
+          <div id="fabric-iq-result" class="analysis-output"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>AI オペレーター業務支援 Copilot</h2>
+            <span class="pill-accent">PII スクラブ済推論</span>
+          </div>
+          <p class="card-desc">
+            自然言語での検索条件構造化、マッチング提案の根拠解説、スカウト文面＆就業条件明示書（派遣法第34条）ドラフト生成をワンクリックで支援します。
+          </p>
+          <div class="copilot-mode-bar">
+            <button class="btn btn-secondary copilot-mode-btn active" data-mode="query_parse">① 自然言語→検索条件変換</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="proposal_explain">② スコア・労務根拠解説</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="scout_draft">③ スカウト＆明示書生成</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="onboarding_guide">④ システム操作ガイド</button>
+          </div>
+          <div class="prompt-box">
+            <label for="copilot-prompt-input" class="ctrl-label">オペレーター指示テキスト</label>
+            <input id="copilot-prompt-input" type="text" value="東京駅から通勤40分以内で、RustとAzure設計経験があり残業月30時間以内の候補者を探して" />
+            <div class="prompt-actions">
+              <button id="btn-run-copilot" class="btn btn-primary">AI Copilot 実行</button>
+            </div>
+          </div>
+          <div id="copilot-assist-result" class="analysis-output"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ZERO-TRUST PII PROTECTION & SHA-256 AUDIT HASH CHAIN -->
+    <section id="tab-security-pii" class="tab-panel" role="tabpanel">
+      <div class="grid-two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>人材データストア PII アクセス制御（テナント内ロール分離＆大量窃取防止）</h2>
+            <span class="badge badge-lean">INV-TENANT-01 &amp; INV-PII-02</span>
+          </div>
+          <p class="card-desc">
+            一覧取得時は <strong>Class A（マイナンバー・口座）</strong> および <strong>Class B（氏名・電話番号・住所）</strong> をデフォルトでマスキング。開示操作は RBAC ロール・JIT 承認チケット・<strong>15分間20件の Token Bucket Velocity 上限</strong>で保護されます。
+          </p>
+          <div class="jit-bar">
+            <label class="ctrl-field">
+              <span class="ctrl-label">JIT 承認チケット番号（ComplianceOfficer / Class A 復号用）</span>
+              <input id="jit-ticket-input" type="text" value="JIT-2026-8841" />
+            </label>
+            <label class="ctrl-field">
+              <span class="ctrl-label">開示業務理由（監査ログ記録必須）</span>
+              <input id="pii-reason-input" type="text" value="内定後面談連絡および就業条件明示書送付のため" />
+            </label>
+          </div>
+          <div id="staff-pii-list" class="staff-card-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>改ざん検知 SHA-256 監査ハッシュチェーン &amp; Sentinel 連携</h2>
+            <span id="audit-integrity-badge" class="badge badge-lean">Chain Integrity: VERIFIED</span>
+          </div>
+          <p class="card-desc">
+            すべての PII 開示試行（許可・拒否とも）は直前レコードのハッシュ値 <code>prev_hash</code> を連結した SHA-256 ハッシュチェーンとして記録され、閾値超過時は Microsoft Sentinel へ即時通知されます。
+          </p>
+          <div id="audit-chain-list" class="audit-log-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SAAS CONTROL PLANE, WASM PLUGINS & BUNDLED MASTER DATA -->
+    <section id="tab-saas-admin" class="tab-panel" role="tabpanel">
+      <div class="grid-two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>SaaS 事業者コントロールプレーン（テナント分離・性能・セキュリティ監視）</h2>
+            <span class="badge badge-tags">azd + Bicep Deployment Stacks</span>
+          </div>
+          <div id="saas-metrics-summary" class="kpi-grid"></div>
+
+          <div class="divider"></div>
+          <h3>新規テナント（人材派遣企業）プロビジョニング</h3>
+          <p class="card-desc">
+            テナントごとに <strong>SharedPoolRls（共有HorizonDB + FORCE RLS + 共有Storage）</strong> または <strong>DeploymentStamp（専用リソースグループ + 専用Key Vault + 専用Storage）</strong> を選択できます。全リソースに <code>SecurityControl=Ignore, CostControl=Ignore</code> が自動適用されます。
+          </p>
+          <form id="create-tenant-form" class="form-inline">
+            <input id="new-tenant-slug" type="text" placeholder="tenant-slug (例: osaka-career)" required />
+            <input id="new-tenant-name" type="text" placeholder="企業名 (例: 大阪キャリア派遣株式会社)" required />
+            <select id="new-tenant-mode">
+              <option value="SharedPoolRls">SharedPoolRls (共有プール + FORCE RLS)</option>
+              <option value="DeploymentStamp">DeploymentStamp (専用スタンプ分離)</option>
+            </select>
+            <button type="submit" class="btn btn-primary">テナント追加 (Deployment Stack生成)</button>
+          </form>
+          <div id="tenant-stack-output" class="code-preview"></div>
+          <div id="tenants-table-container" class="tenants-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>テナント拡張 Wasm プラグイン &amp; 同梱マスターデータ (要件7・10)</h2>
+            <span class="badge badge-lean">INV-WASM-05 [-0.15, +0.15] Clamp</span>
+          </div>
+          <p class="card-desc">
+            WebAssembly Component Model (<code>staffmatch:extensibility@1.0.0</code>) により、コアの労務・PII不変条件を壊さずテナント固有の採点ロジックを安全に拡張できます。
+          </p>
+          <div class="wasm-sim-box">
+            <select id="wasm-plugin-select">
+              <option value="it-cloud-cert-accelerator">it-cloud-cert-accelerator (IT・クラウド高度資格加算)</option>
+              <option value="nursing-night-shift-bonus">nursing-night-shift-bonus (医療・夜勤救急適性加算)</option>
+              <option value="manufacturing-forklift-safety">manufacturing-forklift-safety (製造・安全技能加算)</option>
+            </select>
+            <input id="wasm-raw-delta" type="number" value="4200" title="プラグイン生出力(bp): ±1500bpを超える値は自動クランプされます" />
+            <label class="checkbox-label">
+              <input id="wasm-sim-trap" type="checkbox" /> Fuel上限超過(無限ループ)をシミュレート
+            </label>
+            <button id="btn-sim-wasm" class="btn btn-secondary">Wasm サンドボックス検証</button>
+          </div>
+          <div id="wasm-sim-result" class="analysis-output"></div>
+
+          <div class="divider"></div>
+          <h3>人材派遣業 標準同梱マスターデータ（地理・ISCO職種・36協定・契約・債権債務）</h3>
+          <div id="master-data-summary" class="master-summary-box"></div>
+        </div>
+      </div>
+
+      <div class="grid-two-col" style="margin-top:16px">
+        <div class="card">
+          <div class="card-header">
+            <h2>Azure HorizonDB アーキテクチャ核 (5論理スキーマ・Publication Gate・<code>pg_durable</code>)</h2>
+            <span class="badge badge-lean">Microsoft.HorizonDb/clusters@2026-10-01-preview</span>
+          </div>
+          <p class="card-desc">
+            <code>docs/2026_latest_db_capabilities.md</code> および設計書 <code>02_horizondb_core_and_data_model.html</code> に準拠し、Azure 上の実リソース (<code>hdb-udmrce5crt77y</code> / <code>defaultpool</code> / <code>hdb-udmrce5crt77y-pg17</code>) と 5 スキーマ分離・AI ステージング公開ゲート・<code>pg_durable</code> ステートマシンを稼働させています。
+          </p>
+          <div id="horizondb-core-status" class="analysis-output"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>3者間契約構造 (派遣法第26条・第34条) &amp; 債権(AR)・債務(AP)台帳</h2>
+            <span class="badge badge-lean">contract_finance スキーマ (Lean 4 マージン検証済)</span>
+          </div>
+          <p class="card-desc">
+            労働者派遣基本契約・個別契約（派遣法第26条法定16項目）・就業条件明示書（派遣法第34条）の3者間契約モデルと、タイムシート承認に連動する売掛金請求（AR）・給与買掛金（AP）台帳です。
+          </p>
+          <div id="contracts-finance-status" class="analysis-output"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js?v=20261209-10" defer></script>
+</body>
+</html>

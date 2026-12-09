@@ -1,0 +1,61 @@
+package staffmatch:extensibility@1.0.0;
+
+/// Host-guaranteed read-only context passed to tenant Wasm plugins.
+/// No network, socket, filesystem, or raw PII fields are exposed.
+interface types {
+    record candidate-context {
+        staff-id: string,
+        skill-score: f64,
+        commute-minutes: u32,
+        hourly-wage-expectation: u32,
+        certifications: list<string>,
+        shift-preference-match: f64,
+    }
+
+    record job-order-context {
+        job-id: string,
+        category-code: string,
+        offered-hourly-wage: u32,
+        required-certifications: list<string>,
+        hazard-level: u8,
+        night-shift-required: bool,
+    }
+
+    record score-adjustment {
+        /// Bounded in [-0.15, +0.15] by the host publication & runtime clamp gate.
+        delta: f64,
+        reason-code: string,
+        explanation: string,
+    }
+
+    record validation-violation {
+        rule-code: string,
+        severity: string,
+        message: string,
+    }
+}
+
+interface scoring-hook {
+    use types.{candidate-context, job-order-context, score-adjustment};
+
+    /// Computes a tenant-specific score adjustment within [-0.15, +0.15].
+    compute-adjustment: func(
+        candidate: candidate-context,
+        job: job-order-context
+    ) -> result<score-adjustment, string>;
+}
+
+interface compliance-hook {
+    use types.{candidate-context, job-order-context, validation-violation};
+
+    /// Validates tenant-specific compliance rules prior to contract creation.
+    validate-assignment: func(
+        candidate: candidate-context,
+        job: job-order-context
+    ) -> list<validation-violation>;
+}
+
+world tenant-extension {
+    export scoring-hook;
+    export compliance-hook;
+}

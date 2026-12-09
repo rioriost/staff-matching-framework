@@ -1,0 +1,226 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="horizonGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+    <linearGradient id="fabricGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="rustGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#4338ca"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366f1"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="760" fill="url(#bgGrad)" rx="12"/>
+
+  <!-- Header -->
+  <rect x="20" y="16" width="1160" height="54" rx="8" fill="#0f172a"/>
+  <text x="40" y="42" fill="#ffffff" font-size="17" font-weight="700">次世代人材派遣SaaSフレームワーク 全体アーキテクチャ &amp; ロール境界図 (System Landscape)</text>
+  <text x="40" y="60" fill="#94a3b8" font-size="12">SaaS事業者 (Control Plane) / 人材派遣企業 (Tenant Data Plane) / オペレーター (Multi-Device &amp; AI Copilot) / Azure HorizonDB Core / Microsoft Fabric IQ</text>
+
+  <!-- Left Column: Roles & Multi-Device Clients -->
+  <rect x="20" y="84" width="275" height="656" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="20" y="84" width="275" height="36" rx="10" fill="#1e293b"/>
+  <text x="36" y="107" fill="#ffffff" font-size="13.5" font-weight="700">1. アクター &amp; マルチデバイスUI層 (Req 6)</text>
+
+  <!-- Role 1: SaaS Provider -->
+  <rect x="34" y="134" width="247" height="118" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <rect x="44" y="144" width="110" height="20" rx="4" fill="#e2e8f0"/>
+  <text x="52" y="158" fill="#0f172a" font-size="11" font-weight="700">ロール① SaaS事業者</text>
+  <text x="44" y="180" fill="#0f172a" font-size="12.5" font-weight="700">SaaS Control Plane Admin</text>
+  <text x="44" y="198" fill="#475569" font-size="11">・テナントプロビジョニング / 分離方式選択</text>
+  <text x="44" y="214" fill="#475569" font-size="11">・Shared RLS vs Deployment Stamps 切替</text>
+  <text x="44" y="230" fill="#475569" font-size="11">・全国マスタ / 法令ルール / Wasmプラグイン配信</text>
+  <text x="44" y="244" fill="#64748b" font-size="10.5">※ テナント内PIIへのアクセス権限なし (Zero-Trust)</text>
+
+  <!-- Role 2: Staffing Agency (Tenant) -->
+  <rect x="34" y="266" width="247" height="150" rx="8" fill="#eff6ff" stroke="#60a5fa"/>
+  <rect x="44" y="276" width="145" height="20" rx="4" fill="#dbeafe"/>
+  <text x="52" y="290" fill="#1e40af" font-size="11" font-weight="700">ロール② 人材派遣企業 (Tenant)</text>
+  <text x="44" y="312" fill="#1e3a8a" font-size="12.5" font-weight="700">テナント内 権限分離 (Req 2)</text>
+  <text x="44" y="330" fill="#334155" font-size="11">・セキュリティ管理者: 鍵・監査・ポリシー管理</text>
+  <text x="44" y="346" fill="#334155" font-size="11">  (業務PIIの一覧・バルク復号は不可)</text>
+  <text x="44" y="362" fill="#334155" font-size="11">・支店責任者 / 経営層: 全体最適KPI・定着率分析</text>
+  <text x="44" y="378" fill="#334155" font-size="11">・M365 Copilot / Teams からの自然言語分析</text>
+  <text x="44" y="396" fill="#1d4ed8" font-size="11" font-weight="600">・独自UI / Wasmエクステンション選択可能 (Req 7)</text>
+
+  <!-- Role 3: Operator -->
+  <rect x="34" y="430" width="247" height="294" rx="8" fill="#f0fdf4" stroke="#34d399"/>
+  <rect x="44" y="440" width="135" height="20" rx="4" fill="#d1fae5"/>
+  <text x="52" y="454" fill="#065f46" font-size="11" font-weight="700">ロール③ オペレーター</text>
+  <text x="44" y="476" fill="#064e3b" font-size="12.5" font-weight="700">ヘッドレス対応マルチデバイスUI</text>
+  <rect x="44" y="486" width="227" height="44" rx="6" fill="#ffffff" stroke="#a7f3d0"/>
+  <text x="54" y="504" fill="#0f172a" font-size="11.5" font-weight="700">💻 デフォルト Web App (PC / 3ペイン)</text>
+  <text x="54" y="520" fill="#475569" font-size="10.5">全体最適比較・理由グラフ・一括提案調整</text>
+
+  <rect x="44" y="536" width="227" height="44" rx="6" fill="#ffffff" stroke="#a7f390"/>
+  <text x="54" y="554" fill="#0f172a" font-size="11.5" font-weight="700">📱 タブレット / スマホ Web・PWA</text>
+  <text x="54" y="570" fill="#475569" font-size="10.5">営業先・面談現場での即応評価・音声/AI入力</text>
+
+  <rect x="44" y="586" width="227" height="44" rx="6" fill="#ffffff" stroke="#a7f390"/>
+  <text x="54" y="604" fill="#0f172a" font-size="11.5" font-weight="700">🧩 テナント専用ネイティブアプリ (差替可)</text>
+  <text x="54" y="620" fill="#475569" font-size="10.5">OpenAPI 3.1 + GraphQL / Connect-RPC 契約</text>
+
+  <rect x="44" y="638" width="227" height="74" rx="6" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="54" y="656" fill="#065f46" font-size="11.5" font-weight="700">★ オペレーター評価 &amp; AI支援 (Req 4, 8)</text>
+  <text x="54" y="672" fill="#334155" font-size="10.5">・提案の妥当性/不適切理由をワンタップ記録</text>
+  <text x="54" y="688" fill="#334155" font-size="10.5">・次回マッチングの個人別重み Δw_u に自動反映</text>
+  <text x="54" y="704" fill="#334155" font-size="10.5">・PIIは仮名化表示、紹介確定時のみ監査付復号</text>
+
+  <!-- Middle Column: Rust Application Platform & Lean 4 Verified Core -->
+  <rect x="315" y="84" width="535" height="310" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="315" y="84" width="535" height="36" rx="10" fill="url(#rustGrad)"/>
+  <text x="332" y="107" fill="#ffffff" font-size="13.5" font-weight="700">2. 高スケーラビリティ Rust アプリケーション基盤 &amp; Lean 4 形式検証層 (Req 2, 5, 7)</text>
+
+  <!-- API Gateway & BFF -->
+  <rect x="330" y="130" width="505" height="58" rx="8" fill="#eef2ff" stroke="#818cf8"/>
+  <text x="344" y="150" fill="#1e1b4b" font-size="12.5" font-weight="700">Headless API Gateway &amp; Rust BFF (Axum / Tonic / Async-GraphQL on AKS / ACA)</text>
+  <text x="344" y="168" fill="#3730a3" font-size="11">・Entra ID OIDC/JWT 検証 + Tenant Placement Router (`placement_generation` Fencing Token 検証)</text>
+  <text x="344" y="182" fill="#3730a3" font-size="11">・PII Unwrap 予算制御 (Token Bucket による大量窃取遮断) + OpenTelemetry 分散トレース</text>
+
+  <!-- 3 Sub-boxes in Rust layer -->
+  <rect x="330" y="198" width="162" height="182" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="340" y="218" fill="#0f172a" font-size="12" font-weight="700">並列N:N全体最適ソルバ</text>
+  <text x="340" y="236" fill="#475569" font-size="10.5">・Rust 連結成分分解</text>
+  <text x="340" y="252" fill="#475569" font-size="10.5">  (Union-Find / CSR Graph)</text>
+  <text x="340" y="268" fill="#475569" font-size="10.5">・部分問題ごとの並列</text>
+  <text x="340" y="284" fill="#475569" font-size="10.5">  Min-Cost Flow / CP-SAT</text>
+  <text x="340" y="300" fill="#475569" font-size="10.5">・オペレーター個別学習器</text>
+  <text x="340" y="316" fill="#475569" font-size="10.5">  (Contextual Ridge +</text>
+  <text x="340" y="332" fill="#475569" font-size="10.5">   DiskANN 事例類似度)</text>
+  <text x="340" y="352" fill="#0369a1" font-size="10.5" font-weight="700">→ 10万×5万規模でも劣化無</text>
+
+  <rect x="502" y="198" width="162" height="182" rx="8" fill="#f5f3ff" stroke="#a78bfa"/>
+  <text x="512" y="218" fill="#4c1d95" font-size="12" font-weight="700">Wasm プラグイン基盤</text>
+  <text x="512" y="236" fill="#475569" font-size="10.5">・Wasmtime Component Model</text>
+  <text x="512" y="252" fill="#475569" font-size="10.5">・WIT 型安全インターフェース</text>
+  <text x="512" y="268" fill="#475569" font-size="10.5">・テナント別カスタム採点式</text>
+  <text x="512" y="284" fill="#475569" font-size="10.5">・独自ハード/ソフト制約追加</text>
+  <text x="512" y="300" fill="#475569" font-size="10.5">・外部基幹ERP/勤怠アダプタ</text>
+  <text x="512" y="316" fill="#475569" font-size="10.5">・Fuel / Memory 上限と</text>
+  <text x="512" y="332" fill="#475569" font-size="10.5">  Capability Sandbox 隔離</text>
+  <text x="512" y="352" fill="#6d28d9" font-size="10.5" font-weight="700">→ マルチテナント安全拡張</text>
+
+  <rect x="674" y="198" width="161" height="182" rx="8" fill="#fffbeb" stroke="#fbbf24"/>
+  <text x="684" y="218" fill="#78350f" font-size="12" font-weight="700">Lean 4 定理証明検証</text>
+  <text x="684" y="236" fill="#475569" font-size="10.5">・`spec/lean/` 形式仕様</text>
+  <text x="684" y="252" fill="#475569" font-size="10.5">・テナント非干渉性定理</text>
+  <text x="684" y="268" fill="#475569" font-size="10.5">・PII開示認可・予算不変条件</text>
+  <text x="684" y="284" fill="#475569" font-size="10.5">・Publication Gate 安全性</text>
+  <text x="684" y="300" fill="#475569" font-size="10.5">・派遣法/労基法 ハード制約</text>
+  <text x="684" y="316" fill="#475569" font-size="10.5">・個人学習の単調性・有界性</text>
+  <text x="684" y="332" fill="#475569" font-size="10.5">・Rust実装とのTrace等価試験</text>
+  <text x="684" y="352" fill="#b45309" font-size="10.5" font-weight="700">→ 数学的証明による品質保証</text>
+
+  <!-- Bottom Middle: Azure HorizonDB Core -->
+  <rect x="315" y="408" width="535" height="332" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+  <rect x="315" y="408" width="535" height="38" rx="10" fill="url(#horizonGrad)"/>
+  <text x="332" y="432" fill="#ffffff" font-size="13.5" font-weight="700">3. アーキテクチャの核：Azure HorizonDB + 分離対象Azureリソース群 (Req 1, 2, 10)</text>
+
+  <!-- HorizonDB Internal Capabilities -->
+  <rect x="330" y="456" width="330" height="175" rx="8" fill="#f0f9ff" stroke="#38bdf8"/>
+  <text x="342" y="476" fill="#0c4a6e" font-size="12.5" font-weight="700">Azure HorizonDB (PostgreSQL 17+ 統合マルチモデル核)</text>
+  <text x="342" y="494" fill="#0369a1" font-size="11" font-weight="600">■ In-Database Multi-Model Engine</text>
+  <text x="342" y="510" fill="#334155" font-size="10.5">・Relational + JSONB (正規表現・契約・債権債務・カスタム属性)</text>
+  <text x="342" y="525" fill="#334155" font-size="10.5">・PostGIS + 事前計算駅間到達行列 (Pythonメモリ経路探索を撤廃)</text>
+  <text x="342" y="540" fill="#334155" font-size="10.5">・`pgvector` + `pg_diskann` (職歴・求人・評価事例ベクトル高速検索)</text>
+  <text x="342" y="555" fill="#334155" font-size="10.5">・`pg_textsearch` (BM25) + `ai.search()` RRF ハイブリッド検索</text>
+  <text x="342" y="570" fill="#334155" font-size="10.5">・Apache AGE グラフ (スキル体系・職場相性・派遣抵触日グラフ)</text>
+  <text x="342" y="588" fill="#0369a1" font-size="11" font-weight="600">■ In-Database Orchestration &amp; Declarative AI</text>
+  <text x="342" y="604" fill="#334155" font-size="10.5">・`pg_durable` (Duroxide): 募集〜提案〜人間承認〜契約の永続実行</text>
+  <text x="342" y="619" fill="#334155" font-size="10.5">・`azure_ai` Pipelines + Publication Gate (`revision` 整合性統制)</text>
+
+  <!-- PII Vault & Isolation Modes -->
+  <rect x="670" y="456" width="165" height="175" rx="8" fill="#fff1f2" stroke="#fb7185"/>
+  <text x="680" y="476" fill="#881337" font-size="12" font-weight="700">PII Vault &amp; 分離境界</text>
+  <text x="680" y="494" fill="#9f1239" font-size="10.5" font-weight="600">選択可能な2つの分離方式:</text>
+  <text x="680" y="510" fill="#334155" font-size="10.5">① Shared RLS Mode</text>
+  <text x="680" y="524" fill="#334155" font-size="10.5">② Deployment Stamps</text>
+  <text x="680" y="538" fill="#334155" font-size="10.5">  (Database-per-Tenant)</text>
+  <line x1="680" y1="546" x2="825" y2="546" stroke="#fecdd3"/>
+  <text x="680" y="562" fill="#9f1239" font-size="10.5" font-weight="600">テナント内PII保護:</text>
+  <text x="680" y="577" fill="#334155" font-size="10.5">・`pii_vault` スキーマ分離</text>
+  <text x="680" y="592" fill="#334155" font-size="10.5">・Key Vault CMK Envelope暗号</text>
+  <text x="680" y="607" fill="#334155" font-size="10.5">・`anon` 動的マスキング</text>
+  <text x="680" y="622" fill="#334155" font-size="10.5">・`pgaudit` + Sentinel 監視</text>
+
+  <!-- Bundled Master Data & Isolated Azure Resources -->
+  <rect x="330" y="640" width="505" height="86" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="342" y="658" fill="#0f172a" font-size="11.5" font-weight="700">同梱マスタ (`industry_master`) &amp; 同一分離ポリシー適用の周辺Azureリソース群 (Req 2, 10)</text>
+  <text x="342" y="675" fill="#475569" font-size="10.5">・同梱初期データ: 全国JIS都道府県/市区町村/町丁・駅/路線/メッシュ・厚生労働省職業分類・労基法/派遣法ルール・基本契約/3者間契約・債権債務勘定科目</text>
+  <text x="342" y="692" fill="#475569" font-size="10.5">・Azure Blob Storage (履歴書/契約書保管: Stamp別Account/Container + Entra UAMI) / Azure Service Bus / Azure Key Vault Managed HSM</text>
+  <text x="342" y="709" fill="#475569" font-size="10.5">・Azure AI Foundry / Azure OpenAI (埋め込み・構造化抽出・オペレーター支援: Private Endpoint 経由、学習データ非利用保証)</text>
+
+  <!-- Right Column: Microsoft Fabric / Fabric IQ / M365 Copilot -->
+  <rect x="870" y="84" width="310" height="656" rx="10" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+  <rect x="870" y="84" width="310" height="36" rx="10" fill="url(#fabricGrad)"/>
+  <text x="886" y="107" fill="#ffffff" font-size="13.5" font-weight="700">4. Microsoft Fabric / Fabric IQ &amp; M365 (Req 3)</text>
+
+  <!-- Step 1: Mirroring -->
+  <rect x="886" y="134" width="278" height="106" rx="8" fill="#ecfdf5" stroke="#34d399"/>
+  <text x="898" y="154" fill="#065f46" font-size="12" font-weight="700">① HorizonDB Mirroring to OneLake</text>
+  <text x="898" y="172" fill="#334155" font-size="10.5">・Zero-ETL 非同期CDCによる OneLake Delta 同期</text>
+  <text x="898" y="188" fill="#be123c" font-size="10.5" font-weight="700">・`pii_vault` はミラーリング対象から物理除外</text>
+  <text x="898" y="204" fill="#334155" font-size="10.5">・分析用投影 (`fabric_mirror` 仮名化ビュー) のみ連携</text>
+  <text x="898" y="220" fill="#334155" font-size="10.5">・OneLake Security (RLS / CLS / OLS) でテナント・ロール制御</text>
+
+  <!-- Step 2: SQL Analytics & Direct Lake -->
+  <rect x="886" y="254" width="278" height="112" rx="8" fill="#f0fdf4" stroke="#6ee7b7"/>
+  <text x="898" y="274" fill="#065f46" font-size="12" font-weight="700">② SQL Analytics &amp; Semantic Model</text>
+  <text x="898" y="292" fill="#334155" font-size="10.5">・Direct Lake モードによる超高速OLAP集計</text>
+  <text x="898" y="308" fill="#334155" font-size="10.5">・標準DAXメジャー: 30/90/180日定着率、充足率、</text>
+  <text x="898" y="324" fill="#334155" font-size="10.5">  提案受容率、粗利率、早期離職リスクスコア</text>
+  <text x="898" y="340" fill="#334155" font-size="10.5">・k-匿名性フィルタ (サンプル数 n &lt; 5 は自動マスク)</text>
+  <text x="898" y="356" fill="#334155" font-size="10.5">・Entra ID パススルーによる行/列レベル認可</text>
+
+  <!-- Step 3: Fabric IQ Ontology -->
+  <rect x="886" y="380" width="278" height="136" rx="8" fill="#eff6ff" stroke="#60a5fa"/>
+  <text x="898" y="400" fill="#1e40af" font-size="12" font-weight="700">③ Fabric IQ ビジネスオントロジー &amp; Data Agent</text>
+  <text x="898" y="418" fill="#334155" font-size="10.5">・概念定義: `Operator`, `StaffProfile`, `JobOrder`,</text>
+  <text x="898" y="434" fill="#334155" font-size="10.5">  `ProposalEvaluation`, `Placement`, `RetentionOutcome`</text>
+  <text x="898" y="450" fill="#334155" font-size="10.5">・因果推論・生存時間分析ノートブック (Spark/Python)</text>
+  <text x="898" y="466" fill="#334155" font-size="10.5">  傾向スコアマッチング (PSM) / Cox比例ハザードで</text>
+  <text x="898" y="482" fill="#334155" font-size="10.5">  「案件難易度差」と「オペレーター固有要因」を分離</text>
+  <text x="898" y="498" fill="#1d4ed8" font-size="10.5" font-weight="600">・`pg_fabric_fdw` / Copy Job で知見をHorizonDBへ還流</text>
+
+  <!-- Step 4: M365 Copilot -->
+  <rect x="886" y="530" width="278" height="194" rx="8" fill="#faf5ff" stroke="#c084fc"/>
+  <text x="898" y="552" fill="#581c87" font-size="12.5" font-weight="700">④ Microsoft 365 Copilot 自然言語対話</text>
+  <rect x="898" y="564" width="254" height="68" rx="6" fill="#ffffff" stroke="#d8b4fe"/>
+  <text x="908" y="580" fill="#6b21a8" font-size="10.5" font-weight="700">💬 ユーザー質問例:</text>
+  <text x="908" y="596" fill="#334155" font-size="10">「オペレータAとBでマッチング人材の定着率に</text>
+  <text x="908" y="610" fill="#334155" font-size="10">大きな差があるかチェックし、原因を分析して」</text>
+  <text x="908" y="624" fill="#059669" font-size="10" font-weight="600">→ 統計検定 + 評価傾向比較 + 改善アクション提示</text>
+  <text x="898" y="652" fill="#334155" font-size="10.5">・その他の分析シナリオ:</text>
+  <text x="898" y="668" fill="#475569" font-size="10">  - 派遣先部署別の早期離職ボトルネック特定</text>
+  <text x="898" y="683" fill="#475569" font-size="10">  - 3年抵触日を迎えるスタッフの配置転換シミュレーション</text>
+  <text x="898" y="698" fill="#475569" font-size="10">  - 時給単価改定が充足率と粗利率に与える感度分析</text>
+  <text x="898" y="713" fill="#475569" font-size="10">  - オペレーター熟練ノウハウの形式知化レポート生成</text>
+
+  <!-- Arrows connecting columns -->
+  <path d="M 281 510 L 328 160" stroke="#0284c7" stroke-width="2" fill="none" marker-end="url(#arrowBlue)"/>
+  <path d="M 281 190 L 328 150" stroke="#6366f1" stroke-width="2" fill="none" marker-end="url(#arrowPurple)"/>
+  <path d="M 580 380 L 580 406" stroke="#0284c7" stroke-width="2.5" fill="none" marker-end="url(#arrowBlue)"/>
+  <path d="M 835 520 L 884 185" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrowGreen)"/>
+  <path d="M 884 495 L 835 585" stroke="#d97706" stroke-width="2" stroke-dasharray="5,4" fill="none" marker-end="url(#arrowAmber)"/>
+  <path d="M 281 370 L 884 585" stroke="#6366f1" stroke-width="2" stroke-dasharray="4,4" fill="none" marker-end="url(#arrowPurple)"/>
+</svg>

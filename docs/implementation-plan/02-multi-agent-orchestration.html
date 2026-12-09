@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.2 マルチエージェント編成・並列実行プロトコル・契約ロック設計 | Staff Matching Implementation Plan</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Plan Vol. 02</span>
+        <span>Multi-Agent Orchestration, Worktree Isolation &amp; Contract Locking</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 実装プラン統括</a>
+        <a href="01-architecture-review-and-delta.html">01. 設計レビュー &amp; 修正内容</a>
+        <a href="02-multi-agent-orchestration.html" class="active">02. マルチエージェント編成</a>
+        <a href="03-phases-and-quality-gates.html">03. Phase 0–6 &amp; Gate G0–G6</a>
+        <a href="04-lean4-and-coverage-testing.html">04. Lean 4 × カバレッジ戦略</a>
+        <a href="05-azd-bicep-and-saas-operations.html">05. Bicep/azd &amp; SaaS運用監視</a>
+        <a href="../architecture/index.html">← 設計書 (Architecture)</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.2 目次</p>
+      <ul class="sidebar-nav">
+        <li><a href="#agent-roster" class="current">1. 9専門エージェント (A0〜A8) 責務定義</a></li>
+        <li><a href="#worktree-isolation">2. Git Worktree 分離と所有権マトリクス</a></li>
+        <li><a href="#contract-lock-protocol">3. Contract-First ロック &amp; CCR変更管理</a></li>
+        <li><a href="#orchestration-workflow">4. Wave 並列実行オーケストレーション実装</a></li>
+      </ul>
+      <p class="sidebar-title">他の実装プラン分冊へ</p>
+      <ul class="sidebar-nav">
+        <li><a href="01-architecture-review-and-delta.html">← 01. 設計レビュー &amp; 修正内容</a></li>
+        <li><a href="03-phases-and-quality-gates.html">→ 03. Phase 0–6 &amp; Gate G0–G6</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Multi-Agent Software Engineering Architecture</div>
+        <h1>Vol.2: マルチエージェント編成（A0〜A8）、Git Worktree 隔離プロトコル、および Contract-First インターフェースロック設計</h1>
+        <p>
+          マルチエージェント開発において最も頻発する失敗要因は、「複数エージェントによる同一ファイルの競合編集」「API・DBスキーマの暗黙的な食い違い」「実装エージェント自身による甘い自己テスト」の3点です。本計画では、<strong>9つの専門エージェントの所有パス完全分離</strong>、<strong>Wave開始時の不変契約（Contract Lock）</strong>、および<strong>独立検収エージェント（A8 Gatekeeper）による拒否権付きゲート審査</strong>によってこれらを構造的に解消します。
+        </p>
+      </section>
+
+      <!-- 1. 9 Specialized Agents Roster -->
+      <section id="agent-roster" class="section-card">
+        <div class="section-header">
+          <h2>1. 9つの専門エージェント（A0〜A8）のロール・責務・検証コマンド一覧</h2>
+          <span class="req-tag indigo">Agent Catalog</span>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/01-multi-agent-topology.svg" alt="Multi-Agent Topology" />
+          <div class="diagram-caption">
+            <span>図1: 9専門エージェントの階層構造と不変インターフェースバス</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Agent ID / 名称</th>
+                <th>専門領域と主要タスク</th>
+                <th>書き込み許可パス (Owned Scope)</th>
+                <th>ローカル自己検証コマンド (Pre-Handoff)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A0: Lead Architect &amp; Orchestrator</strong><br/><span class="badge badge-slate">Orchestration</span></td>
+                <td>
+                  ・Wave 0〜6 のタスクディスパッチと依存解決<br/>
+                  ・共有契約（<code>contracts/*</code>）の凍結・CCR審査<br/>
+                  ・A8 合格後の Worktree マージとタグ付け
+                </td>
+                <td><code>Cargo.toml</code>, <code>package.json</code>, <code>contracts/**</code>, <code>crates/domain-types/**</code></td>
+                <td><code>cargo check --workspace &amp;&amp; pnpm lint:contracts</code></td>
+              </tr>
+              <tr>
+                <td><strong>A1: Formal Spec &amp; Invariant Agent</strong><br/><span class="badge badge-amber">Lean 4 &amp; TLA+</span></td>
+                <td>
+                  ・Lean 4 によるテナント分離・PII境界・派遣法ハード制約・評価単調性の定理証明<br/>
+                  ・TLA+ による <code>pg_durable</code> / 4-Way PITR モデル検査<br/>
+                  ・Differential Test 用 JSON オラクル生成器の実装
+                </td>
+                <td><code>spec/lean/**</code>, <code>spec/tla/**</code></td>
+                <td><code>cd spec/lean &amp;&amp; lake build &amp;&amp; lake exe oracle-gen --count 10000</code></td>
+              </tr>
+              <tr>
+                <td><strong>A2: Cloud Infra, Bicep &amp; azd Agent</strong><br/><span class="badge badge-blue">Azure IaC &amp; Ops</span></td>
+                <td>
+                  ・<code>azure.yaml</code> と <code>azd provision/deploy/up/down</code> フック実装<br/>
+                  ・Control Plane / Shared Pool / Monitoring Bicep 実装<br/>
+                  ・動的テナント用 Template Specs &amp; Deployment Stacks 制御<br/>
+                  ・Azure Monitor Workbooks (3種) &amp; Sentinel ルール実装
+                </td>
+                <td><code>azure.yaml</code>, <code>infra/**</code>, <code>hooks/**</code>, <code>crates/control-plane-operator/**</code></td>
+                <td><code>az bicep build --file infra/main.bicep &amp;&amp; pwsh -c "Invoke-PSRule -InputPath infra/"</code></td>
+              </tr>
+              <tr>
+                <td><strong>A3: HorizonDB, DDL &amp; Master Seed Agent</strong><br/><span class="badge badge-indigo">HorizonDB Core</span></td>
+                <td>
+                  ・5大スキーマ DDL・RLS ポリシー・世代フェンシングトリガ実装<br/>
+                  ・DiskANN / BM25 / Apache AGE / PostGIS / <code>pg_durable</code> / <code>azure_ai</code> 構成<br/>
+                  ・人材派遣業共通マスタ（地理・駅・職種・労働法・契約・債権債務）シード作成
+                </td>
+                <td><code>db/migrations/**</code>, <code>db/seeds/**</code>, <code>db/tests/**</code></td>
+                <td><code>pg_prove -d staffmatch_test db/tests/pgtap/*.sql</code></td>
+              </tr>
+              <tr>
+                <td><strong>A4: Rust Matching Solver &amp; Learning Agent</strong><br/><span class="badge badge-blue">High-Scale Rust</span></td>
+                <td>
+                  ・ハード制約フィルタ + 連結成分分解（Union-Find）実装<br/>
+                  ・Rayon 並列最小費用流（Primal-Dual Capacity Scaling）ソルバ<br/>
+                  ・オペレーター評価フィードバック（$\Delta w_u$ + DiskANN 類似記憶）実装<br/>
+                  ・Publication Gate アトミック昇格ロジック
+                </td>
+                <td><code>crates/matching-solver/**</code></td>
+                <td><code>cargo llvm-cov --package matching-solver --fail-under-lines 92</code></td>
+              </tr>
+              <tr>
+                <td><strong>A5: Security, PII Vault &amp; Wasm Host Agent</strong><br/><span class="badge badge-red">Zero-Trust &amp; Wasm</span></td>
+                <td>
+                  ・<code>TenantPlacementRouter</code>（Shared RLS / Stamp 動的解決）<br/>
+                  ・Key Vault CMK/DEK エンベロープ暗号化と Token Bucket 制限<br/>
+                  ・Wasmtime Component Model (WIT) ホスト実装と Fuel/Memory 制限
+                </td>
+                <td><code>crates/security-guard/**</code>, <code>crates/wasm-plugin-host/**</code>, <code>plugins/**</code></td>
+                <td><code>cargo llvm-cov --package security-guard --fail-under-lines 95 &amp;&amp; cargo mutants -p security-guard</code></td>
+              </tr>
+              <tr>
+                <td><strong>A6: Fabric IQ &amp; Copilot Analytics Agent</strong><br/><span class="badge badge-green">Fabric IQ &amp; BI</span></td>
+                <td>
+                  ・HorizonDB Open Mirroring 構成（<code>pii_vault</code> 物理除外）<br/>
+                  ・Fabric IQ Ontology 定義・Direct Lake セマンティックモデル<br/>
+                  ・「オペレータA/Bの定着率差と原因分析」共変量調整 SQL/DAX 実装<br/>
+                  ・OneLake Security ロール同期 &amp; $k$-匿名化（$k \ge 5$）ビュー
+                </td>
+                <td><code>fabric/**</code></td>
+                <td><code>pytest fabric/tests/test_ontology_and_kanon.py</code></td>
+              </tr>
+              <tr>
+                <td><strong>A7: Headless BFF, Multi-Device UI &amp; Admin Portal Agent</strong><br/><span class="badge badge-purple">UX &amp; Admin Portal</span></td>
+                <td>
+                  ・Axum Headless BFF（OpenAPI 3.1 / GraphQL / Connect-RPC）<br/>
+                  ・AI Operator Copilot 6機能 &amp; Fail-Open フォールバック実装<br/>
+                  ・オペレーター向け Web UI（PC 3ペイン / Tablet 2ペイン / Mobile 1カラム）<br/>
+                  ・SaaS事業者向け Control Plane 管理画面（テナント追加/削除/監視連携）
+                </td>
+                <td><code>crates/api-bff/**</code>, <code>apps/web-operator/**</code>, <code>apps/saas-admin/**</code></td>
+                <td><code>pnpm --filter "./apps/*" test:cov &amp;&amp; pnpm playwright test</code></td>
+              </tr>
+              <tr>
+                <td><strong>A8: Independent QA, Coverage &amp; Gatekeeper Agent</strong><br/><span class="badge badge-green">Gatekeeper (Veto)</span></td>
+                <td>
+                  ・全実装エージェントから独立した検証環境での Gate G0〜G6 審査<br/>
+                  ・Lean 4 ⇄ Rust ⇄ PL/pgSQL の Differential Testing 実行<br/>
+                  ・カバレッジ閾値・ミューテーションスコア・負荷試験・<code>azd up/down</code> 検収
+                </td>
+                <td><code>scripts/gates/**</code>, <code>tests/e2e-integration/**</code> (※プロダクションコード編集禁止)</td>
+                <td><code>./scripts/gates/run-all-phase-gates.sh</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. Git Worktree & Isolation Rules -->
+      <section id="worktree-isolation" class="section-card">
+        <div class="section-header">
+          <h2>2. Git Worktree 物理分離とエージェント間競合ゼロ規約</h2>
+          <span class="req-tag">Zero Merge-Conflict Architecture</span>
+        </div>
+        <p>
+          同一ワーキングツリー上で複数のエージェントが同時にファイルを書き換えると、ビルドキャッシュの破損や Git インデックスロックが発生します。そのため、A0 Orchestrator は各 Wave の開始時に <code>git worktree add</code> を用いてエージェント専用の独立ディレクトリとブランチを生成します。
+        </p>
+
+        <pre><code># A0 Orchestrator が Wave 開始時に実行する Worktree プロビジョニングスクリプト
+#!/usr/bin/env bash
+set -euo pipefail
+
+WAVE_ID="${1:-wave-2}"
+AGENTS=("a1-formal" "a2-infra" "a3-db" "a4-solver" "a5-sec" "a6-fabric" "a7-ui" "a8-gatekeeper")
+
+for agent in "${AGENTS[@]}"; do
+  BRANCH="feat/${WAVE_ID}/${agent}"
+  WT_DIR="../.worktrees/${WAVE_ID}-${agent}"
+  git branch -f "${BRANCH}" main
+  git worktree add --force "${WT_DIR}" "${BRANCH}"
+  echo "[OK] Provisioned isolated worktree ${WT_DIR} on branch ${BRANCH}"
+done</code></pre>
+
+        <div class="grid-2">
+          <div class="info-box primary">
+            <h4>ルール1: 境界外書き込みの CI 即時拒否</h4>
+            <p>
+              各エージェントのブランチがマージリクエストを出す際、<code>A8 Gatekeeper</code> は <code>git diff --name-only main...HEAD</code> を検査します。許可された Owned Scope 以外のファイルが1つでも変更されていた場合、自動的にマージを拒否（Reject）します。
+            </p>
+          </div>
+          <div class="info-box warning">
+            <h4>ルール2: A8 Gatekeeper の実装コード不干渉原則</h4>
+            <p>
+              テストをパスさせるために検収役がプロダクションコードの条件式を緩める不正（Reward Hacking）を防ぐため、<code>A8 Gatekeeper</code> は <code>crates/**</code> や <code>db/migrations/**</code> への書き込み権限を持たず、失敗時は詳細な失敗トレースを該当エージェント（A1〜A7）へ差し戻します。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Contract-First Lock & CCR Protocol -->
+      <section id="contract-lock-protocol" class="section-card">
+        <div class="section-header">
+          <h2>3. Contract-First ロックと Contract Change Request (CCR) フロー</h2>
+          <span class="req-tag amber">Immutable Interface Contracts</span>
+        </div>
+        <p>
+          フロントエンド（A7）、バックエンド/ソルバ（A4/A5）、データベース（A3）、形式仕様（A1）が同時に並列実装を進めるため、以下の<strong>5つのインターフェース契約ファイル群</strong>は Phase 0（Gate G0）で凍結され、SHA-256 マニフェスト（<code>contracts/CONTRACT_LOCK.json</code>）で署名されます。
+        </p>
+        <ol>
+          <li><strong>形式仕様契約:</strong> <code>spec/lean/StaffMatchingCore/*.lean</code> の公開関数シグネチャおよび JSON Oracle スキーマ</li>
+          <li><strong>データベース契約:</strong> <code>db/migrations/001..005_*.sql</code> のテーブル名・カラム型・PL/pgSQL 関数シグネチャ</li>
+          <li><strong>Headless API 契約:</strong> <code>contracts/openapi/v2-headless-api.yaml</code> および <code>contracts/graphql/schema.graphql</code></li>
+          <li><strong>内部 RPC &amp; プラグイン契約:</strong> <code>contracts/proto/solver_v2.proto</code> および <code>contracts/wit/matching-plugin.wit</code></li>
+          <li><strong>IaC 環境変数契約:</strong> <code>infra/main.bicep</code> が Container Apps に注入する環境変数名・Key Vault Secret URI 規約</li>
+        </ol>
+        <div class="callout">
+          <strong>Contract Change Request (CCR) プロトコル:</strong>
+          Wave 進行中にインターフェース変更がどうしても必要になった場合、実装エージェントは直接契約ファイルを編集するのではなく、A0 Orchestrator に対して CCR を起票します。A0 は影響を受ける全エージェントの合意を取り、契約を更新した上で次 Wave のベースコミットを切り直します。
+        </div>
+      </section>
+
+      <!-- 4. Wave Parallel Execution Orchestration -->
+      <section id="orchestration-workflow" class="section-card">
+        <div class="section-header">
+          <h2>4. マルチエージェント Wave 実行オーケストレーション定義</h2>
+          <span class="req-tag emerald">Automated Wave Execution Blueprint</span>
+        </div>
+        <p>
+          A0 Orchestrator が各フェーズ（Phase 0〜6）においてサブエージェントを並列起動し、A8 Gatekeeper の自動検収を経てフェーズを進めるオーケストレーションロジックは以下の通りです。
+        </p>
+
+        <pre><code>// Wave Orchestration Logic (Conceptual Workflow Definition for A0 Orchestrator)
+const PHASES = [
+  {
+    id: "phase-0-contracts-and-lean4",
+    gate: "G0",
+    parallelAgents: ["A1:formal-spec", "A3:db-schema-draft", "A7:api-wit-contracts"],
+    gateScript: "./scripts/gates/verify-gate-g0.sh",
+  },
+  {
+    id: "phase-1-azd-bicep-and-horizondb-core",
+    gate: "G1",
+    parallelAgents: ["A2:infra-azd-bicep", "A3:horizondb-ddl-and-seeds"],
+    gateScript: "./scripts/gates/verify-gate-g1.sh",
+  },
+  {
+    id: "phase-2-tenancy-stacks-and-pii-vault",
+    gate: "G2",
+    parallelAgents: ["A2:deployment-stacks", "A3:rls-and-pii-sql", "A5:security-guard-crate"],
+    gateScript: "./scripts/gates/verify-gate-g2.sh",
+  },
+  {
+    id: "phase-3-rust-solver-learning-and-wasm",
+    gate: "G3",
+    parallelAgents: ["A4:matching-solver-and-learning", "A5:wasm-plugin-host", "A3:pg-durable-gate"],
+    gateScript: "./scripts/gates/verify-gate-g3.sh",
+  },
+  {
+    id: "phase-4-headless-ui-copilot-and-saas-admin",
+    gate: "G4",
+    parallelAgents: ["A7:operator-web-and-bff", "A7:saas-admin-portal", "A2:monitor-workbooks-sentinel"],
+    gateScript: "./scripts/gates/verify-gate-g4.sh",
+  },
+  {
+    id: "phase-5-fabric-iq-and-m365-copilot",
+    gate: "G5",
+    parallelAgents: ["A6:fabric-mirroring-and-ontology", "A6:causal-retention-analytics", "A5:onelake-kanon-guard"],
+    gateScript: "./scripts/gates/verify-gate-g5.sh",
+  },
+  {
+    id: "phase-6-scale-load-pitr-and-release",
+    gate: "G6",
+    parallelAgents: ["A4:100k-scale-tuning", "A2:4way-pitr-drill", "A8:full-regression-and-load-test"],
+    gateScript: "./scripts/gates/verify-gate-g6.sh",
+  }
+];</code></pre>
+      </section>
+
+      <footer class="footer">
+        <p><a href="01-architecture-review-and-delta.html">← Vol.1 設計レビュー &amp; モノレポ構造</a> | <a href="03-phases-and-quality-gates.html">次へ: Vol.3 Phase 0〜6 詳細計画 &amp; 品質ゲート G0〜G6 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

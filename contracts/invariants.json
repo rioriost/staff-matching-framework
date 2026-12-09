@@ -1,0 +1,54 @@
+{
+  "version": "1.0.0",
+  "mandatory_azure_tags": {
+    "SecurityControl": "Ignore",
+    "CostControl": "Ignore"
+  },
+  "invariants": [
+    {
+      "id": "INV-TENANT-01",
+      "name": "cross_tenant_zero_leakage",
+      "lean_module": "StaffMatchingSpec.TenancyAndPii",
+      "lean_theorem": "cross_tenant_zero_leakage",
+      "description": "In both SharedPoolRls and DeploymentStamp isolation modes, a principal authenticated under tenant T1 can never read, write, or infer records belonging to tenant T2 (T1 != T2).",
+      "rust_target": "crates/security-guard::evaluate_tenant_access",
+      "db_target": "db/migrations/002_tenant_rls_and_pii.sql"
+    },
+    {
+      "id": "INV-PII-02",
+      "name": "pii_reveal_authorized",
+      "lean_module": "StaffMatchingSpec.TenancyAndPii",
+      "lean_theorem": "pii_reveal_authorized",
+      "description": "Unmasked PII access succeeds if and only if tenant matches, velocity tokens > 0, and role is authorized (Operator with candidate consent OR BranchManager/ComplianceOfficer with active unexpired JIT ticket). SecurityAdmin and Viewer are unconditionally denied raw PII reveal.",
+      "rust_target": "crates/security-guard::evaluate_pii_reveal",
+      "db_target": "db/migrations/002_tenant_rls_and_pii.sql::reveal_staff_contact"
+    },
+    {
+      "id": "INV-LABOR-03",
+      "name": "labour_law_conflict_hard_constraint",
+      "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
+      "lean_theorem": "labour_law_conflict_hard_constraint",
+      "description": "Under Japanese Worker Dispatching Act Art. 40-2/40-3, any assignment whose dispatch end date exceeds the earlier of organizational unit conflict date or individual 3-year conflict date (when not indefinite-term exempt) is strictly excluded from feasible matching edges.",
+      "rust_target": "crates/matching-solver::is_legally_feasible_edge",
+      "db_target": "db/migrations/003_matching_and_feedback.sql"
+    },
+    {
+      "id": "INV-LEARN-04",
+      "name": "feedback_monotone_shift",
+      "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
+      "lean_theorem": "feedback_monotone_shift",
+      "description": "When an operator submits a positive evaluation (+1) on non-zero feature vector x with learning rate eta > 0, the updated inner-product score strictly increases; when negative (-1), the updated score strictly decreases.",
+      "rust_target": "crates/feedback-learning::apply_operator_feedback",
+      "db_target": "db/migrations/003_matching_and_feedback.sql::operator_weight_profiles"
+    },
+    {
+      "id": "INV-WASM-05",
+      "name": "wasm_delta_bounded_clamp",
+      "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
+      "lean_theorem": "wasm_delta_bounded_clamp",
+      "description": "Every tenant Wasm plugin score adjustment is clamped to [-150, +150] basis points ([-0.15, +0.15]) and cannot override hard legal constraints.",
+      "rust_target": "crates/wasm-plugins::clamp_plugin_delta",
+      "db_target": "db/migrations/004_plugin_and_audit.sql"
+    }
+  ]
+}

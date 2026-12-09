@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <defs>
+    <marker id="arrP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="660" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="16" width="1160" height="52" rx="8" fill="#312e81"/>
+  <text x="38" y="40" fill="#ffffff" font-size="16.5" font-weight="700">要件2 &amp; 4: Lean 4 定理証明支援系 + TLA+ による形式検証と実装等価性パイプライン</text>
+  <text x="38" y="58" fill="#c7d2fe" font-size="12">`rioriost/edi-sample` の知見を継承・拡張し、マルチテナント分離・PII保護・派遣法遵守・オペレーター評価学習の不変条件を数学的に証明</text>
+
+  <!-- Column 1: Mathematical Specifications in Lean 4 -->
+  <rect x="20" y="84" width="410" height="556" rx="10" fill="#ffffff" stroke="#6366f1" stroke-width="2"/>
+  <rect x="20" y="84" width="410" height="36" rx="10" fill="#4f46e5"/>
+  <text x="36" y="107" fill="#ffffff" font-size="13.5" font-weight="700">1. Lean 4 形式仕様と機械検証定理 (`spec/lean/`)</text>
+
+  <rect x="34" y="132" width="382" height="88" rx="8" fill="#eef2ff" stroke="#a5b4fc"/>
+  <text x="46" y="150" fill="#1e1b4b" font-size="11.5" font-weight="700">定理群A: マルチテナント非干渉性 &amp; フェンシング (`TenancyIsolation.lean`)</text>
+  <text x="46" y="166" fill="#334155" font-size="10">・`INV-T01 (Tenant Non-Interference)`: 任意の操作 `op` において `ctx.tenant ≠ row.tenant`</text>
+  <text x="46" y="180" fill="#334155" font-size="10">  ならば、Shared RLS / Stamp のいずれでも読み取り集合は空 `∅` かつ状態更新は起きない。</text>
+  <text x="46" y="194" fill="#334155" font-size="10">・`INV-T02 (Generation Fencing)`: `req.generation &lt; catalog.placement_generation`</text>
+  <text x="46" y="208" fill="#334155" font-size="10">  の古いワーカーからの書き込みは100%拒否され、移行中のSplit-Brainが発生しない。</text>
+
+  <rect x="34" y="230" width="382" height="92" rx="8" fill="#fff1f2" stroke="#fda4af"/>
+  <text x="46" y="248" fill="#881337" font-size="11.5" font-weight="700">定理群B: PII Vault アクセス制御 &amp; 大量窃取防止 (`PiiGuard.lean`)</text>
+  <text x="46" y="264" fill="#334155" font-size="10">・`INV-P01 (Role Disjointness)`: `role = SecurityAdmin` はポリシー操作が可能だが、</text>
+  <text x="46" y="278" fill="#334155" font-size="10">  いかなる状態遷移列でも `canDecryptPii = false` が不変である。</text>
+  <text x="46" y="292" fill="#334155" font-size="10">・`INV-P02 (Bounded Exfiltration)`: 任意の時間窓 `W` においてオペレーター `u` が復号</text>
+  <text x="46" y="306" fill="#334155" font-size="10">  できるPIIレコード数 `|Revealed(u, W)|` は必ず `BudgetMax` 以下であり、監査証跡と1対1対応する。</text>
+
+  <rect x="34" y="332" width="382" height="92" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="46" y="350" fill="#065f46" font-size="11.5" font-weight="700">定理群C: 労働基準法・労働者派遣法ハード制約 (`LaborLawConstraints.lean`)</text>
+  <text x="46" y="366" fill="#334155" font-size="10">・`INV-L01 (Conflict Date Soundness)`: 事業所単位・個人単位(同一組織単位3年)の抵触日</text>
+  <text x="46" y="380" fill="#334155" font-size="10">  `conflict_date &lt; order.end_date` のペアは、ソフトスコアや個人学習値に関わらず割当不可。</text>
+  <text x="46" y="394" fill="#334155" font-size="10">・`INV-L02 (Capacity &amp; Exclusivity)`: 同一時間帯におけるスタッフの重複配置は 0 であり、</text>
+  <text x="46" y="408" fill="#334155" font-size="10">  求人の配属数は `headcount_limit` を絶対に超過しない。</text>
+
+  <rect x="34" y="434" width="382" height="96" rx="8" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="46" y="452" fill="#78350f" font-size="11.5" font-weight="700">定理群D: オペレーター評価学習の単調性・有界性 (`FeedbackLearning.lean`)</text>
+  <text x="46" y="468" fill="#334155" font-size="10">・`INV-F01 (Directional Monotonicity)`: オペレーター `u` が特徴ベクトル `f &gt; 0` の提案に</text>
+  <text x="46" y="482" fill="#334155" font-size="10">  正評価 (`+1`) を与えた場合、正則化更新後の同一特徴ペアの再採点値は厳密に非減少となる。</text>
+  <text x="46" y="496" fill="#334155" font-size="10">・`INV-F02 (Hard Guardrail Preservation)`: 学習オフセット `|ΔS_op| &lt;= δ_max` は有界であり、</text>
+  <text x="46" y="510" fill="#334155" font-size="10">  不適格 (`HardEligible = false`) な候補が上位に浮上することは数学的に起こり得ない。</text>
+
+  <rect x="34" y="540" width="382" height="86" rx="8" fill="#f5f3ff" stroke="#c4b5fd"/>
+  <text x="46" y="558" fill="#4c1d95" font-size="11.5" font-weight="700">定理群E: Publication Gate &amp; 3つの整合性 (`PublicationGate.lean`)</text>
+  <text x="46" y="574" fill="#334155" font-size="10">・`INV-G01 (No Stale AI Promotion)`: `ai_artifact.source_revision ≠ entity.revision` の</text>
+  <text x="46" y="588" fill="#334155" font-size="10">  派生データは公開ビューに含まれない。</text>
+  <text x="46" y="602" fill="#334155" font-size="10">・`INV-G02 (Fail-Open Safety)`: AIパイプライン停止時も決定論的コアのみで整合的割当が成立。</text>
+
+  <!-- Column 2: TLA+ Distributed Model Checking -->
+  <rect x="455" y="84" width="340" height="556" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+  <rect x="455" y="84" width="340" height="36" rx="10" fill="#0284c7"/>
+  <text x="472" y="107" fill="#ffffff" font-size="13.5" font-weight="700">2. TLA+ 分散状態モデル検査 (`spec/tla/`)</text>
+
+  <rect x="470" y="132" width="310" height="150" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="482" y="152" fill="#0c4a6e" font-size="12" font-weight="700">並行ワークフロー &amp; フェイルオーバー検証</text>
+  <text x="482" y="170" fill="#334155" font-size="10.5">Lean 4 が関数・状態遷移の論理的普遍性を証明するのに対し、</text>
+  <text x="482" y="186" fill="#334155" font-size="10.5">TLA+ (TLC Model Checker) は非同期並行実行を検証:</text>
+  <text x="482" y="206" fill="#0f172a" font-size="10.5">・`StaffMatchingDurable.tla`:</text>
+  <text x="482" y="222" fill="#475569" font-size="10">  複数オペレーターが同一スタッフへ同時に打診した際の</text>
+  <text x="482" y="237" fill="#475569" font-size="10">  排他ロック・予約引当・タイムアウト補償のデッドロック不在性</text>
+  <text x="482" y="255" fill="#0f172a" font-size="10.5">・`TenantLiveMigration.tla`:</text>
+  <text x="482" y="271" fill="#475569" font-size="10">  Shared RLS から Deployment Stamp への無停止移行手順</text>
+
+  <rect x="470" y="296" width="310" height="162" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="482" y="316" fill="#0f172a" font-size="12" font-weight="700">4-Way PITR リコンシリエーション仕様</text>
+  <text x="482" y="334" fill="#334155" font-size="10.5">障害復旧時、以下の4つの状態ストア間の整合性を検証:</text>
+  <text x="482" y="354" fill="#334155" font-size="10">① Control Plane (`tenant_placements` / 世代番号)</text>
+  <text x="482" y="370" fill="#334155" font-size="10">② HorizonDB Operational (`matching_core` + `pg_durable`)</text>
+  <text x="482" y="386" fill="#334155" font-size="10">③ Azure Blob Storage (契約書原本・履歴書オブジェクト)</text>
+  <text x="482" y="402" fill="#334155" font-size="10">④ Microsoft Fabric OneLake Mirror (分析用Deltaテーブル)</text>
+  <text x="482" y="424" fill="#0369a1" font-size="10.5" font-weight="600">→ 不整合検出時は自動修復または隔離 (`quarantined`)</text>
+  <text x="482" y="440" fill="#0369a1" font-size="10.5" font-weight="600">   状態へ遷移することをTLA+でモデル検査</text>
+
+  <rect x="470" y="472" width="310" height="154" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="482" y="492" fill="#065f46" font-size="12" font-weight="700">仕様と実装の乖離防止 (Spec-to-Code Bridge)</text>
+  <text x="482" y="510" fill="#334155" font-size="10.5">「紙の上の証明」で終わらせないための3段階接続:</text>
+  <text x="482" y="530" fill="#334155" font-size="10">1. Lean 4 の `#eval` から JSON テストベクタを自動生成</text>
+  <text x="482" y="548" fill="#334155" font-size="10">2. Rust `proptest` で 100,000 件のランダム状態遷移を生成し</text>
+  <text x="482" y="564" fill="#334155" font-size="10">   Lean 4 参照モデルと出力・拒否理由が完全一致するか検証</text>
+  <text x="482" y="582" fill="#334155" font-size="10">3. 実 HorizonDB (PostgreSQL 17) コンテナに対する</text>
+  <text x="482" y="598" fill="#334155" font-size="10">   SQL RLS / トリガ統合テストで DB 層の不変条件を検証</text>
+
+  <!-- Column 3: CI/CD Gate & Production Runtime Enforcement -->
+  <rect x="820" y="84" width="360" height="556" rx="10" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+  <rect x="820" y="84" width="360" height="36" rx="10" fill="#059669"/>
+  <text x="836" y="107" fill="#ffffff" font-size="13.5" font-weight="700">3. CI/CD 検証ゲート &amp; 本番ランタイム不変条件監視</text>
+
+  <rect x="836" y="132" width="328" height="146" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="848" y="152" fill="#0f172a" font-size="12" font-weight="700">GitHub Actions 形式検証パイプライン</text>
+  <rect x="848" y="164" width="304" height="24" rx="4" fill="#1e293b"/>
+  <text x="858" y="180" fill="#38bdf8" font-size="10.5" font-family="monospace">$ cd spec/lean &amp;&amp; lake build (sorry 禁止検査)</text>
+  <rect x="848" y="194" width="304" height="24" rx="4" fill="#1e293b"/>
+  <text x="858" y="210" fill="#38bdf8" font-size="10.5" font-family="monospace">$ tlc2.TLC StaffMatchingDurable.tla</text>
+  <rect x="848" y="224" width="304" height="24" rx="4" fill="#1e293b"/>
+  <text x="858" y="240" fill="#38bdf8" font-size="10.5" font-family="monospace">$ cargo test --workspace --features formal-trace</text>
+  <text x="848" y="266" fill="#be123c" font-size="10.5" font-weight="700">※ `sorry` (未証明箇所) が1つでも残っているとマージ不可</text>
+
+  <rect x="836" y="292" width="328" height="168" rx="8" fill="#f0fdf4" stroke="#34d399"/>
+  <text x="848" y="312" fill="#065f46" font-size="12" font-weight="700">Rust 型システムによるコンパイル時強制</text>
+  <text x="848" y="330" fill="#334155" font-size="10.5">Lean 4 の不変条件を Rust の Newtype と Typestate に直結:</text>
+  <text x="848" y="350" fill="#1e293b" font-size="10" font-family="monospace">TenantScopedTx&lt;'a, VerifiedGeneration&gt;</text>
+  <text x="848" y="366" fill="#475569" font-size="10">→ `set_config('app.tenant_id')` 実行済みのTx型しか</text>
+  <text x="848" y="380" fill="#475569" font-size="10">   リポジトリメソッドに渡せない (未設定クエリはコンパイルエラー)</text>
+  <text x="848" y="400" fill="#1e293b" font-size="10" font-family="monospace">PublishedFeatures&lt;RevisionMatched&gt;</text>
+  <text x="848" y="416" fill="#475569" font-size="10">→ Publication Gate 通過済みの型しかソルバに入力不可</text>
+  <text x="848" y="436" fill="#1e293b" font-size="10" font-family="monospace">PiiRevealToken&lt;AuthorizedOperator, WithinBudget&gt;</text>
+  <text x="848" y="452" fill="#475569" font-size="10">→ 予算チェック通過トークンなしではPII復号関数を呼び出し不可</text>
+
+  <rect x="836" y="474" width="328" height="152" rx="8" fill="#fffbeb" stroke="#fbbf24"/>
+  <text x="848" y="494" fill="#78350f" font-size="12" font-weight="700">本番 Runtime Invariant Monitor</text>
+  <text x="848" y="512" fill="#334155" font-size="10.5">・HorizonDB 内の `CONSTRAINT TRIGGER` と Rust ミドルウェアで</text>
+  <text x="848" y="528" fill="#334155" font-size="10.5">  `INV-T01..INV-G02` をリアルタイムアサート</text>
+  <text x="848" y="546" fill="#334155" font-size="10.5">・万一のWasmプラグイン異常時には該当プラグインのみ即時</text>
+  <text x="848" y="562" fill="#334155" font-size="10.5">  Circuit Breaker で切り離し、ベースライン採点へ自動フォールバック</text>
+  <text x="848" y="582" fill="#334155" font-size="10.5">・Canary ロールアウト時は 1st Ring (合成テナント) で全不変条件</text>
+  <text x="848" y="598" fill="#334155" font-size="10.5">  検査をパスしてから本番 Stamp へ段階展開</text>
+
+  <path d="M 430 350 L 453 350" stroke="#4f46e5" stroke-width="2.5" fill="none" marker-end="url(#arrP)"/>
+  <path d="M 795 350 L 818 350" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrG)"/>
+</svg>

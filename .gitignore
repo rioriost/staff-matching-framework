@@ -1,0 +1,38 @@
+# Rust / Cargo build artifacts
+/target/
+target/
+
+# Lean 4 / Lake build artifacts
+/formal/.lake/
+formal/.lake/
+
+# Azure Developer CLI (azd) local environment state & secrets
+/.azure/
+.azure/
+
+# Environment variables and secrets
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.pfx
+secrets/
+
+# Node.js / tooling
+node_modules/
+npm-debug.log*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Logs and temporary files
+*.log
+tmp/
+temp/

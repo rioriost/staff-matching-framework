@@ -1,0 +1,80 @@
+{
+  "name": "StaffMatching_HorizonDB_DirectLake_IQ",
+  "compatibilityLevel": 1604,
+  "model": {
+    "culture": "ja-JP",
+    "defaultPowerBIDataSourceVersion": "powerBI_V3",
+    "DirectLakeBehavior": "DirectLakeOnly",
+    "tables": [
+      {
+        "name": "FactPlacements",
+        "columns": [
+          { "name": "assignment_id", "dataType": "string" },
+          { "name": "tenant_id", "dataType": "string" },
+          { "name": "operator_id", "dataType": "string" },
+          { "name": "job_id", "dataType": "string" },
+          { "name": "staff_id", "dataType": "string" },
+          { "name": "retained_180d", "dataType": "int64" },
+          { "name": "actual_commute_minutes", "dataType": "double" },
+          { "name": "actual_monthly_overtime_min", "dataType": "double" },
+          { "name": "early_termination_reason", "dataType": "string" }
+        ],
+        "measures": [
+          {
+            "name": "Cohort Size",
+            "expression": "COUNTROWS('FactPlacements')"
+          },
+          {
+            "name": "Retention Rate 6M %",
+            "description": "6ヶ月（180日）定着率（K-匿名性ガード k >= 5 適用）",
+            "expression": "IF([Cohort Size] >= 5, DIVIDE(CALCULATE(COUNTROWS('FactPlacements'), 'FactPlacements'[retained_180d] = 1), [Cohort Size]) * 100.0, BLANK())"
+          },
+          {
+            "name": "Avg Commute Minutes",
+            "description": "配置人材の平均片道通勤時間（分）（K-匿名性ガード k >= 5 適用）",
+            "expression": "IF([Cohort Size] >= 5, AVERAGE('FactPlacements'[actual_commute_minutes]), BLANK())"
+          },
+          {
+            "name": "36 Agreement Utilization %",
+            "description": "36協定月間残業上限(2700分=45h)に対する実質残業消化率（%）",
+            "expression": "IF([Cohort Size] >= 5, DIVIDE(AVERAGE('FactPlacements'[actual_monthly_overtime_min]), 2700.0) * 100.0, BLANK())"
+          },
+          {
+            "name": "Operator Retention Delta vs Tenant Avg",
+            "description": "テナント平均定着率に対するオペレーター別6ヶ月定着率差分（pt）",
+            "expression": "VAR OpRet = [Retention Rate 6M %] VAR AllRet = CALCULATE([Retention Rate 6M %], ALL('DimOperator')) RETURN IF(NOT(ISBLANK(OpRet)), OpRet - AllRet, BLANK())"
+          }
+        ]
+      },
+      {
+        "name": "DimOperator",
+        "columns": [
+          { "name": "tenant_id", "dataType": "string" },
+          { "name": "operator_id", "dataType": "string" },
+          { "name": "operator_name", "dataType": "string" },
+          { "name": "skill_weight_bp", "dataType": "int64" },
+          { "name": "graph_weight_bp", "dataType": "int64" },
+          { "name": "commute_weight_bp", "dataType": "int64" },
+          { "name": "tariff_weight_bp", "dataType": "int64" },
+          { "name": "retention_weight_bp", "dataType": "int64" }
+        ]
+      }
+    ],
+    "roles": [
+      {
+        "name": "TenantIsolatedAnalyticsReader",
+        "modelPermission": "read",
+        "tablePermissions": [
+          {
+            "name": "FactPlacements",
+            "filterExpression": "[tenant_id] = CUSTOMDATA()"
+          },
+          {
+            "name": "DimOperator",
+            "filterExpression": "[tenant_id] = CUSTOMDATA()"
+          }
+        ]
+      }
+    ]
+  }
+}

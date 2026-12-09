@@ -1,0 +1,706 @@
+openapi: 3.1.0
+info:
+  title: Staff Matching SaaS Framework — Headless BFF & SaaS Control Plane API
+  version: 1.0.0
+  description: >
+    Contract-First OpenAPI 3.1 specification for the Multi-Tenant Staffing Agency SaaS Framework
+    powered by Azure HorizonDB, Lean 4 formal verification, Wasm Component Model plugins,
+    and Microsoft Fabric IQ integration.
+servers:
+  - url: /
+    description: Default API Gateway / Container Apps ingress
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: Liveness, readiness, and formal verification gate status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /api/v1/master-data/summary:
+    get:
+      operationId: getMasterDataSummary
+      summary: Bundled Japanese staffing master data summary (JIS X 0401/0402, ISCO-08, Labor Standards, Contract Templates)
+      responses:
+        "200":
+          description: Master data counts and sample records
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterDataSummary"
+  /api/v1/control-plane/tenants:
+    get:
+      operationId: listTenants
+      summary: SaaS Provider Control Plane — List all tenants and their Azure Deployment Stack status
+      responses:
+        "200":
+          description: List of tenants
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TenantRecord"
+    post:
+      operationId: createTenant
+      summary: SaaS Provider Control Plane — Dynamically onboard a tenant via Azure Deployment Stacks (RLS or Stamp)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTenantRequest"
+      responses:
+        "201":
+          description: Tenant created and Deployment Stack provisioned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantRecord"
+  /api/v1/control-plane/tenants/{tenant_id}:
+    delete:
+      operationId: deleteTenant
+      summary: SaaS Provider Control Plane — Offboard tenant and purge Azure Deployment Stack (actionOnUnmanage=deleteAll)
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Tenant offboarded and Deployment Stack purged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteTenantResponse"
+  /api/v1/control-plane/monitoring:
+    get:
+      operationId: getControlPlaneMonitoring
+      summary: SaaS Provider Control Plane — HorizonDB, MCMF Solver, and Tenant SLA telemetry
+      responses:
+        "200":
+          description: Platform telemetry snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformMonitoringSnapshot"
+  /api/v1/control-plane/security-alerts:
+    get:
+      operationId: listSecurityAlerts
+      summary: SaaS Provider Control Plane — PII velocity alerts, Sentinel incidents, and hash-chain integrity status
+      responses:
+        "200":
+          description: Security alerts and audit status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityAlertsResponse"
+  /api/v1/tenants/{tenant_id}/staff:
+    get:
+      operationId: listStaff
+      summary: List staff profiles for a tenant (PII masked by default per INV-PII-02)
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Masked staff profiles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StaffProfileView"
+  /api/v1/tenants/{tenant_id}/staff/{staff_id}/reveal-pii:
+    post:
+      operationId: revealStaffPii
+      summary: Controlled PII reveal requiring authorized role, JIT ticket or consent, and velocity token bucket check
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: staff_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevealPiiRequest"
+      responses:
+        "200":
+          description: Unmasked PII with immutable audit ledger receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevealPiiResponse"
+        "403":
+          description: Denied by RBAC, JIT ticket policy, or Cross-Tenant isolation
+        "429":
+          description: Denied by Velocity Token Bucket rate limiter (anti-bulk-exfiltration)
+  /api/v1/tenants/{tenant_id}/job-orders:
+    get:
+      operationId: listJobOrders
+      summary: List open job orders for a tenant
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of job orders
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/JobOrderView"
+  /api/v1/jobs:
+    get:
+      operationId: searchJobs
+      summary: Search and filter job requisitions for operator workflow (keyword, occupation, business_type, status)
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: occupation
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: business_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, dispatch, placement]
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, open, closed]
+      responses:
+        "200":
+          description: Filtered job requisitions with worksite and condition details
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/jobs/{job_id}:
+    get:
+      operationId: getJobDetail
+      summary: Get detailed job requisition including worksite, shift, requirements, and Worker Dispatch Act metadata
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job requisition detail
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/jobs/{job_id}/candidates:
+    get:
+      operationId: evaluateJobCandidates
+      summary: Evaluate all tenant staff for a selected job requisition (returns recommended, eligible, and ineligible candidates with legal/qualification reasons, 5-axis radar breakdown, commute geometry, and operator pins)
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: operator_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: pins
+          in: query
+          required: false
+          description: Comma-separated staff IDs pinned by the operator
+          schema:
+            type: string
+        - name: include_ineligible
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Per-job candidate evaluation list
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/staff:
+    get:
+      operationId: searchStaff
+      summary: Search and filter masked staff profiles for the active tenant
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: occupation
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Masked staff profiles with employment history and evidence
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/staff/{staff_id}:
+    get:
+      operationId: getStaffDetail
+      summary: Get detailed masked staff profile with employment evaluations and evidence records
+      parameters:
+        - name: staff_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Detailed masked staff profile
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/staff/{staff_id}/evidence:
+    get:
+      operationId: listStaffEvidence
+      summary: List objective evidence records attached to a staff profile
+      parameters:
+        - name: staff_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Staff evidence records
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: addStaffEvidence
+      summary: Append an objective evidence record (skill verification, attendance record, work fact)
+      parameters:
+        - name: staff_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: Created evidence record
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/introductions:
+    get:
+      operationId: listIntroductions
+      summary: List dispatch/placement introduction lifecycle records (optionally filtered by job_id or staff_id)
+      parameters:
+        - name: job_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: staff_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Introduction lifecycle records
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: createIntroduction
+      summary: Create or update an introduction record for a job-staff match
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: Created introduction record
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/introductions/{intro_id}/action:
+    post:
+      operationId: advanceIntroductionLifecycle
+      summary: Advance introduction lifecycle state (propose_interview with Article 26 Clause 6 guardrail, confirm_assignment, cancel)
+      parameters:
+        - name: intro_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Updated introduction lifecycle record
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Blocked by Worker Dispatch Act Article 26 Clause 6 (prohibition of prior client interviews for standard dispatch)
+  /api/v1/tenants/{tenant_id}/match:
+    post:
+      operationId: runGlobalMatching
+      summary: Execute 3-stage pipeline (Labor Law hard filter + Hybrid Recall + Personalized MCMF global matching + Wasm plugins)
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MatchRequest"
+      responses:
+        "200":
+          description: Global optimal assignment and candidate rankings with explainability breakdown
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchResponse"
+  /api/v1/tenants/{tenant_id}/evaluations:
+    post:
+      operationId: submitOperatorEvaluation
+      summary: Submit operator evaluation (valid / invalid + reason codes + note) and update personalized weights Δw_u
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorEvaluationRequest"
+      responses:
+        "200":
+          description: Updated operator weight vector and monotone score verification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorEvaluationResponse"
+  /api/v1/tenants/{tenant_id}/plugins:
+    get:
+      operationId: listTenantPlugins
+      summary: List Wasm Component Model plugins configured for a tenant
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active and available Wasm plugins
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WasmPluginMetadata"
+  /api/v1/tenants/{tenant_id}/copilot/assist:
+    post:
+      operationId: runOperatorCopilotAssist
+      summary: AI Operator Copilot assistance with deterministic Fail-Open fallback
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CopilotAssistRequest"
+      responses:
+        "200":
+          description: Structured AI Copilot assistance response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CopilotAssistResponse"
+  /api/v1/tenants/{tenant_id}/analytics/retention:
+    get:
+      operationId: getOperatorRetentionAnalytics
+      summary: Microsoft Fabric IQ / DirectLake Semantic Model query — Operator retention comparison & causal attribution
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Operator retention comparison and causal factor breakdown
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetentionAnalyticsResponse"
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status, version, lean4_invariants_verified, horizondb_mode, mandatory_tags]
+      properties:
+        status: { type: string }
+        version: { type: string }
+        lean4_invariants_verified: { type: boolean }
+        horizondb_mode: { type: string }
+        mandatory_tags:
+          type: object
+          additionalProperties: { type: string }
+    MasterDataSummary:
+      type: object
+      required: [prefectures_count, municipalities_count, job_categories_count, labor_law_rules_count, contract_templates_count]
+      properties:
+        prefectures_count: { type: integer }
+        municipalities_count: { type: integer }
+        job_categories_count: { type: integer }
+        labor_law_rules_count: { type: integer }
+        contract_templates_count: { type: integer }
+    TenantRecord:
+      type: object
+      required: [tenant_id, tenant_name, isolation_mode, deployment_stack_name, stack_status, region, tags]
+      properties:
+        tenant_id: { type: string }
+        tenant_name: { type: string }
+        isolation_mode: { type: string, enum: [SharedPoolRls, DeploymentStamp] }
+        deployment_stack_name: { type: string }
+        stack_status: { type: string }
+        region: { type: string }
+        tags:
+          type: object
+          additionalProperties: { type: string }
+    CreateTenantRequest:
+      type: object
+      required: [tenant_id, tenant_name, isolation_mode, region]
+      properties:
+        tenant_id: { type: string }
+        tenant_name: { type: string }
+        isolation_mode: { type: string, enum: [SharedPoolRls, DeploymentStamp] }
+        region: { type: string }
+        enabled_plugins:
+          type: array
+          items: { type: string }
+    DeleteTenantResponse:
+      type: object
+      required: [tenant_id, purged_stack_name, action_on_unmanage, status]
+      properties:
+        tenant_id: { type: string }
+        purged_stack_name: { type: string }
+        action_on_unmanage: { type: string }
+        status: { type: string }
+    PlatformMonitoringSnapshot:
+      type: object
+      required: [horizondb_clusters, mcmf_p95_ms, diskann_p95_ms, fabric_replication_lag_sec]
+      properties:
+        horizondb_clusters:
+          type: array
+          items: { type: object }
+        mcmf_p95_ms: { type: number }
+        diskann_p95_ms: { type: number }
+        fabric_replication_lag_sec: { type: number }
+    SecurityAlertsResponse:
+      type: object
+      required: [hash_chain_valid, total_audit_entries, alerts]
+      properties:
+        hash_chain_valid: { type: boolean }
+        total_audit_entries: { type: integer }
+        alerts:
+          type: array
+          items: { type: object }
+    StaffProfileView:
+      type: object
+      required: [staff_id, tenant_id, display_code, masked_name, masked_phone, prefecture_code, job_category_code, hourly_wage_expectation, skills]
+      properties:
+        staff_id: { type: string }
+        tenant_id: { type: string }
+        display_code: { type: string }
+        masked_name: { type: string }
+        masked_phone: { type: string }
+        prefecture_code: { type: string }
+        job_category_code: { type: string }
+        hourly_wage_expectation: { type: integer }
+        skills:
+          type: array
+          items: { type: string }
+    RevealPiiRequest:
+      type: object
+      required: [operator_id, role, has_candidate_consent]
+      properties:
+        operator_id: { type: string }
+        role: { type: string, enum: [Operator, BranchManager, ComplianceOfficer, SecurityAdmin, Viewer] }
+        has_candidate_consent: { type: boolean }
+        jit_ticket_id: { type: string }
+        purpose: { type: string }
+    RevealPiiResponse:
+      type: object
+      required: [staff_id, full_name, phone, email, audit_entry_hash, remaining_hourly_budget]
+      properties:
+        staff_id: { type: string }
+        full_name: { type: string }
+        phone: { type: string }
+        email: { type: string }
+        audit_entry_hash: { type: string }
+        remaining_hourly_budget: { type: integer }
+    JobOrderView:
+      type: object
+      required: [job_id, tenant_id, client_name, title, job_category_code, offered_hourly_wage, required_skills]
+      properties:
+        job_id: { type: string }
+        tenant_id: { type: string }
+        client_name: { type: string }
+        title: { type: string }
+        job_category_code: { type: string }
+        offered_hourly_wage: { type: integer }
+        required_skills:
+          type: array
+          items: { type: string }
+    MatchRequest:
+      type: object
+      required: [operator_id]
+      properties:
+        operator_id: { type: string }
+        job_id: { type: string }
+    MatchResponse:
+      type: object
+      required: [operator_id, solver_elapsed_ms, connected_components, recommendations]
+      properties:
+        operator_id: { type: string }
+        solver_elapsed_ms: { type: number }
+        connected_components: { type: integer }
+        recommendations:
+          type: array
+          items: { type: object }
+    OperatorEvaluationRequest:
+      type: object
+      required: [operator_id, staff_id, job_id, is_valid, reason_codes, note]
+      properties:
+        operator_id: { type: string }
+        staff_id: { type: string }
+        job_id: { type: string }
+        is_valid: { type: boolean }
+        reason_codes:
+          type: array
+          items: { type: string }
+        note: { type: string }
+    OperatorEvaluationResponse:
+      type: object
+      required: [operator_id, previous_score, updated_score, monotone_verified, updated_weights]
+      properties:
+        operator_id: { type: string }
+        previous_score: { type: number }
+        updated_score: { type: number }
+        monotone_verified: { type: boolean }
+        updated_weights: { type: object }
+    WasmPluginMetadata:
+      type: object
+      required: [plugin_id, name, version, hook_point, max_fuel, status]
+      properties:
+        plugin_id: { type: string }
+        name: { type: string }
+        version: { type: string }
+        hook_point: { type: string }
+        max_fuel: { type: integer }
+        status: { type: string }
+    CopilotAssistRequest:
+      type: object
+      required: [capability, operator_id, context_text]
+      properties:
+        capability:
+          type: string
+          enum:
+            - job_order_structuring
+            - match_rationale_explanation
+            - evaluation_reason_suggestion
+            - interview_briefing
+            - compliance_clause_check
+            - natural_language_command
+        operator_id: { type: string }
+        context_text: { type: string }
+        simulate_ai_outage: { type: boolean }
+    CopilotAssistResponse:
+      type: object
+      required: [capability, mode, summary, structured_payload]
+      properties:
+        capability: { type: string }
+        mode: { type: string, enum: [AiAssisted, DeterministicFallback] }
+        summary: { type: string }
+        structured_payload: { type: object }
+    RetentionAnalyticsResponse:
+      type: object
+      required: [tenant_id, operator_a, operator_b, retention_gap_pct, p_value, primary_causal_factors, copilot_narrative]
+      properties:
+        tenant_id: { type: string }
+        operator_a: { type: object }
+        operator_b: { type: object }
+        retention_gap_pct: { type: number }
+        p_value: { type: number }
+        primary_causal_factors:
+          type: array
+          items: { type: object }
+        copilot_narrative: { type: string }

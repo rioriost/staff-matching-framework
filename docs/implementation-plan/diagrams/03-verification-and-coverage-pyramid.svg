@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 740" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Meiryo', sans-serif">
+  <defs>
+    <linearGradient id="bgPyr" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <filter id="shPyr" x="-4%" y="-4%" width="108%" height="108%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="1240" height="740" rx="16" fill="url(#bgPyr)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <rect x="24" y="20" width="1192" height="58" rx="12" fill="#0f172a"/>
+  <text x="48" y="46" fill="#ffffff" font-size="18" font-weight="700">図3: Lean 4 形式検証 × 多層カバレッジテスト統合ピラミッド (Formal Proof + Empirical Coverage)</text>
+  <text x="48" y="66" fill="#94a3b8" font-size="12">「仕様の正しさ」を証明する Lean 4 と、「実装・SQL・通信・UI・インフラの網羅性」を保証するカバレッジテストを Differential Testing で直結</text>
+
+  <!-- Left Side: 5-Layer Pyramid -->
+  <g filter="url(#shPyr)">
+    <!-- Layer 1 (Top) -->
+    <polygon points="360,104 490,104 540,196 310,196" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+    <text x="425" y="136" text-anchor="middle" fill="#92400e" font-size="12.5" font-weight="700">Layer 1: 形式仕様証明</text>
+    <text x="425" y="156" text-anchor="middle" fill="#b45309" font-size="11" font-weight="600">Lean 4 + TLA+ (Apalache)</text>
+    <text x="425" y="176" text-anchor="middle" fill="#78350f" font-size="10.5">sorry = 0 / 不変条件100%機械証明</text>
+
+    <!-- Layer 2 -->
+    <polygon points="310,206 540,206 600,304 250,304" fill="#e0e7ff" stroke="#6366f1" stroke-width="2"/>
+    <text x="425" y="238" text-anchor="middle" fill="#312e81" font-size="13" font-weight="700">Layer 2: 仕様・実装 Differential Testing</text>
+    <text x="425" y="258" text-anchor="middle" fill="#4338ca" font-size="11" font-weight="600">Lean 4 Oracle (lake exe) ⇄ Rust proptest ⇄ PL/pgSQL</text>
+    <text x="425" y="278" text-anchor="middle" fill="#3730a3" font-size="10.5">10,000+ ランダム境界入力で3者の出力が1ビットの狂いもなく一致</text>
+
+    <!-- Layer 3 -->
+    <polygon points="250,314 600,314 670,434 180,434" fill="#dcfce7" stroke="#10b981" stroke-width="2"/>
+    <text x="425" y="346" text-anchor="middle" fill="#065f46" font-size="13.5" font-weight="700">Layer 3: コードカバレッジ &amp; DB RLS 網羅テスト</text>
+    <text x="425" y="368" text-anchor="middle" fill="#047857" font-size="11.5" font-weight="600">cargo-llvm-cov (Rust) + pgTAP (HorizonDB) + Vitest (UI/BFF)</text>
+    <text x="425" y="390" text-anchor="middle" fill="#064e3b" font-size="11">Rust Line ≥ 90% (Security ≥ 95%) / Branch ≥ 85%</text>
+    <text x="425" y="410" text-anchor="middle" fill="#064e3b" font-size="11">pgTAP: 全テーブル FORCE RLS 100% + 全5ロール肯定/否定マトリクス</text>
+
+    <!-- Layer 4 -->
+    <polygon points="180,444 670,444 740,554 110,554" fill="#f3e8ff" stroke="#9333ea" stroke-width="2"/>
+    <text x="425" y="476" text-anchor="middle" fill="#581c87" font-size="13.5" font-weight="700">Layer 4: ミューテーションテスト &amp; 境界ファジング</text>
+    <text x="425" y="498" text-anchor="middle" fill="#6b21a8" font-size="11.5" font-weight="600">cargo-mutants (テスト検出力検証) + cargo-fuzz (Wasm WIT / Parser)</text>
+    <text x="425" y="520" text-anchor="middle" fill="#4c1d95" font-size="11">派遣法抵触日・PII認可・スコアクリップへの人工バグ注入撃墜率 ≥ 90%</text>
+    <text x="425" y="538" text-anchor="middle" fill="#4c1d95" font-size="11">悪意あるWasmプラグイン・破損JSON/PDF入力でのパニック/メモリ漏洩 0件</text>
+
+    <!-- Layer 5 (Base) -->
+    <polygon points="110,564 740,564 810,694 40,694" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+    <text x="425" y="598" text-anchor="middle" fill="#1e3a8a" font-size="14" font-weight="700">Layer 5: E2E マルチデバイス・IaC 静的検査・大規模負荷 &amp; 4-Way PITR 検証</text>
+    <text x="425" y="620" text-anchor="middle" fill="#1d4ed8" font-size="11.5" font-weight="600">Playwright (PC/Tablet/Mobile) + PSRule for Azure + Azure Load Testing</text>
+    <text x="425" y="642" text-anchor="middle" fill="#1e40af" font-size="11">• azd provision/deploy/up/down + 動的テナント Deployment Stack 生成/破棄 E2E</text>
+    <text x="425" y="660" text-anchor="middle" fill="#1e40af" font-size="11">• 10万人材×2万案件スケール試験 (検索 p95 &lt; 120ms / 全体最適 &lt; 1.8s)</text>
+    <text x="425" y="678" text-anchor="middle" fill="#1e40af" font-size="11">• Azure OpenAI 停止時 Fail-Open 検証 &amp; 4-Way PITR カオス復旧訓練</text>
+  </g>
+
+  <!-- Right Panel: Why Lean 4 Alone is Insufficient & Coverage Threshold Matrix -->
+  <g filter="url(#shPyr)">
+    <rect x="830" y="104" width="386" height="264" rx="12" fill="#ffffff" stroke="#f59e0b" stroke-width="2"/>
+    <rect x="830" y="104" width="386" height="38" rx="12" fill="#fffbeb"/>
+    <text x="848" y="128" fill="#92400e" font-size="13" font-weight="700">なぜ Lean 4 だけでは不十分なのか？ (残存リスク領域)</text>
+
+    <text x="848" y="160" fill="#1e293b" font-size="11.5" font-weight="700">1. Refinement Gap (仕様と実装の乖離)</text>
+    <text x="858" y="178" fill="#475569" font-size="11">Lean 4で証明した純粋関数と、実際に稼働する Rust や PL/pgSQL</text>
+    <text x="858" y="194" fill="#475569" font-size="11">の実装で条件分岐や境界値 (`&lt;` vs `&lt;=`) がズレるリスク。</text>
+
+    <text x="848" y="218" fill="#1e293b" font-size="11.5" font-weight="700">2. DB設定・SQLバインディング漏れ</text>
+    <text x="858" y="236" fill="#475569" font-size="11">新規追加テーブルでの `FORCE ROW LEVEL SECURITY` 宣言忘れや、</text>
+    <text x="858" y="252" fill="#475569" font-size="11">`SET LOCAL app.tenant_id` のトランザクションスコープ外れ。</text>
+
+    <text x="848" y="276" fill="#1e293b" font-size="11.5" font-weight="700">3. I/O・シリアライゼーション・Wasm・UI</text>
+    <text x="858" y="294" fill="#475569" font-size="11">JSON/GraphQL 型変換、Wasm プラグインのメモリ制限、PC/スマホ</text>
+    <text x="858" y="310" fill="#475569" font-size="11">画面での操作導線、Bicep の RBAC 設定ミスは実機テストが不可欠。</text>
+
+    <rect x="846" y="326" width="354" height="30" rx="6" fill="#fef3c7"/>
+    <text x="858" y="345" fill="#92400e" font-size="11" font-weight="700">→ だからこそ「Lean 4 + カバレッジ + Differential Test」を結合</text>
+
+    <!-- Coverage Threshold Box -->
+    <rect x="830" y="388" width="386" height="306" rx="12" fill="#ffffff" stroke="#10b981" stroke-width="2"/>
+    <rect x="830" y="388" width="386" height="38" rx="12" fill="#ecfdf5"/>
+    <text x="848" y="412" fill="#065f46" font-size="13" font-weight="700">モジュール別 必須カバレッジ基準 (CI Hard Gate)</text>
+
+    <text x="848" y="444" fill="#0f172a" font-size="11.5" font-weight="700">• crates/security &amp; pii-guard (Rust)</text>
+    <text x="860" y="462" fill="#059669" font-size="11" font-weight="700">Line ≥ 95% / Branch ≥ 90% / Mutation ≥ 90%</text>
+
+    <text x="848" y="488" fill="#0f172a" font-size="11.5" font-weight="700">• crates/matching-solver &amp; learning (Rust)</text>
+    <text x="860" y="506" fill="#059669" font-size="11" font-weight="700">Line ≥ 92% / Branch ≥ 88% / Oracle一致 100%</text>
+
+    <text x="848" y="532" fill="#0f172a" font-size="11.5" font-weight="700">• crates/api-bff &amp; wasm-host (Rust)</text>
+    <text x="860" y="550" fill="#059669" font-size="11" font-weight="700">Line ≥ 88% / Branch ≥ 82% / Fuzzing 0 crash</text>
+
+    <text x="848" y="576" fill="#0f172a" font-size="11.5" font-weight="700">• db/migrations &amp; PL/pgSQL (HorizonDB pgTAP)</text>
+    <text x="860" y="594" fill="#059669" font-size="11" font-weight="700">RLS対象テーブル検証 100% / 関数分岐 100%</text>
+
+    <text x="848" y="620" fill="#0f172a" font-size="11.5" font-weight="700">• apps/web-operator &amp; apps/saas-admin (TS/React)</text>
+    <text x="860" y="638" fill="#059669" font-size="11" font-weight="700">Vitest Line ≥ 85% / Playwright 主要導線 100%</text>
+
+    <text x="848" y="664" fill="#0f172a" font-size="11.5" font-weight="700">• infra/*.bicep (IaC)</text>
+    <text x="860" y="682" fill="#059669" font-size="11" font-weight="700">PSRule for Azure 100% Pass / What-If 差分検証</text>
+  </g>
+</svg>

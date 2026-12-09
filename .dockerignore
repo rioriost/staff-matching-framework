@@ -1,0 +1,13 @@
+target
+target/
+.azure
+.azure/
+.git
+.git/
+docs
+docs/
+formal/.lake
+formal/.lake/
+node_modules
+node_modules/
+*.log

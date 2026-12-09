@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.3 Microsoft Fabric / Fabric IQ &amp; M365 Copilot 自然言語解析 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 03</span>
+        <span>Microsoft Fabric IQ, M365 Copilot &amp; Privacy-Preserving Analytics</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html" class="active">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.3 目次 (Req 3)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#fabric-architecture" class="current">1. HorizonDB × Fabric 統合全体像</a></li>
+        <li><a href="#ontology-design">2. Fabric IQ ビジネスオントロジー定義</a></li>
+        <li><a href="#operator-retention-walkthrough">3. 「オペレータA vs B 定着率分析」完全トレース</a></li>
+        <li><a href="#dax-and-spark">4. Semantic Model DAX &amp; 因果推論モデル</a></li>
+        <li><a href="#analytics-scenarios">5. M365 Copilot 解析シナリオカタログ (10選)</a></li>
+        <li><a href="#fabric-pii-governance">6. Fabric/Copilot におけるPIIアクセス制御</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="02-tenancy-security-and-lean4.html">← 02. Lean 4・分離・PII保護</a></li>
+        <li><a href="04-operator-learning-and-ai-assist.html">→ 04. 評価学習 &amp; AIオペレータ支援</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 03 Deep-Dive</div>
+        <h1>Vol.3: Azure HorizonDB × Microsoft Fabric / Fabric IQ × M365 Copilot による自然言語データ解析と因果推論</h1>
+        <p>
+          HorizonDB に蓄積されたマッチング提案・オペレーター評価・配属契約・定着実績を Zero-ETL で Microsoft Fabric OneLake に接続し、Fabric IQ オントロジーと Data Agent を通じて M365 Copilot から自然言語で高度な統計検定・原因分析を実行するアーキテクチャを定義します。
+        </p>
+      </section>
+
+      <!-- 1. Overview -->
+      <section id="fabric-architecture" class="section-card">
+        <div class="section-header">
+          <h2>1. Azure HorizonDB から Microsoft Fabric IQ / M365 Copilot へのデータフロー</h2>
+          <span class="req-tag emerald">Requirement 03 — Federated Analytics</span>
+        </div>
+        <p>
+          Microsoft 公式の HorizonDB Federated Analytics パターンに準拠し、OLTP ワークロード（HorizonDB）に一切の集計負荷をかけずに、<strong>① Database Mirroring (OneLake Delta 変換) → ② SQL Analytics Endpoint → ③ Direct Lake Semantic Model → ④ Fabric IQ Ontology &amp; Data Agent → ⑤ Microsoft 365 Copilot</strong> のパイプラインを構成します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/05-fabric-iq-copilot.svg" alt="Fabric IQ and M365 Copilot Pipeline" />
+          <div class="diagram-caption">
+            <span>図5: HorizonDB Mirroring × Fabric IQ Ontology × M365 Copilot 自然言語解析 &amp; PIIガバナンス境界</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Fabric IQ Ontology -->
+      <section id="ontology-design" class="section-card">
+        <div class="section-header">
+          <h2>2. Fabric IQ ビジネスオントロジー &amp; Data Agent 定義</h2>
+          <span class="req-tag emerald">Fabric IQ Ontology</span>
+        </div>
+        <p>
+          M365 Copilot が「定着率」「オペレーターの目利き力」「早期離職の原因」「抵触日リスク」といった業務概念を正確に理解し、単なる件数集計ではなく<strong>交絡因子（案件自体の難易度や時給差）を統制した因果的な分析</strong>を行えるよう、Fabric IQ 上に以下のドメインオントロジーと分析ルールを定義します。
+        </p>
+
+        <pre><code># Fabric IQ Ontology Definition (YAML表現: staffing_agency_ontology.yaml)
+ontology_name: StaffingMatchingIntelligenceOntology
+version: "2.0"
+security_mode: entra_obo_passthrough_with_k_anonymity
+minimum_cohort_size: 5  # k-匿名性ガード: 対象スタッフ数5名未満のセルは個別特定防止のため非開示
+
+entities:
+  - name: Operator
+    source_table: fabric_mirror.dim_operators
+    key: operator_id
+    synonyms: ["オペレーター", "コーディネーター", "マッチング担当者", "営業担当"]
+    attributes:
+      - { name: operator_code, label: "オペレーター識別子" }
+      - { name: branch_name, label: "所属支店" }
+      - { name: tenure_months, label: "在籍月数" }
+      - { name: primary_specialty, label: "主担当職種領域" }
+
+  - name: MatchProposalAndEvaluation
+    source_table: fabric_mirror.fact_proposal_evaluations
+    key: proposal_id
+    synonyms: ["マッチング提案", "推薦", "オペレーター評価", "採点結果"]
+    attributes:
+      - { name: system_base_score, label: "システム基本スコア" }
+      - { name: operator_delta_score, label: "オペレーター学習補正値" }
+      - { name: operator_judgment, label: "妥当性判定 (reasonable / needs_review / unsuitable)" }
+      - { name: rejection_reason_tags, label: "不適切理由タグ群" }
+      - { name: commute_minutes, label: "実質通勤分数" }
+      - { name: transfer_count, label: "乗換回数" }
+      - { name: wage_surplus_yen, label: "希望時給に対する上乗せ額" }
+      - { name: ojt_match_flag, label: "OJT体制とブランク有無の適合フラグ" }
+
+  - name: PlacementOutcome
+    source_table: fabric_mirror.fact_placement_outcomes
+    key: placement_id
+    synonyms: ["配属実績", "就業実績", "定着結果"]
+    attributes:
+      - { name: retained_30d, label: "30日定着フラグ" }
+      - { name: retained_90d, label: "90日定着フラグ" }
+      - { name: retained_180d, label: "180日定着フラグ" }
+      - { name: early_termination_reason_cat, label: "早期終了理由カテゴリ" }
+      - { name: propensity_score_difficulty, label: "案件難易度傾向スコア (Confounder Control)" }
+      - { name: shap_commute_contribution, label: "定着に対する通勤条件のSHAP寄与度" }
+      - { name: shap_ojt_env_contribution, label: "定着に対する職場OJT適合のSHAP寄与度" }
+      - { name: shap_wage_contribution, label: "定着に対する時給満足度のSHAP寄与度" }
+
+analytical_rules:
+  - rule_id: compare_operator_retention_with_root_cause
+    intent_triggers:
+      - "オペレーター間の定着率の差"
+      - "定着率に大きな差があるかチェック"
+      - "その差の原因は何かを分析"
+    required_steps:
+      1: "対象オペレーターの配属件数 N_A, N_B を確認し、N &gt;= 5 (k-匿名性) と統計検出力を確認する。"
+      2: "Raw 90日定着率の差と二項比率の差の検定 (z検定 / Fisher正確確率検定 p値) を算出する。"
+      3: "案件難易度 (propensity_score_difficulty: 職種・時給帯・派遣先ベース離職率) で層別化または傾向スコア重み付け (IPTW) した『調整後定着率差』を算出し、担当案件の偏りが原因かオペレーターの選定ノウハウが原因かを切り分ける。"
+      4: "fact_proposal_evaluations から両オペレーターの『システム高スコア候補の却下率』『重視している評価タグ』『配属された案件の通勤時間・乗換回数・OJT適合率・時給差』および SHAP 寄与度の差を比較し、上位3つの原因を定量根拠付きで提示する。"</code></pre>
+      </section>
+
+      <!-- 3. Walkthrough of User's Exact Prompt -->
+      <section id="operator-retention-walkthrough" class="section-card">
+        <div class="section-header">
+          <h2>3. 実践トレース：「オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」</h2>
+          <span class="req-tag amber">M365 Copilot Execution Walkthrough</span>
+        </div>
+        <p>
+          支店責任者が Microsoft Teams または M365 Copilot BizChat から上記の質問を入力した際、裏側の Fabric Data Agent・Semantic Model・Spark 因果推論テーブルがどのように連携して回答を生成するかをステップバイステップで示します。
+        </p>
+
+        <div class="info-box primary" style="margin-bottom: 18px;">
+          <h4>💬 ユーザー入力 (M365 Copilot):</h4>
+          <p style="font-weight: 700; color: #0f172a; margin-bottom: 0;">
+            「オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」
+          </p>
+        </div>
+
+        <div class="info-box emerald">
+          <h4>🤖 M365 Copilot + Fabric IQ Data Agent の生成回答（実行結果イメージ）:</h4>
+          <p><strong>【結論：統計的に有意な定着率の差（+14.2ポイント）が確認されました】</strong></p>
+          <ul>
+            <li><strong>単純90日定着率の比較（直近12ヶ月・確定配属分）:</strong>
+              <ul>
+                <li><strong>オペレータA:</strong> <strong>88.4%</strong>（配属 112名中 99名が90日以上継続）</li>
+                <li><strong>オペレータB:</strong> <strong>74.2%</strong>（配属 97名中 72名が90日以上継続）</li>
+                <li><strong>差分:</strong> <strong>+14.2 pt</strong>（二項比率の差の検定 $z = 2.66, p = 0.0039 &lt; 0.01$ で統計的に有意な差あり）</li>
+              </ul>
+            </li>
+            <li><strong>担当案件の難易度（交絡因子）を調整した後の比較（傾向スコアIPTW調整済み）:</strong>
+              <ul>
+                <li>担当業界・時給帯・派遣先企業の過去離職率を揃えた調整後でも、<strong>オペレータA 87.1% vs オペレータB 76.0%（差 +11.1 pt, $p = 0.008$）</strong> と依然として大きな差が残ります。したがって、差の約78%は「担当案件の当たり外れ」ではなく<strong>「マッチング時の選定・評価プロセスの違い」</strong>に起因しています。</li>
+              </ul>
+            </li>
+          </ul>
+          <p><strong>【差を生んでいる3つの主要原因（Fabric IQ 評価ログ &amp; SHAP要因分解）】</strong></p>
+          <ol>
+            <li>
+              <strong>原因①（寄与度 52%）：システム高スコア候補に対する「実質通勤負荷（バス乗継・乗換回数）」の事前スクリーニング差</strong><br/>
+              ・オペレータAは、スキル一致度が高くシステム基本スコアが85点以上の候補であっても、<code>[バス乗継あり]</code> または <code>[乗換2回以上かつ通勤50分超]</code> のペアに対して <strong>34.0% を「不適切（通勤負荷懸念）」として却下</strong>し、平均通勤38分・乗換0.8回の案件へ再配置しています。<br/>
+              ・一方、オペレータBはシステム提案の上位をそのまま受容する割合が高く（却下率 6.2%）、配属者の平均通勤時間は54分・乗換1.9回となっており、Bの早期離職者25名中11名（44%）が「通勤負担・体調不良」を理由に30〜60日で退社しています。
+            </li>
+            <li>
+              <strong>原因②（寄与度 31%）：スタッフの「ブランク期間」と派遣先部署の「OJT受入体制タグ」の照合有無</strong><br/>
+              ・オペレータAの個人学習モデル（$\Delta w_A$）では <code>ojt_env_compatibility</code> の重みが <strong>+0.16</strong> と高く、実務ブランク6ヶ月以上のスタッフを必ず <code>ojt_support_level = 'high'</code> の部署へマッチングしています（該当層の定着率 91.3%）。<br/>
+              ・オペレータBではブランク有スタッフを即戦力求める <code>ojt_support_level = 'low'</code> 部署へ配置したケースが14件あり、うち8件（57.1%）が「業務スピード・教育体制ギャップ」で早期終了しています。
+            </li>
+            <li>
+              <strong>原因③（寄与度 17%）：月末繁忙期の残業許容ギャップの事前確認</strong><br/>
+              ・オペレータAは求人票の表記残業時間だけでなく、過去3ヶ月の実稼働データ（<code>timesheets</code> 平均残業）を参照して打診時にミスマッチを防いでいます。
+            </li>
+          </ol>
+          <p><strong>【推奨アクション】</strong><br/>
+            1. オペレータAの学習済み重みプロファイル（通勤乗換ペナルティ強化・ブランク×OJTクロス特徴量）を、オペレータBの「推奨プリセット」としてワンクリック適用できます（見込み90日定着率改善：+8.5〜+10.2pt）。<br/>
+            2. 現在オペレータBが担当中のオープン案件18件に対して、上記基準で再採点したリストをワークベンチに出力しますか？
+          </p>
+        </div>
+      </section>
+
+      <!-- 4. DAX & SQL Queries behind Fabric IQ -->
+      <section id="dax-and-spark" class="section-card">
+        <div class="section-header">
+          <h2>4. Fabric SQL Analytics &amp; Direct Lake Semantic Model の実装コード</h2>
+          <span class="req-tag emerald">DAX &amp; Analytical SQL</span>
+        </div>
+        <pre><code>-- Fabric SQL Analytics Endpoint: オペレーター間の定着率差・評価傾向・原因分解ビュー
+CREATE OR ALTER VIEW analytics.v_operator_retention_causal_summary AS
+WITH base_stats AS (
+    SELECT
+        p.tenant_id,
+        p.branch_id,
+        p.operator_id,
+        o.operator_code,
+        COUNT(p.placement_id) AS total_placements,
+        AVG(CAST(p.retained_90d AS FLOAT)) AS raw_retention_90d,
+        -- 案件難易度傾向スコア (Propensity Score) の逆確率重み付け (IPTW) による交絡調整後定着率
+        SUM(CAST(p.retained_90d AS FLOAT) * p.iptw_weight) / NULLIF(SUM(p.iptw_weight), 0) AS adjusted_retention_90d,
+        AVG(CAST(p.commute_minutes AS FLOAT)) AS avg_commute_min,
+        AVG(CAST(p.transfer_count AS FLOAT)) AS avg_transfers,
+        AVG(CAST(p.ojt_match_flag AS FLOAT)) AS ojt_alignment_rate,
+        AVG(p.shap_commute_contribution) AS mean_shap_commute,
+        AVG(p.shap_ojt_env_contribution) AS mean_shap_ojt
+    FROM fabric_mirror.fact_placement_outcomes p
+    JOIN fabric_mirror.dim_operators o
+      ON o.tenant_id = p.tenant_id AND o.operator_id = p.operator_id
+    WHERE p.placement_start_date &gt;= DATEADD(month, -12, CAST(GETDATE() AS DATE))
+    GROUP BY p.tenant_id, p.branch_id, p.operator_id, o.operator_code
+),
+eval_behavior AS (
+    SELECT
+        tenant_id,
+        operator_id,
+        COUNT(*) AS total_evaluated_proposals,
+        AVG(CASE WHEN system_base_score &gt;= 0.80 AND operator_judgment = 'unsuitable' THEN 1.0 ELSE 0.0 END)
+            AS high_score_veto_rate,
+        AVG(CASE WHEN ARRAY_CONTAINS(rejection_reason_tags, 'commute_burden') THEN 1.0 ELSE 0.0 END)
+            AS commute_veto_share,
+        AVG(CASE WHEN ARRAY_CONTAINS(rejection_reason_tags, 'ojt_env_gap') THEN 1.0 ELSE 0.0 END)
+            AS ojt_veto_share
+    FROM fabric_mirror.fact_proposal_evaluations
+    GROUP BY tenant_id, operator_id
+)
+SELECT
+    b.tenant_id,
+    b.branch_id,
+    b.operator_id,
+    b.operator_code,
+    -- k-匿名性ガード: 配属実績5件未満の場合は統計値をNULLマスク
+    CASE WHEN b.total_placements &gt;= 5 THEN b.total_placements ELSE NULL END AS safe_placement_count,
+    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.raw_retention_90d, 4) ELSE NULL END AS raw_retention_90d,
+    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.adjusted_retention_90d, 4) ELSE NULL END AS adjusted_retention_90d,
+    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.avg_commute_min, 1) ELSE NULL END AS avg_commute_min,
+    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.ojt_alignment_rate, 4) ELSE NULL END AS ojt_alignment_rate,
+    e.high_score_veto_rate,
+    e.commute_veto_share,
+    e.ojt_veto_share
+FROM base_stats b
+LEFT JOIN eval_behavior e
+  ON e.tenant_id = b.tenant_id AND e.operator_id = b.operator_id;</code></pre>
+      </section>
+
+      <!-- 5. 10 Analytical Scenarios -->
+      <section id="analytics-scenarios" class="section-card">
+        <div class="section-header">
+          <h2>5. M365 Copilot / Fabric IQ で即座に回答可能な10大解析シナリオ</h2>
+          <span class="req-tag">Scenario Catalog</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>分析カテゴリ</th>
+                <th>M365 Copilot 自然言語プロンプト例</th>
+                <th>使用するデータ・分析手法</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1</td>
+                <td><strong>オペレーター間比較・原因分析</strong></td>
+                <td>「オペレータAとBではマッチング人材の定着率に大きな差があるかチェックし、原因を分析して」</td>
+                <td>IPTW傾向スコア調整、SHAP要因分解、<code>fact_proposal_evaluations</code> 却下タグ比較</td>
+              </tr>
+              <tr>
+                <td>2</td>
+                <td><strong>派遣先職場別の早期離職診断</strong></td>
+                <td>「過去半年で30日以内離職が集中している派遣先部署と、その共通要因を特定して」</td>
+                <td>Cox比例ハザード分析、実残業時間と求人票表記の乖離度、指揮命令者変更履歴</td>
+              </tr>
+              <tr>
+                <td>3</td>
+                <td><strong>派遣法3年抵触日・配置転換計画</strong></td>
+                <td>「今後90日以内に個人単位または事業所単位の抵触日を迎えるスタッフの配置転換先候補を試算して」</td>
+                <td><code>staff_org_unit_tenures</code> + Apache AGE スキル近傍求人マッチングシミュレーション</td>
+              </tr>
+              <tr>
+                <td>4</td>
+                <td><strong>時給・請求単価の価格弾力性分析</strong></td>
+                <td>「首都圏のITサポート案件で提示時給を+100円上げた場合、充足リードタイムと粗利総額はどう変わる？」</td>
+                <td>過去成約データの需要・供給弾力性曲線、粗利マージン感度分析</td>
+              </tr>
+              <tr>
+                <td>5</td>
+                <td><strong>熟練オペレーターの暗黙知抽出</strong></td>
+                <td>「全社で最も定着率が高い上位5名のオペレーターが、システム提案を却下する時に共通して見ているポイントは？」</td>
+                <td><code>operator_preference_models</code> の重み残差クラスタリングと評価コメント要約</td>
+              </tr>
+              <tr>
+                <td>6</td>
+                <td><strong>未充足求人のボトルネック診断</strong></td>
+                <td>「募集開始から14日以上埋まっていない求人の共通ボトルネック（時給・駅距離・必須資格）を分析して」</td>
+                <td>ハード制約脱落段階（Funnel Drop-off）集計と近隣競合相場比較</td>
+              </tr>
+              <tr>
+                <td>7</td>
+                <td><strong>スタッフ稼働率・待機ロス最小化</strong></td>
+                <td>「今月末で契約満了するスタッフのうち、次案件が未確定の人数とスキル別の再配置余力を教えて」</td>
+                <td>契約満了予定台帳 × 来月開始予定求人のN:N需給バランス予測</td>
+              </tr>
+              <tr>
+                <td>8</td>
+                <td><strong>同一労働同一賃金（労使協定方式）監査</strong></td>
+                <td>「来年度の一般賃金水準改定に伴い、時給引き上げが必要になるスタッフ数と原価影響額を試算して」</td>
+                <td><code>m_dispatch_law_rules</code> 職種別×地域指数テーブルとのギャップ自動計算</td>
+              </tr>
+              <tr>
+                <td>9</td>
+                <td><strong>営業キャッシュフロー・債権与信分析</strong></td>
+                <td>「週払い・日払い利用増に伴う今月の立替資金ピークと、売掛金回収サイトが長い派遣先の上位を出して」</td>
+                <td><code>ar_receivable_ledger</code> × <code>ap_advance_payouts</code> の資金繰りギャップ予測</td>
+              </tr>
+              <tr>
+                <td>10</td>
+                <td><strong>アルゴリズム公平性・バイアス監査</strong></td>
+                <td>「現在のマッチング推薦およびオペレーター採点において、特定の属性に対する不公平な偏りがないか監査して」</td>
+                <td>Demographic Parity / Equal Opportunity 指標のコホート別統計検定</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 6. Fabric PII Governance -->
+      <section id="fabric-pii-governance" class="section-card">
+        <div class="section-header">
+          <h2>6. Fabric / Fabric IQ 解析における個人情報アクセス権限の厳格適用</h2>
+          <span class="req-tag rose">Analytical Security &amp; Privacy Governance</span>
+        </div>
+        <p>
+          Microsoft 公式ドキュメントが警告する通り、<strong>HorizonDB 側の PostgreSQL RLS ポリシーは OneLake のミラーテーブルへ自動的にはコピーされません</strong>。そのため、本フレームワークでは以下の4層のセキュリティ制御を Fabric 連携に必須適用します。
+        </p>
+        <div class="grid-2">
+          <div class="info-box rose">
+            <h4>1. 物理的非ミラー原則 (`pii_vault` の完全除外)</h4>
+            <p>Fabric Database Mirroring のレプリケーション対象テーブルリストには <code>fabric_mirror.*</code> のみを登録し、<code>pii_vault.*</code>（氏名・連絡先・住所・マイナンバー）は物理的にミラーリング対象から除外します。OneLake 上に平文・暗号文を問わず個人特定データは一切存在しません。</p>
+          </div>
+          <div class="info-box indigo">
+            <h4>2. Entra ID パススルーによる OneLake &amp; Semantic Model RLS</h4>
+            <p>M365 Copilot から Fabric Data Agent へのアクセスには On-Behalf-Of (OBO) トークンを使用し、ユーザーの <code>tenant_id</code> クレーム・<code>branch_ids</code> クレーム・<code>analytic_role</code> クレームを Semantic Model の Dynamic RLS 式で評価します。</p>
+          </div>
+          <div class="info-box emerald">
+            <h4>3. 列レベル/オブジェクトレベル制御 (CLS / OLS)</h4>
+            <p>派遣料金の原価内訳・営業粗利・債権未収情報は <code>tenant_finance</code> または <code>tenant_manager</code> ロールのみに OLS で公開し、一般オペレーターが Copilot に尋ねても参照できません。</p>
+          </div>
+          <div class="info-box amber">
+            <h4>4. 再識別防止のための k-匿名性ルール ($k \ge 5$)</h4>
+            <p>「〇〇支店で先月辞めた20代女性スタッフの退職理由は？」といった少数条件の絞り込みによる個人の推測（モザイク攻撃）を防ぐため、集計母数 $N &lt; 5$ となるクエリ結果は DAX / SQL ビュー層で自動的にマスクされます。</p>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p><a href="02-tenancy-security-and-lean4.html">← Vol.2 Lean 4・分離・PII保護</a> | <a href="04-operator-learning-and-ai-assist.html">次へ: Vol.4 オペレーター評価学習 &amp; AI業務支援 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

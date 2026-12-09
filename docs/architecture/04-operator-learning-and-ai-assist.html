@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.4 オペレーター評価学習 &amp; AI業務支援設計 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 04</span>
+        <span>Operator Know-How Learning &amp; AI Assistance</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html" class="active">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.4 目次 (Req 4 &amp; Req 8)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#learning-overview" class="current">1. オペレーター評価学習の全体像</a></li>
+        <li><a href="#math-model">2. 2層適応スコアリング数理モデル</a></li>
+        <li><a href="#sql-learning-impl">3. HorizonDB内での即時重み更新実装</a></li>
+        <li><a href="#ai-copilot-features">4. AIによるオペレーター支援機能群 (Req 8)</a></li>
+        <li><a href="#fail-open-governance">5. Human-in-the-Loop &amp; Fail-Open統制</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="03-fabric-iq-and-bi.html">← 03. Fabric IQ &amp; M365 Copilot</a></li>
+        <li><a href="05-ui-ux-and-extensibility.html">→ 05. UI/UXモック &amp; プラグイン</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 04 &amp; Requirement 08 Deep-Dive</div>
+        <h1>Vol.4: オペレーターの評価・ノウハウを次回マッチングへ反映する適応学習と AI 業務支援</h1>
+        <p>
+          オペレーターがシステム提案に対して行った「妥当である」「この点が妥当でない」という評価を、同じオペレーターの次回マッチング採点へ数学的ガードレール付きで即時反映する仕組みと、システム操作・マッチング業務全般の負荷を低減するAIアシスタント機能を定義します。
+        </p>
+      </section>
+
+      <!-- 1. Overview -->
+      <section id="learning-overview" class="section-card">
+        <div class="section-header">
+          <h2>1. なぜ「全体共通モデル」だけでなく「オペレーター別の適応学習」が必要なのか</h2>
+          <span class="req-tag amber">Requirement 04 — Personalized Operator Calibration</span>
+        </div>
+        <p>
+          人材派遣のマッチングでは、求人票の明示的条件（時給・最寄駅・必須資格）だけでは測れない<strong>「現場固有の相性やオペレーターの目利きノウハウ」</strong>が存在します。例えば、あるオペレーターは「雨天時のバス乗継がある案件はペーパードライバーや遠方者を避けるべき」という知見を持ち、別のオペレーターは「この派遣先課長はチャット報告が密な人を好む」という知見を持っています。
+        </p>
+        <p>
+          先行の <code>rioriost/staff-matching</code> では評価コメントを保存するだけでスコアに一切反映されませんでしたが、本フレームワークでは <strong>① パラメトリックな特徴重み残差学習（Contextual Ridge Weight Residual $\Delta w_u$）</strong> と <strong>② ノンパラメトリックな事例記憶検索（DiskANN Case-Based Memory）</strong> のハイブリッド構成により、<strong>1回の評価直後から次回マッチングの順位へ即座に反映</strong>します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/06-operator-feedback-loop.svg" alt="Operator Feedback Learning Architecture" />
+          <div class="diagram-caption">
+            <span>図6: オペレーター評価の取得・AI構造化抽出・個人別パラメータ更新・次回全体最適への反映ループ</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Mathematical Model -->
+      <section id="math-model" class="section-card">
+        <div class="section-header">
+          <h2>2. 2層適応スコアリングの数理モデルと更新アルゴリズム</h2>
+          <span class="req-tag amber">Mathematical Formulation</span>
+        </div>
+        <p>
+          スタッフ $s$ と求人 $o$（職種文脈 $c = \text{occupation}(o)$）に対する、オペレーター $u$ 向けの最終採点関数 $S_{\text{total}}(s, o \mid u, c)$ を以下の通り定義します。
+        </p>
+
+        <div class="formula-box">
+          1. 基本テナントスコア (Base Score):<br/>
+             S_base(s, o) = Σ_{k=1..D} w_k^(tenant, c) · f_k(s, o)   ∈ [0, 1]<br/><br/>
+          2. オペレーター u の特徴重み残差項 (Linear Preference Residual):<br/>
+             Δ_linear(s, o | u, c) = ⟨ Δw_u(c), f(s, o) ⟩ = Σ_{k=1..D} Δw_{u,k}(c) · f_k(s, o)<br/><br/>
+          3. オペレーター u の過去評価事例メモリ項 (DiskANN Case-Based Similarity):<br/>
+             Δ_case(s, o | u) = α · Σ_{i ∈ TopK_DiskANN(u, e(s,o))} y_i · w_reason(i) · exp(-γ · (t_now - t_i)) · cos_sim(e(s,o), e_i)<br/><br/>
+          4. ハードガードレール付き最終スコア:<br/>
+             S_total(s, o | u, c) = HardGate(s, o) × clip( S_base(s, o) + clip(Δ_linear + Δ_case, -δ_max, +δ_max), 0.0, 1.0 )
+        </div>
+
+        <h3>評価時のオンライン更新ルール（なぜ妥当なものが上がり、不適切なものが下がるか）</h3>
+        <div class="grid-2">
+          <div class="info-box emerald">
+            <h4>ケースA：オペレーターが「妥当 (`reasonable`: $y = +1$)」と評価した場合</h4>
+            <ul>
+              <li>オペレーターが特に評価した軸 $K^+ \subseteq \{1,\dots,D\}$（例: <code>ojt_env_match</code>, <code>skill_depth</code>）に対し、勾配ステップ：
+                <br/><code>Δw_{u,k}(c) ← clip((1 - λ)Δw_{u,k}(c) + η · (1 - S_total) · boost(k) · f_k(s,o), -w_cap, +w_cap)</code>
+              </li>
+              <li>同時に $(s, o)$ の結合文脈ベクトル $e(s,o)$ が $y_i = +1$ として <code>operator_case_memory</code> (DiskANN) に追加されます。</li>
+              <li><strong>結果:</strong> 次回マッチング時、同じ特徴や類似文脈を持つ候補ペアは $\Delta_{\text{linear}} &gt; 0$ かつ $\Delta_{\text{case}} &gt; 0$ となり、<strong>確実に上位へランクアップ</strong>します。</li>
+            </ul>
+          </div>
+          <div class="info-box rose">
+            <h4>ケースB：オペレーターが「不適切 (`unsuitable`: $y = -1$)」と理由指定した場合</h4>
+            <ul>
+              <li>オペレーターが指摘した問題軸 $K^- \subseteq \{1,\dots,D\}$（例: <code>bus_transfer_penalty</code>, <code>overtime_gap</code>）に対し、負の更新ステップ：
+                <br/><code>Δw_{u,k}(c) ← clip((1 - λ)Δw_{u,k}(c) - η · S_total · penalty(k) · d_k(s,o), -w_cap, +w_cap)</code>
+              </li>
+              <li>また、自由記述コメント（例：「スキルは良いが夜勤明けシフトへの切替が急すぎる」）から <code>ai.extract_step</code> が抽出した暗黙条件ベクトル $e_i$ が $y_i = -1$ として DiskANN に登録されます。</li>
+              <li><strong>結果:</strong> 次回以降、同様の懸念を持つ候補ペアは $\Delta_{\text{linear}} &lt; 0, \Delta_{\text{case}} &lt; 0$ により減点され、<strong>自動的に下位へ降格</strong>します。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. SQL Implementation of Feedback Learning -->
+      <section id="sql-learning-impl" class="section-card">
+        <div class="section-header">
+          <h2>3. HorizonDB 内の評価記録・オンライン重み更新・再採点 SQL 実装</h2>
+          <span class="req-tag">In-DB Learning Functions</span>
+        </div>
+        <pre><code>-- オペレーター評価テーブルと個人別重みプロファイルテーブル
+CREATE TABLE matching_core.operator_evaluations (
+    evaluation_id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL,
+    operator_id             UUID NOT NULL,
+    proposal_id             UUID NOT NULL,
+    order_id                UUID NOT NULL,
+    staff_id                UUID NOT NULL,
+    occupation_context_cd   TEXT NOT NULL,
+    -- +1: 妥当 (reasonable), 0: 条件調整要 (needs_review), -1: 不適切 (unsuitable)
+    judgment                SMALLINT NOT NULL CHECK (judgment IN (-1, 0, 1)),
+    -- どの特徴軸が良かったか / ダメだったか (例: ARRAY['commute_transfer', 'ojt_support'])
+    emphasized_dim_indices  INT[] NOT NULL DEFAULT '{}',
+    reason_tags             TEXT[] NOT NULL DEFAULT '{}',
+    operator_comment        TEXT,
+    feature_snapshot        DOUBLE PRECISION[] NOT NULL,
+    case_embedding          vector(1536),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- DiskANN インデックスによりオペレーター別の過去評価事例をミリ秒検索
+CREATE INDEX idx_operator_eval_diskann
+    ON matching_core.operator_evaluations
+ USING diskann (case_embedding vector_cosine_ops)
+  WITH (max_neighbors = 32, l_value_ib = 64);
+
+CREATE TABLE matching_core.operator_preference_models (
+    tenant_id               UUID NOT NULL,
+    operator_id             UUID NOT NULL,
+    occupation_context_cd   TEXT NOT NULL,
+    -- 特徴次元ごとの学習済み重み残差 Δw_u (初期値はすべて 0.0)
+    weight_delta_vec        DOUBLE PRECISION[] NOT NULL,
+    eval_count              INT NOT NULL DEFAULT 0,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, operator_id, occupation_context_cd)
+);
+
+-- オペレーターが評価を登録した瞬間に Δw_u を正則化付きオンライン更新する関数
+CREATE OR REPLACE FUNCTION matching_core.record_evaluation_and_update_weights(
+    p_proposal_id UUID,
+    p_judgment SMALLINT,
+    p_emphasized_dims INT[],
+    p_reason_tags TEXT[],
+    p_comment TEXT
+)
+RETURNS DOUBLE PRECISION[]
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_tenant_id UUID := current_setting('app.tenant_id', true)::uuid;
+    v_operator_id UUID := current_setting('app.user_id', true)::uuid;
+    v_order_id UUID;
+    v_staff_id UUID;
+    v_occ_cd TEXT;
+    v_features DOUBLE PRECISION[];
+    v_current_deltas DOUBLE PRECISION[];
+    v_new_deltas DOUBLE PRECISION[];
+    v_eta DOUBLE PRECISION := 0.04;    -- 学習率
+    v_lambda DOUBLE PRECISION := 0.02; -- L2正則化減衰率 (過学習防止)
+    v_cap DOUBLE PRECISION := 0.15;    -- 単一次元あたりの最大重みシフト上限
+    i INT;
+    v_multiplier DOUBLE PRECISION;
+BEGIN
+    SELECT mp.order_id, mp.staff_id, jo.mhlw_occupation_cd, mp.feature_vec
+      INTO v_order_id, v_staff_id, v_occ_cd, v_features
+      FROM matching_core.match_proposals mp
+      JOIN matching_core.job_orders jo
+        ON jo.tenant_id = mp.tenant_id AND jo.order_id = mp.order_id
+     WHERE mp.tenant_id = v_tenant_id
+       AND mp.proposal_id = p_proposal_id;
+
+    INSERT INTO matching_core.operator_evaluations (
+        tenant_id, operator_id, proposal_id, order_id, staff_id,
+        occupation_context_cd, judgment, emphasized_dim_indices, reason_tags,
+        operator_comment, feature_snapshot
+    ) VALUES (
+        v_tenant_id, v_operator_id, p_proposal_id, v_order_id, v_staff_id,
+        v_occ_cd, p_judgment, p_emphasized_dims, p_reason_tags,
+        p_comment, v_features
+    );
+
+    -- 既存の重み残差ベクトルを取得（なければゼロ初期化）
+    SELECT weight_delta_vec INTO v_current_deltas
+      FROM matching_core.operator_preference_models
+     WHERE tenant_id = v_tenant_id
+       AND operator_id = v_operator_id
+       AND occupation_context_cd = v_occ_cd
+       FOR UPDATE;
+
+    IF v_current_deltas IS NULL THEN
+        v_current_deltas := array_fill(0.0::float8, ARRAY[array_length(v_features, 1)]);
+    END IF;
+
+    v_new_deltas := v_current_deltas;
+    FOR i IN 1..array_length(v_features, 1) LOOP
+        -- オペレーターが明示的に指定した理由次元は 2.5 倍の学習感度で更新
+        v_multiplier := CASE WHEN i = ANY(p_emphasized_dims) THEN 2.5 ELSE 0.6 END;
+        v_new_deltas[i] := GREATEST(-v_cap, LEAST(v_cap,
+            (1.0 - v_lambda) * v_current_deltas[i]
+            + (v_eta * p_judgment::float8 * v_multiplier * v_features[i])
+        ));
+    END LOOP;
+
+    INSERT INTO matching_core.operator_preference_models (
+        tenant_id, operator_id, occupation_context_cd, weight_delta_vec, eval_count
+    ) VALUES (
+        v_tenant_id, v_operator_id, v_occ_cd, v_new_deltas, 1
+    )
+    ON CONFLICT (tenant_id, operator_id, occupation_context_cd)
+    DO UPDATE SET
+        weight_delta_vec = EXCLUDED.weight_delta_vec,
+        eval_count = matching_core.operator_preference_models.eval_count + 1,
+        updated_at = clock_timestamp();
+
+    RETURN v_new_deltas;
+END;
+$$;</code></pre>
+      </section>
+
+      <!-- 4 & 5. AI Operator Assistance (Requirement 8) -->
+      <section id="ai-copilot-features" class="section-card">
+        <div class="section-header">
+          <h2>4 &amp; 5. AIによるオペレーター支援機能群と Fail-Open ガバナンス (要件8)</h2>
+          <span class="req-tag">Requirement 08 — Operator AI Assistant</span>
+        </div>
+        <p>
+          オペレーターの業務は「システム操作」「求人票作成」「候補者比較・評価」「本人への打診連絡」「派遣先への推薦状作成」「契約・抵触日確認」「配属後フォロー」と多岐にわたります。本フレームワークでは、これらすべてのフェーズにAI支援を組み込みます。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>業務フェーズ</th>
+                <th>AI支援機能名</th>
+                <th>具体的な支援内容と負荷低減効果</th>
+                <th>安全境界 (Human-in-the-Loop)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① システム操作全般</strong></td>
+                <td><strong>AI コマンドパレット &amp; 操作ナビ (`Cmd/Ctrl + K`)</strong></td>
+                <td>
+                  ・「来週から新宿駅30分以内で時給1,850円以上の英文事務を探して」等の自然言語を構造化フィルタとソート条件に即時変換。<br/>
+                  ・「抵触日アラートの解除方法は？」等の操作質問に対し、現在の画面状態に応じたインタラクティブガイドを表示。
+                </td>
+                <td>フィルタ条件を画面上に明示表示し、オペレーターが視覚確認して実行。</td>
+              </tr>
+              <tr>
+                <td><strong>② 求人受付・登録</strong></td>
+                <td><strong>求人票マルチモーダル自動構造化 &amp; 法定項目チェッカー</strong></td>
+                <td>
+                  ・営業メモ、派遣先メール、PDF求人票から職種コード・必須スキル・職場環境タグを自動抽出。<br/>
+                  ・派遣法第26条の個別契約必須16項目や「性別・年齢制限などのNG表現」が混入していないかを自動点検し修正案を提示。
+                </td>
+                <td>抽出箇所の根拠ハイライトを表示し、オペレーター承認後に登録。</td>
+              </tr>
+              <tr>
+                <td><strong>③ 候補比較・評価</strong></td>
+                <td><strong>AI マッチング根拠サマリ &amp; 評価理由ワンタップ提案</strong></td>
+                <td>
+                  ・なぜこの候補が推薦されたかの3行要約と、「唯一懸念される点（例：乗換2回、Excelマクロ実務が3年前）」を並記。<br/>
+                  ・オペレーターが候補を却下する際、最も可能性の高い却下理由タグを上位3つ提示し、文字入力の手間をゼロ化。
+                </td>
+                <td>Publication Gate 通過済みの根拠データのみ引用。</td>
+              </tr>
+              <tr>
+                <td><strong>④ 条件交渉・再探索</strong></td>
+                <td><strong>What-If 感度シミュレーター (Counterfactual Advisor)</strong></td>
+                <td>
+                  ・候補が足りない案件で「派遣先に時給+70円交渉すれば適格候補が3名→11名に増加」「週4日勤務を許容すれば経験者6名がヒット」と具体的な交渉材料を自動算出。
+                </td>
+                <td>シミュレーションは読み取り専用で実行し、確定時のみ求人条件を更新。</td>
+              </tr>
+              <tr>
+                <td><strong>⑤ 打診・推薦文書作成</strong></td>
+                <td><strong>パーソナライズ打診メッセージ &amp; 推薦コメント生成</strong></td>
+                <td>
+                  ・スタッフ本人の重視条件（例：「定時退社で保育園お迎えに間に合う点」）に焦点を当てた打診メッセージ（LINE/メール用）を自動起草。<br/>
+                  ・派遣先向けのスキルシート推薦コメント（PIIを自動伏字化済み）をワンクリック生成。
+                </td>
+                <td>送信前に必ずプレビュー確認。PII漏えいチェッカーが自動検査。</td>
+              </tr>
+              <tr>
+                <td><strong>⑥ 就業中フォロー</strong></td>
+                <td><strong>離職予兆検知 &amp; 面談アジェンダ自動生成</strong></td>
+                <td>
+                  ・勤怠の残業急増や契約更新前のタイミングを検知し、「次回面談で確認すべき3項目」をオペレーターのToDoに自動準備。
+                </td>
+                <td>自動解雇や自動評価下げは一切行わず、人間のケア行動を支援。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="fail-open-governance" class="info-box emerald">
+          <h4>🛡️ Fail-Open 原則：AIサービス障害時もマッチング業務は1秒も止まらない</h4>
+          <p style="margin-bottom: 0;">
+            <code>rioriost/edi-sample</code> の P5 ガバナンス原則を継承し、万一 Azure OpenAI エンドポイントのレート制限やリージョン障害が発生した場合でも、システムは自動的に <strong>決定論的フォールバックモード（BM25キーワード一致 + PostGIS/駅間行列 + 構造化資格フィルタ + 学習済み線形重み $\Delta w_u$ + Rustソルバ）</strong> で稼働を継続します。AIは業務を加速する「副操縦士（Copilot）」であり、単一障害点（SPOF）にはなりません。
+          </p>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p><a href="03-fabric-iq-and-bi.html">← Vol.3 Fabric IQ &amp; M365 Copilot</a> | <a href="05-ui-ux-and-extensibility.html">次へ: Vol.5 マルチデバイスUI実機モック &amp; Wasmプラグイン →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,13 @@
+[package]
+name = "staff-matching-wasm-plugins"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+staff-matching-domain = { path = "../domain" }
+serde.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

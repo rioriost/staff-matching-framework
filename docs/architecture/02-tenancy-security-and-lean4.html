@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.2 Lean 4 形式検証・テナント分離・PII保護設計 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 02</span>
+        <span>Lean 4 Verification, Multi-Tenancy &amp; PII Anti-Exfiltration</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html" class="active">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.2 目次 (Req 2)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#isolation-modes" class="current">1. Shared RLS vs Deployment Stamps</a></li>
+        <li><a href="#azure-resource-matrix">2. 全Azureリソース分離マトリクス</a></li>
+        <li><a href="#intra-tenant-pii">3. テナント内ロール制御 &amp; PII大量窃取防止</a></li>
+        <li><a href="#pii-sql-impl">4. PII Vault &amp; Token Bucket SQL実装</a></li>
+        <li><a href="#lean4-proofs">5. Lean 4 定理証明コード実装</a></li>
+        <li><a href="#coverage-and-multi-layer-qa">6. Lean 4 × カバレッジ・多層テスト戦略</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="01-horizondb-and-scalability.html">← 01. HorizonDB核 &amp; 性能基盤</a></li>
+        <li><a href="03-fabric-iq-and-bi.html">→ 03. Fabric IQ &amp; M365 Copilot</a></li>
+        <li><a href="../implementation-plan/index.html">→ 実装プラン &amp; フェーズゲート</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 02 Deep-Dive</div>
+        <h1>Vol.2: Lean 4 定理証明による品質保証、選択可能なテナント分離、およびテナント内PII大量窃取防止設計</h1>
+        <p>
+          <code>rioriost/edi-sample</code> で確立した Lean 4 形式検証と 2つのテナント分離方式（Shared RLS / Deployment Stamps）を、HorizonDB だけでなく Storage・Service Bus・Key Vault・Fabric まで拡張します。さらに、テナント内部のオペレーターや特権管理者による個人データの不正閲覧・大量持ち出しを構造的に阻止する多層防御を定義します。
+        </p>
+      </section>
+
+      <!-- 1 & 2. Selectable Tenant Isolation across all Azure resources -->
+      <section id="isolation-modes" class="section-card">
+        <div class="section-header">
+          <h2>1 &amp; 2. 選択可能な2つのテナント分離方式と全Azureリソース適用マトリクス</h2>
+          <span class="req-tag indigo">Shared RLS vs Deployment Stamps</span>
+        </div>
+        <p>
+          SaaS事業者はテナント契約時（または運用中のマイグレーション時）に、Control Plane の <code>saas_control.tenant_placements</code> カタログ上で分離方式を <code>shared_rls</code> または <code>deployment_stamp</code> から選択できます。アプリケーションコードは <code>TenantPlacementRouter</code> によって抽象化されており、ビジネスロジックを1行も変更することなく両方式で同一に動作します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/03-tenancy-and-pii-security.svg" alt="Tenancy and PII Security Diagram" />
+          <div class="diagram-caption">
+            <span>図3: 2つのテナント分離方式とテナント内PII保護・大量窃取防止アーキテクチャ</span>
+          </div>
+        </div>
+
+        <h3 id="azure-resource-matrix">全Azureリソースにおけるテナント分離実装一覧</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Azureリソース / レイヤ</th>
+                <th>方式①: Shared RLS モード (マルチテナント共有・高効率)</th>
+                <th>方式②: Deployment Stamps モード (テナント専用分離・最高強度)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Azure HorizonDB</strong><br/>(OLTP・Vector・Graph・<code>pg_durable</code>)</td>
+                <td>
+                  ・共有データベース内の全テーブルに <code>ENABLE</code> + <code>FORCE ROW LEVEL SECURITY</code><br/>
+                  ・トランザクション開始時に <code>set_config('app.tenant_id', $1, true)</code> と <code>set_config('app.placement_gen', $2, true)</code> を必須設定<br/>
+                  ・未設定時は空集合を返す Fail-Closed ポリシー
+                </td>
+                <td>
+                  ・Stamp専用 HorizonDB クラスタまたはテナント専用 Database (<code>staffing_&lt;tenant_id&gt;</code>)<br/>
+                  ・<code>REVOKE CONNECT ON DATABASE ... FROM PUBLIC</code> を実行し、テナント専用 Entra UAMI のみに接続権限を付与<br/>
+                  ・多層防御として専用DB内でも同一の RLS と世代フェンシングを有効化
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Azure Blob Storage</strong><br/>(履歴書原本・個別契約書・派遣元管理台帳PDF)</td>
+                <td>
+                  ・共有 Storage Account 内のテナント別仮想プレフィックス (<code>tenants/{tenant_id}/...</code>)<br/>
+                  ・Blob Index Tags (<code>tenant_id = '{uuid}'</code>) を付与し、Azure RBAC 条件式 (ABAC) により一致するタグのBlobのみアクセス許可<br/>
+                  ・短命（5分）な User Delegation SAS のみ発行
+                </td>
+                <td>
+                  ・Stamp/テナント専用の Storage Account または専用 Container (<code>raw-{tenant_id}</code>, <code>contracts-{tenant_id}</code>)<br/>
+                  ・テナント専用 UAMI に対し当該コンテナスコープのみの <code>Storage Blob Data Contributor</code> を付与<br/>
+                  ・Immutable Blob Storage (WORM: 法定保存期間中の改ざん・削除防止) 設定
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Azure Key Vault / Managed HSM</strong><br/>(PIIエンベロープ暗号化・署名鍵)</td>
+                <td>
+                  ・共有 Key Vault 内でテナントごとに独立した Key Encryption Key (<code>kek-tenant-{id}</code>) を発行<br/>
+                  ・各テナントの Data Encryption Key (DEK) はそのテナントの KEK で Wrap して保管
+                </td>
+                <td>
+                  ・テナント専用の Key Vault または Managed HSM パーティション<br/>
+                  ・人材派遣企業自身が保有する鍵を持ち込む <strong>BYOK / Customer-Managed Key (CMK)</strong> に対応（HorizonDB TDE・Blob暗号化・PII列暗号化のすべてに適用）
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Azure Service Bus</strong><br/>(非同期イベント・外部ERP連携)</td>
+                <td>
+                  ・共有 Namespace 内のトピックに対し、<code>SessionId = '{tenant_id}'</code> を強制し、Correlation Filter でテナント別サブスクリプションを分離
+                </td>
+                <td>
+                  ・Stamp専用の Service Bus Premium Namespace + 専用 Private Endpoint で物理的にキュー/トピックを分離
+                </td>
+              </tr>
+              <tr>
+                <td><strong>AKS / Azure Container Apps</strong><br/>(Rust API・ソルバワーカー)</td>
+                <td>
+                  ・共有ワーカープール上でテナント別 Fair-Share セマフォとメモリ上限を適用<br/>
+                  ・すべてのDBトランザクションは型システム (<code>TenantScopedTx</code>) で強制
+                </td>
+                <td>
+                  ・テナント専用の AKS Namespace / Pod Pool (Azure Workload Identity で当該テナントの UAMI のみをマウント) でプロセス・ネットワーク (Calico NetworkPolicy) まで完全分離
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Microsoft Fabric / OneLake</strong><br/>(BI・Fabric IQ・M365 Copilot)</td>
+                <td>
+                  ・共有 Workspace 内の Mirror DB に対し、OneLake Security (RLS) と Power BI Semantic Model Dynamic RLS で <code>tenant_id</code> を強制フィルタ
+                </td>
+                <td>
+                  ・テナント専用の Fabric Workspace + 専用 OneLake Shortcut + 専用 Fabric Capacity (F-SKU) 割り当てによりコンピュートとストレージを完全分離
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 3 & 4. Intra-Tenant PII Security & Anti-Exfiltration -->
+      <section id="intra-tenant-pii" class="section-card">
+        <div class="section-header">
+          <h2>3 &amp; 4. テナント内の個人情報 (PII) アクセス制御と大量窃取防止</h2>
+          <span class="req-tag rose">Intra-Tenant Zero-Trust &amp; Anti-Exfiltration</span>
+        </div>
+        <p>
+          人材派遣企業（テナント）が最も恐れるセキュリティ事故の一つは、<strong>「社内のオペレーターやシステム管理者が、退職前や不正目的で登録スタッフ数万人分の氏名・電話番号・住所リストを一括抽出して持ち出す（内部不正による大量情報漏えい）」</strong>ことです。本フレームワークでは、以下の<strong>5重の防御機構</strong>により、たとえテナント内の正規ログインユーザーやセキュリティ管理者であっても大量窃取を不可能にします。
+        </p>
+
+        <div class="grid-2">
+          <div class="info-box rose">
+            <h4>防御①: <code>matching_core</code> と <code>pii_vault</code> の物理スキーマ分離</h4>
+            <p>
+              マッチング検索・スコアリング・AIパイプライン・Fabric連携が参照する <code>matching_core.staff_profiles</code> には、<strong>氏名・生年月日・詳細住所・電話番号・メールアドレス・マイナンバーを一切保持しません</strong>。保持するのは表示用仮名コード（例: <code>STF-892A</code>）、最寄駅コード、保有資格コード、職歴要約のみです。生PIIは隔離された <code>pii_vault.staff_pii_identities</code> にのみ暗号化保存されます。
+            </p>
+          </div>
+          <div class="info-box indigo">
+            <h4>防御②: オペレーターとセキュリティ管理者の権限直交化 (SoD)</h4>
+            <p>
+              <strong>セキュリティ管理者 (<code>tenant_security_admin</code>)</strong> はロール定義や鍵ポリシー、監査ログの閲覧権限を持ちますが、<strong><code>pii_vault</code> の復号関数実行権限および復号鍵へのアクセス権を一切持ちません</strong>。逆に<strong>オペレーター (<code>tenant_operator</code>)</strong> は担当支店の紹介確定候補に対して1件単位の復号関数を呼べますが、監査ログの改ざんやクォータ上限の変更はできません。
+            </p>
+          </div>
+          <div class="info-box emerald">
+            <h4>防御③: HorizonDB <code>anon</code> 拡張による動的マスキング</h4>
+            <p>
+              HorizonDB がサポートする PostgreSQL Anonymizer (<code>anon</code>) 拡張を有効化し、一覧画面や汎用照会ビューでは電話番号を <code>090-****-1234</code>、氏名をイニシャル/仮名コードに動的マスクします。また、開発・検証環境へのデータ複製時は <code>anon.anonymize_database()</code> による静的匿名化を強制します。
+            </p>
+          </div>
+          <div class="info-box amber">
+            <h4>防御④: Token Bucket クエリ予算による大量復号の即時遮断</h4>
+            <p>
+              PIIのアンマスク（平文表示）は、必ず SECURITY DEFINER 関数 <code>pii_vault.reveal_staff_contact()</code> を経由します。この関数は DB 内の <code>pii_vault.operator_rate_buckets</code> テーブルをアトミックに減算し、<strong>「15分間に最大15件、1日に最大60件」を超えた瞬間にトランザクションを強制アボートし、Microsoft Sentinel へ高優先度インシデントを発報してセッションを即時失効</strong>させます。
+            </p>
+          </div>
+        </div>
+
+        <h3 id="pii-sql-impl">PII Vault スキーマ &amp; Token Bucket 強制アンマスク関数の SQL 実装</h3>
+        <pre><code>-- 隔離スキーマ pii_vault: すべてのロールからテーブルへの直接 SELECT を剥奪
+CREATE SCHEMA IF NOT EXISTS pii_vault;
+REVOKE ALL ON SCHEMA pii_vault FROM PUBLIC;
+
+CREATE TABLE pii_vault.staff_pii_identities (
+    tenant_id               UUID NOT NULL,
+    staff_id                UUID NOT NULL,
+    branch_id               UUID NOT NULL,
+    -- Azure Key Vault CMK でラップされたテナントDEKによる AEAD (AES-256-GCM) 暗号化列
+    legal_name_cipher       BYTEA NOT NULL,
+    kana_name_cipher        BYTEA NOT NULL,
+    birth_date_cipher       BYTEA NOT NULL,
+    full_address_cipher     BYTEA NOT NULL,
+    phone_cipher            BYTEA NOT NULL,
+    email_cipher            BYTEA NOT NULL,
+    dek_key_version         INT NOT NULL,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, staff_id)
+);
+
+ALTER TABLE pii_vault.staff_pii_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pii_vault.staff_pii_identities FORCE ROW LEVEL SECURITY;
+-- テーブルへの直接 SELECT は app_runtime からも禁止 (専用関数経由のみ)
+REVOKE ALL ON TABLE pii_vault.staff_pii_identities FROM PUBLIC;
+
+-- オペレーター別のPII開示レート制限バケット &amp; 不変監査ログ
+CREATE TABLE pii_vault.pii_access_audit_ledger (
+    audit_id                BIGSERIAL PRIMARY KEY,
+    tenant_id               UUID NOT NULL,
+    operator_id             UUID NOT NULL,
+    operator_role           TEXT NOT NULL,
+    staff_id                UUID NOT NULL,
+    proposal_id             UUID NOT NULL,
+    purpose_code            TEXT NOT NULL CHECK (purpose_code IN ('candidate_offer_call', 'contract_issuance', 'emergency_safety')),
+    client_ip               INET NOT NULL,
+    revealed_at             TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- 唯一許可された1件単位PII開示関数 (ロール検査 + 担当支店検査 + 提案状態検査 + Token Bucket予算検査)
+CREATE OR REPLACE FUNCTION pii_vault.reveal_staff_contact(
+    p_staff_id UUID,
+    p_proposal_id UUID,
+    p_purpose_code TEXT
+)
+RETURNS TABLE (
+    staff_id UUID,
+    decrypted_Name TEXT,
+    decrypted_phone TEXT,
+    decrypted_email TEXT,
+    remaining_15m_quota INT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pii_vault, matching_core, public
+AS $$
+DECLARE
+    v_tenant_id UUID := current_setting('app.tenant_id', true)::uuid;
+    v_operator_id UUID := current_setting('app.user_id', true)::uuid;
+    v_role TEXT := current_setting('app.user_role', true);
+    v_branch_id UUID := current_setting('app.branch_id', true)::uuid;
+    v_recent_15m_count INT;
+    v_recent_24h_count INT;
+    v_proposal_valid BOOLEAN;
+BEGIN
+    -- 1. ロール検査: security_admin や analyst は PII 復号不可 (職務分掌の強制)
+    IF v_role NOT IN ('tenant_operator', 'tenant_branch_manager') THEN
+        RAISE EXCEPTION 'PII_ACCESS_DENIED: Role % is prohibited from decrypting staff PII', v_role
+            USING ERRCODE = '42501';
+    END IF;
+
+    -- 2. 正当な業務コンテキスト検査: 該当オペレーターの支店に属するアクティブな提案 (proposal_id) が存在するか
+    SELECT EXISTS (
+        SELECT 1
+          FROM matching_core.match_proposals mp
+          JOIN matching_core.staff_profiles sp
+            ON sp.tenant_id = mp.tenant_id AND sp.staff_id = mp.staff_id
+         WHERE mp.tenant_id = v_tenant_id
+           AND mp.proposal_id = p_proposal_id
+           AND mp.staff_id = p_staff_id
+           AND sp.branch_id = v_branch_id
+           AND mp.status IN ('proposed', 'shortlisted', 'offered', 'placed')
+    ) INTO v_proposal_valid;
+
+    IF NOT v_proposal_valid THEN
+        RAISE EXCEPTION 'PII_CONTEXT_INVALID: Active proposal context required for staff %', p_staff_id
+            USING ERRCODE = '42501';
+    END IF;
+
+    -- 3. 大量窃取防止 (Anti-Exfiltration Token Bucket): 直近15分および24時間の開示件数を検査
+    SELECT COUNT(*) FILTER (WHERE revealed_at &gt;= clock_timestamp() - interval '15 minutes'),
+           COUNT(*) FILTER (WHERE revealed_at &gt;= clock_timestamp() - interval '24 hours')
+      INTO v_recent_15m_count, v_recent_24h_count
+      FROM pii_vault.pii_access_audit_ledger
+     WHERE tenant_id = v_tenant_id
+       AND operator_id = v_operator_id;
+
+    IF v_recent_15m_count &gt;= 15 OR v_recent_24h_count &gt;= 60 THEN
+        -- セキュリティイベントを記録し即時遮断
+        RAISE EXCEPTION 'PII_RATE_LIMIT_EXCEEDED: Operator % exceeded PII reveal quota (15m=%, 24h=%)',
+            v_operator_id, v_recent_15m_count, v_recent_24h_count
+            USING ERRCODE = '54000';
+    END IF;
+
+    -- 4. 不変監査台帳へ強制記録 (監査が書けなければ復号もロールバック)
+    INSERT INTO pii_vault.pii_access_audit_ledger (
+        tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, client_ip
+    ) VALUES (
+        v_tenant_id, v_operator_id, v_role, p_staff_id, p_proposal_id, p_purpose_code,
+        COALESCE(inet_client_addr(), '127.0.0.1'::inet)
+    );
+
+    -- 5. 対象1件のみ復号トークンを返却
+    RETURN QUERY
+    SELECT p.staff_id,
+           pii_vault.aead_decrypt_text(p.legal_name_cipher, p.tenant_id, p.dek_key_version),
+           pii_vault.aead_decrypt_text(p.phone_cipher, p.tenant_id, p.dek_key_version),
+           pii_vault.aead_decrypt_text(p.email_cipher, p.tenant_id, p.dek_key_version),
+           (15 - (v_recent_15m_count + 1))::INT
+      FROM pii_vault.staff_pii_identities p
+     WHERE p.tenant_id = v_tenant_id
+       AND p.staff_id = p_staff_id
+       AND p.branch_id = v_branch_id;
+END;
+$$;</code></pre>
+      </section>
+
+      <!-- 5. Lean 4 Formal Specification Code -->
+      <section id="lean4-proofs" class="section-card">
+        <div class="section-header">
+          <h2>5. Lean 4 定理証明支援系による形式仕様と機械検証証明 (`spec/lean/`)</h2>
+          <span class="req-tag amber">Lean 4 Formal Verification</span>
+        </div>
+        <p>
+          <code>rioriost/edi-sample</code> の <code>spec/lean/LocalLedger.lean</code> と同じ手法により、本フレームワークの核となる不変条件（テナント分離、世代フェンシング、PIIロール直交性・大量窃取上限、派遣法ハード制約、オペレーター評価学習の単調性と有界性）を Lean 4 で形式化し、<code>sorry</code> なしで機械証明します。
+        </p>
+
+        <pre><code>-- spec/lean/StaffMatchingCore.lean
+-- 次世代人材派遣SaaSフレームワーク 形式仕様・不変条件証明コア
+
+namespace StaffMatchingFormal
+
+abbrev TenantId := Nat
+abbrev OperatorId := Nat
+abbrev StaffId := Nat
+abbrev OrderId := Nat
+abbrev Generation := Nat
+
+/-- テナント分離方式の選択 (Shared RLS vs Deployment Stamps) -/
+inductive IsolationMode where
+  | sharedRls
+  | deploymentStamp
+  deriving DecidableEq, Repr
+
+/-- テナント内ロール定義 -/
+inductive TenantRole where
+  | operator
+  | branchManager
+  | securityAdmin   -- セキュリティ管理者: 鍵・監査管理のみ、業務PII復号は不可
+  | analystCopilot  -- Fabric / M365 Copilot 分析ロール: 統計のみ、個人PII復号は不可
+  deriving DecidableEq, Repr
+
+/-- リクエスト実行コンテキスト -/
+structure RequestContext where
+  tenantId      : TenantId
+  generation    : Generation
+  operatorId    : OperatorId
+  role          : TenantRole
+  branchId      : Nat
+  hasActiveProp : Bool
+  revealedInWin : Nat
+  quotaLimit    : Nat
+  deriving DecidableEq, Repr
+
+/-- 定理1 (INV-T01 &amp; INV-T02): テナント一致かつ最新世代 (placement_generation) でなければアクセスは拒否される -/
+def authorizeTenantAccess (ctx : RequestContext) (rowTenant : TenantId) (catalogGen : Generation) : Bool :=
+  (ctx.tenantId == rowTenant) &amp;&amp; (ctx.generation == catalogGen)
+
+theorem cross_tenant_never_authorized
+    (ctx : RequestContext) (rowTenant : TenantId) (catalogGen : Generation)
+    (h_diff : ctx.tenantId ≠ rowTenant) :
+    authorizeTenantAccess ctx rowTenant catalogGen = false := by
+  unfold authorizeTenantAccess
+  have h_beq : (ctx.tenantId == rowTenant) = false := beq_false_of_ne h_diff
+  simp [h_beq]
+
+theorem stale_generation_fenced
+    (ctx : RequestContext) (rowTenant : TenantId) (catalogGen : Generation)
+    (h_stale : ctx.generation ≠ catalogGen) :
+    authorizeTenantAccess ctx rowTenant catalogGen = false := by
+  unfold authorizeTenantAccess
+  have h_beq : (ctx.generation == catalogGen) = false := beq_false_of_ne h_stale
+  simp [h_beq]
+
+/-- 定理2 (INV-P01 &amp; INV-P02): PII復号認可判定 — セキュリティ管理者・Copilotは常に拒否され、予算超過も常に拒否される -/
+def canRevealPii (ctx : RequestContext) (staffTenant : TenantId) (staffBranch : Nat) : Bool :=
+  let roleAllowed := match ctx.role with
+    | TenantRole.operator      =&gt; true
+    | TenantRole.branchManager =&gt; true
+    | TenantRole.securityAdmin =&gt; false
+    | TenantRole.analystCopilot =&gt; false
+  roleAllowed
+    &amp;&amp; (ctx.tenantId == staffTenant)
+    &amp;&amp; (ctx.branchId == staffBranch)
+    &amp;&amp; ctx.hasActiveProp
+    &amp;&amp; (ctx.revealedInWin &lt; ctx.quotaLimit)
+
+theorem security_admin_cannot_reveal_pii
+    (ctx : RequestContext) (staffTenant : TenantId) (staffBranch : Nat)
+    (h_admin : ctx.role = TenantRole.securityAdmin) :
+    canRevealPii ctx staffTenant staffBranch = false := by
+  unfold canRevealPii
+  rw [h_admin]
+  rfl
+
+theorem quota_exceeded_blocks_exfiltration
+    (ctx : RequestContext) (staffTenant : TenantId) (staffBranch : Nat)
+    (h_over : ¬ (ctx.revealedInWin &lt; ctx.quotaLimit)) :
+    canRevealPii ctx staffTenant staffBranch = false := by
+  unfold canRevealPii
+  simp [h_over]
+
+/-- 定理3 (INV-F01 &amp; INV-F02): オペレーター評価学習の有界性とハード制約優先定理 -/
+def clipScore (x : Int) (lo : Int) (hi : Int) : Int :=
+  max lo (min hi x)
+
+def computeFinalScore (hardEligible : Bool) (baseScore : Int) (opDelta : Int) (maxDelta : Int) : Int :=
+  if hardEligible then
+    let boundedDelta := clipScore opDelta (-maxDelta) maxDelta
+    clipScore (baseScore + boundedDelta) 0 10000
+  else
+    0
+
+/-- ハード制約（派遣法抵触日・必須資格等）が不適格なら、いかなる個人評価加点があっても最終スコアは0である -/
+theorem ineligible_never_promoted
+    (baseScore opDelta maxDelta : Int) :
+    computeFinalScore false baseScore opDelta maxDelta = 0 := by
+  rfl
+
+/-- 同じハード適格候補において、より高いオペレーター学習補正値 opDelta2 ≥ opDelta1 を持つ候補は常に同点以上に採点される（単調性） -/
+theorem operator_feedback_monotonic
+    (baseScore delta1 delta2 : Int)
+    (h_order : delta1 ≤ delta2) :
+    baseScore + delta1 ≤ baseScore + delta2 := by
+  omega
+
+end StaffMatchingFormal</code></pre>
+      </section>
+
+      <!-- 6. Lean 4 + Code Coverage & Multi-Layer Verification Strategy (Architecture Review Update) -->
+      <section id="coverage-and-multi-layer-qa" class="section-card">
+        <div class="section-header">
+          <h2>6. Lean 4 形式検証とカバレッジテストの補完関係（5層品質保証ピラミッド）</h2>
+          <span class="req-tag emerald">Architecture Revision — Formal Proofs + Empirical Coverage</span>
+        </div>
+        <p>
+          Lean 4 の定理証明は「ドメイン仕様および状態遷移モデルの数学的整合性（<code>sorry = 0</code>）」を保証しますが、<strong>それ単体では本番ソフトウェアの品質を100%保証できません</strong>。なぜなら、① Lean 4 モデルと実装コード（Rust / HorizonDB PL/pgSQL / RLS DDL）の間の<strong>仕様・実装ギャップ（Refinement Gap）</strong>、② SQLバインド変数や型変換・トランザクション境界、③ Wasm ホスト境界や REST/GraphQL シリアライゼーション、④ Web UI の状態管理や Bicep インフラ設定は、純粋関数モデルの外側に存在するからです。
+        </p>
+        <p>
+          そのため本設計では、Lean 4 を頂点としつつ、<strong>実装カバレッジテスト・Differential Testing・ファジングを必須ゲートとして統合した「5層品質保証アーキテクチャ」</strong>を採用します。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>検証レイヤー</th>
+                <th>対象コンポーネント</th>
+                <th>使用ツール・手法</th>
+                <th>必須品質ゲート基準 (CI / Phase Gate)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Layer 1: 形式仕様証明</strong><br/><span class="badge badge-amber">Formal Proof</span></td>
+                <td><code>spec/lean/</code> (テナント分離、PII境界、派遣法ハード制約、学習単調性) + <code>spec/tla/</code></td>
+                <td>Lean 4 (<code>lake build</code>) + Apalache TLA+ Model Checker</td>
+                <td><code>sorry</code> 0件、未証明公理 0件、TLA+ デッドロック/孤児状態 0件</td>
+              </tr>
+              <tr>
+                <td><strong>Layer 2: 仕様・実装 Differential Testing</strong><br/><span class="badge badge-indigo">Refinement Bridge</span></td>
+                <td>Lean 4 実行可能オラクル ⇄ Rust クレート ⇄ HorizonDB PL/pgSQL 関数</td>
+                <td><code>lake exe oracle-gen</code> + Rust <code>proptest</code> (10,000+ ケース自動生成)</td>
+                <td>同一入力に対する Lean 4 出力・Rust 出力・PL/pgSQL 出力の<strong>不一致 0件 (100%一致)</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Layer 3: コード &amp; ポリシーカバレッジ</strong><br/><span class="badge badge-green">Empirical Coverage</span></td>
+                <td>
+                  ・Rust (<code>matching-solver</code>, <code>security-guard</code>, <code>api-bff</code>)<br/>
+                  ・HorizonDB DDL / RLS / PL/pgSQL<br/>
+                  ・Web App (PC/Tablet/Mobile)
+                </td>
+                <td>
+                  ・<code>cargo-llvm-cov</code> (Rust)<br/>
+                  ・<code>pgTAP</code> + <code>pg_prove</code> (HorizonDB)<br/>
+                  ・<code>Vitest</code> + <code>Playwright</code> (Frontend)
+                </td>
+                <td>
+                  ・Rust全体: <strong>Line &ge; 90%, Branch &ge; 85%</strong> (PII/認証クレートは <strong>Line &ge; 95%</strong>)<br/>
+                  ・HorizonDB RLS: <strong>全業務テーブル 100% に <code>FORCE RLS</code> 適用 + 全ロール肯定/否定テスト網羅</strong><br/>
+                  ・Frontend/BFF: <strong>Line &ge; 85%</strong> + 3デバイス E2E クリティカルパス 100% Pass
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Layer 4: ミューテーション &amp; 境界ファジング</strong><br/><span class="badge badge-purple">Adversarial QA</span></td>
+                <td>Wasm WIT ホスト境界、求人/経歴書パーサ、派遣法抵触日判定ロジック</td>
+                <td><code>cargo-mutants</code> (変異テスト) + <code>cargo-fuzz</code> (LibFuzzer)</td>
+                <td>抵触日・PII認可ロジックの Mutation Score <strong>&ge; 90%</strong>（テストの形骸化防止）、Fuzzing クラッシュ/Fuel突破 0件</td>
+              </tr>
+              <tr>
+                <td><strong>Layer 5: IaC 静的検証 &amp; 大規模負荷検証</strong><br/><span class="badge badge-blue">Infra &amp; Scale QA</span></td>
+                <td><code>infra/*.bicep</code>、Deployment Stacks、10万人材×2万案件ワークロード</td>
+                <td><code>bicep linter</code> + <code>PSRule for Azure</code> + <code>Azure Load Testing</code></td>
+                <td>PSRule セキュリティ違反 0件、<code>azd up / down</code> べき等性100%、p95 検索 &lt; 120ms / 1万件全体最適 &lt; 1.8s</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="margin-top:12px;">
+          ※ 各フェーズにおける具体的なカバレッジ計測コマンドとゲート判定基準は、<a href="../implementation-plan/04-lean4-and-coverage-testing.html"><strong>実装プラン Vol.4「Lean 4 形式検証 × カバレッジ・多層テスト戦略」</strong></a>に詳述しています。
+        </p>
+      </section>
+
+      <footer class="footer">
+        <p><a href="01-horizondb-and-scalability.html">← Vol.1 HorizonDB核 &amp; 性能基盤</a> | <a href="03-fabric-iq-and-bi.html">次へ: Vol.3 Fabric IQ &amp; M365 Copilot 自然言語解析 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

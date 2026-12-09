@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 780" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Meiryo', sans-serif">
+  <defs>
+    <linearGradient id="bgPh" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <filter id="shPh" x="-3%" y="-3%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="1240" height="780" rx="16" fill="url(#bgPh)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <rect x="24" y="18" width="1192" height="56" rx="12" fill="#0f172a"/>
+  <text x="48" y="43" fill="#ffffff" font-size="18" font-weight="700">図2: マルチエージェント実装フェーズ (Phase 0〜6) と品質ゲート (Gate G0〜G6) 全体工程図</text>
+  <text x="48" y="62" fill="#94a3b8" font-size="12">各フェーズ終了時に A8 Gatekeeper エージェントが形式証明・カバレッジ・IaC・セキュリティ・性能の定量基準を機械判定し、合格時のみ次フェーズを開放</text>
+
+  <!-- Table Header -->
+  <rect x="24" y="88" width="175" height="36" rx="6" fill="#1e293b"/>
+  <text x="40" y="111" fill="#ffffff" font-size="12" font-weight="700">フェーズ / 期間目安</text>
+
+  <rect x="205" y="88" width="210" height="36" rx="6" fill="#1e293b"/>
+  <text x="220" y="111" fill="#ffffff" font-size="12" font-weight="700">並列稼働エージェント</text>
+
+  <rect x="421" y="88" width="420" height="36" rx="6" fill="#1e293b"/>
+  <text x="436" y="111" fill="#ffffff" font-size="12" font-weight="700">主要実装成果物 (Deliverables)</text>
+
+  <rect x="847" y="88" width="369" height="36" rx="6" fill="#065f46"/>
+  <text x="862" y="111" fill="#ffffff" font-size="12" font-weight="700">品質ゲート (Gate G0〜G6) 必須通過基準</text>
+
+  <!-- Phase 0 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="132" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="132" width="175" height="82" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+    <text x="38" y="156" fill="#1e3a8a" font-size="13" font-weight="700">Phase 0: 契約凍結</text>
+    <text x="38" y="174" fill="#1d4ed8" font-size="11.5">&amp; 形式仕様基盤</text>
+    <text x="38" y="196" fill="#475569" font-size="10.5">Wave 0 (Week 1–2)</text>
+
+    <text x="218" y="158" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A0, A1, A3, A7</text>
+    <text x="218" y="178" fill="#475569" font-size="11">監査: A8 Gatekeeper</text>
+    <text x="218" y="196" fill="#64748b" font-size="10.5">4 Worktrees 並列</text>
+
+    <text x="434" y="154" fill="#1e293b" font-size="11">• Lean 4 形式仕様 (StaffMatchingCore.lean) &amp; TLA+ ワークフロー仕様</text>
+    <text x="434" y="172" fill="#1e293b" font-size="11">• 5大スキーマ DDL、OpenAPI 3.1 / GraphQL / WIT インターフェース凍結</text>
+    <text x="434" y="190" fill="#1e293b" font-size="11">• Lean 4 実行可能オラクル (lake exe oracle-gen) テストベクタ生成器</text>
+
+    <rect x="847" y="132" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="152" fill="#065f46" font-size="12" font-weight="700">Gate G0: Contract &amp; Formal Proof Gate</text>
+    <text x="860" y="170" fill="#047857" font-size="10.5">✓ lake build 成功 &amp; sorry 0件 / TLA+ デッドロック 0件</text>
+    <text x="860" y="186" fill="#047857" font-size="10.5">✓ OpenAPI / WIT / SQL DDL スキーマ Linter エラー 0件</text>
+    <text x="860" y="202" fill="#047857" font-size="10.5">✓ Oracle テストベクタ 10,000件の JSON 出力検証完了</text>
+  </g>
+
+  <!-- Phase 1 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="222" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="222" width="175" height="82" rx="10" fill="#f0f9ff" stroke="#7dd3fc"/>
+    <text x="38" y="246" fill="#0c4a6e" font-size="13" font-weight="700">Phase 1: Bicep/azd</text>
+    <text x="38" y="264" fill="#0369a1" font-size="11.5">&amp; HorizonDB 初期データ</text>
+    <text x="38" y="286" fill="#475569" font-size="10.5">Wave 1 (Week 3–4)</text>
+
+    <text x="218" y="248" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A2, A3</text>
+    <text x="218" y="268" fill="#475569" font-size="11">監査: A8 Gatekeeper</text>
+    <text x="218" y="286" fill="#64748b" font-size="10.5">Infra &amp; DB 並列構築</text>
+
+    <text x="434" y="244" fill="#1e293b" font-size="11">• azure.yaml + infra/main.bicep (Control Plane / Shared Pool / Monitoring)</text>
+    <text x="434" y="262" fill="#1e293b" font-size="11">• HorizonDB 5スキーマ展開 + DiskANN/BM25/AGE/PostGIS/pg_durable 構成</text>
+    <text x="434" y="280" fill="#1e293b" font-size="11">• 派遣業界共通シードデータ (地理・駅・職種・労働法・3者契約・会計) 投入</text>
+
+    <rect x="847" y="222" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="242" fill="#065f46" font-size="12" font-weight="700">Gate G1: azd Lifecycle &amp; DB Foundation Gate</text>
+    <text x="860" y="260" fill="#047857" font-size="10.5">✓ bicep build &amp; PSRule for Azure セキュリティ違反 0件</text>
+    <text x="860" y="276" fill="#047857" font-size="10.5">✓ azd up → シード検証 → azd down → azd up のべき等性100%</text>
+    <text x="860" y="292" fill="#047857" font-size="10.5">✓ pgTAP スキーマ・制約・マスタ整合性テスト 100% Pass</text>
+  </g>
+
+  <!-- Phase 2 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="312" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="312" width="175" height="82" rx="10" fill="#fef2f2" stroke="#fca5a5"/>
+    <text x="38" y="336" fill="#7f1d1d" font-size="13" font-weight="700">Phase 2: テナント分離</text>
+    <text x="38" y="354" fill="#b91c1c" font-size="11.5">(RLS/Stamp) &amp; PII保護</text>
+    <text x="38" y="376" fill="#475569" font-size="10.5">Wave 2 (Week 5–6)</text>
+
+    <text x="218" y="338" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A2, A3, A5</text>
+    <text x="218" y="358" fill="#475569" font-size="11">支援: A1 / 監査: A8</text>
+    <text x="218" y="376" fill="#64748b" font-size="10.5">Security-First Wave</text>
+
+    <text x="434" y="334" fill="#1e293b" font-size="11">• Bicep Template Specs + Azure Deployment Stacks 動的テナント追加・削除</text>
+    <text x="434" y="352" fill="#1e293b" font-size="11">• TenantPlacementRouter (shared_rls / deployment_stamp) + 世代フェンシング</text>
+    <text x="434" y="370" fill="#1e293b" font-size="11">• PII Vault エンベロープ暗号化 + reveal_staff_contact (Token Bucket 15/15m)</text>
+
+    <rect x="847" y="312" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="332" fill="#065f46" font-size="12" font-weight="700">Gate G2: Zero-Trust Isolation &amp; PII Gate</text>
+    <text x="860" y="350" fill="#047857" font-size="10.5">✓ pgTAP 全テーブル FORCE RLS 100% &amp; 交差テナント漏洩 0件</text>
+    <text x="860" y="366" fill="#047857" font-size="10.5">✓ crates/security Line Coverage ≥95%, Mutation Score ≥90%</text>
+    <text x="860" y="382" fill="#047857" font-size="10.5">✓ RLS/Stamp 両テナントの動的追加・削除で孤児リソース 0件</text>
+  </g>
+
+  <!-- Phase 3 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="402" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="402" width="175" height="82" rx="10" fill="#eef2ff" stroke="#a5b4fc"/>
+    <text x="38" y="426" fill="#312e81" font-size="13" font-weight="700">Phase 3: Rustソルバ</text>
+    <text x="38" y="444" fill="#4338ca" font-size="11.5">評価学習 &amp; Wasm拡張</text>
+    <text x="38" y="466" fill="#475569" font-size="10.5">Wave 3 (Week 7–9)</text>
+
+    <text x="218" y="428" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A4, A5, A3</text>
+    <text x="218" y="448" fill="#475569" font-size="11">支援: A1 / 監査: A8</text>
+    <text x="218" y="466" fill="#64748b" font-size="10.5">Core Engine Wave</text>
+
+    <text x="434" y="424" fill="#1e293b" font-size="11">• 連結成分分解 + Rayon 並列最小費用流 (MCMF) 全体最適マッチングエンジン</text>
+    <text x="434" y="442" fill="#1e293b" font-size="11">• オペレーター評価フィードバック学習 (Δw_u オンライン更新 + DiskANN 事例検索)</text>
+    <text x="434" y="460" fill="#1e293b" font-size="11">• Wasmtime Component Model (WIT) プラグインサンドボックス &amp; Publication Gate</text>
+
+    <rect x="847" y="402" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="422" fill="#065f46" font-size="12" font-weight="700">Gate G3: Solver Scale, Learning &amp; Wasm Gate</text>
+    <text x="860" y="440" fill="#047857" font-size="10.5">✓ Lean 4 Oracle ⇄ Rust Solver Differential Test 10,000件完全一致</text>
+    <text x="860" y="456" fill="#047857" font-size="10.5">✓ crates/solver Line Cov ≥92% / Wasm Fuzzing クラッシュ 0件</text>
+    <text x="860" y="472" fill="#047857" font-size="10.5">✓ 1万候補×1,000案件 全体最適 &lt; 1.8s &amp; 評価後の順位単調性証明</text>
+  </g>
+
+  <!-- Phase 4 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="492" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="492" width="175" height="82" rx="10" fill="#faf5ff" stroke="#d8b4fe"/>
+    <text x="38" y="516" fill="#581c87" font-size="13" font-weight="700">Phase 4: Headless UI</text>
+    <text x="38" y="534" fill="#6d28d9" font-size="11.5">AI支援 &amp; SaaS管理画面</text>
+    <text x="38" y="556" fill="#475569" font-size="10.5">Wave 4 (Week 10–12)</text>
+
+    <text x="218" y="518" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A7, A2, A4</text>
+    <text x="218" y="538" fill="#475569" font-size="11">監査: A8 Gatekeeper</text>
+    <text x="218" y="556" fill="#64748b" font-size="10.5">UX &amp; Ops Portal Wave</text>
+
+    <text x="434" y="514" fill="#1e293b" font-size="11">• Headless BFF + PC (3ペイン) / Tablet (2ペイン) / Mobile (1カラム) Web App</text>
+    <text x="434" y="532" fill="#1e293b" font-size="11">• AI Operator Copilot 6機能 (求人構造化・理由説明・面談要点・Fail-Openフォールバック)</text>
+    <text x="434" y="550" fill="#1e293b" font-size="11">• SaaS Control Plane Admin Portal + Azure Monitor Workbooks / Sentinel 連携</text>
+
+    <rect x="847" y="492" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="512" fill="#065f46" font-size="12" font-weight="700">Gate G4: Multi-Device UX &amp; SaaS Ops Gate</text>
+    <text x="860" y="530" fill="#047857" font-size="10.5">✓ BFF/UI Vitest Coverage ≥85% + Playwright 3デバイス E2E 100%</text>
+    <text x="860" y="546" fill="#047857" font-size="10.5">✓ Azure OpenAI 遮断注入時の Fail-Open 継続稼働テスト合格</text>
+    <text x="860" y="562" fill="#047857" font-size="10.5">✓ SaaS管理画面からのテナント追加/削除 &amp; Workbook アラート発火確認</text>
+  </g>
+
+  <!-- Phase 5 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="582" width="1192" height="82" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="582" width="175" height="82" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+    <text x="38" y="606" fill="#134e4a" font-size="13" font-weight="700">Phase 5: Fabric IQ</text>
+    <text x="38" y="624" fill="#0f766e" font-size="11.5">&amp; M365 Copilot 解析</text>
+    <text x="38" y="646" fill="#475569" font-size="10.5">Wave 5 (Week 13–14)</text>
+
+    <text x="218" y="608" fill="#0f172a" font-size="11.5" font-weight="700">主担当: A6, A3, A5</text>
+    <text x="218" y="628" fill="#475569" font-size="11">監査: A8 Gatekeeper</text>
+    <text x="218" y="646" fill="#64748b" font-size="10.5">BI &amp; Ontology Wave</text>
+
+    <text x="434" y="604" fill="#1e293b" font-size="11">• HorizonDB Open Mirroring → OneLake Delta 同期 (pii_vault 完全除外)</text>
+    <text x="434" y="622" fill="#1e293b" font-size="11">• Fabric IQ Ontology (Entity/Relationship/Causal Measure) &amp; k-匿名化ビュー</text>
+    <text x="434" y="640" fill="#1e293b" font-size="11">• M365 Copilot「オペレータA/Bの定着率差と原因分析」等の10シナリオ検証</text>
+
+    <rect x="847" y="582" width="369" height="82" rx="10" fill="#ecfdf5" stroke="#34d399"/>
+    <text x="860" y="602" fill="#065f46" font-size="12" font-weight="700">Gate G5: Fabric IQ &amp; Privacy Analytics Gate</text>
+    <text x="860" y="620" fill="#047857" font-size="10.5">✓ OneLake への PII カラム混入 0件 &amp; k&lt;5 バケット自動マスク100%</text>
+    <text x="860" y="636" fill="#047857" font-size="10.5">✓ オペレータA/B定着率差の合成正解データに対する因果推論精度合格</text>
+    <text x="860" y="652" fill="#047857" font-size="10.5">✓ Entra ID OBO トークンによるテナント横断・支店越境クエリ遮断100%</text>
+  </g>
+
+  <!-- Phase 6 -->
+  <g filter="url(#shPh)">
+    <rect x="24" y="672" width="1192" height="86" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="24" y="672" width="175" height="86" rx="10" fill="#fef3c7" stroke="#fbbf24"/>
+    <text x="38" y="696" fill="#78350f" font-size="13" font-weight="700">Phase 6: 大規模負荷</text>
+    <text x="38" y="714" fill="#b45309" font-size="11.5">4-Way PITR &amp; 本番判定</text>
+    <text x="38" y="736" fill="#475569" font-size="10.5">Wave 6 (Week 15–16)</text>
+
+    <text x="218" y="698" fill="#0f172a" font-size="11.5" font-weight="700">全員: A0〜A8 総動員</text>
+    <text x="218" y="718" fill="#475569" font-size="11">最終検収: A8 + SRE</text>
+    <text x="218" y="736" fill="#64748b" font-size="10.5">Release Readiness</text>
+
+    <text x="434" y="694" fill="#1e293b" font-size="11">• Azure Load Testing (10万人材×2万案件、同時500オペレーター負荷試験)</text>
+    <text x="434" y="712" fill="#1e293b" font-size="11">• 4-Way PITR カオス演習 (Control Plane / HorizonDB / Blob / Fabric 整合復旧)</text>
+    <text x="434" y="730" fill="#1e293b" font-size="11">• Shared RLS → Deployment Stamp 無停止ライブマイグレーション実証演習</text>
+
+    <rect x="847" y="672" width="369" height="86" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="2"/>
+    <text x="860" y="692" fill="#ecfdf5" font-size="12" font-weight="700">Gate G6: Production GA Sign-Off Gate</text>
+    <text x="860" y="710" fill="#a7f3d0" font-size="10.5">✓ 全クレート・SQL・UI カバレッジ基準達成 &amp; 重大脆弱性 0件</text>
+    <text x="860" y="726" fill="#a7f3d0" font-size="10.5">✓ 10万×2万規模で p95 検索 &lt;120ms、PITR RPO &lt;5分 / RTO &lt;30分実証</text>
+    <text x="860" y="742" fill="#a7f3d0" font-size="10.5">✓ azd up / down / テナント動的ライフサイクル完全自動テスト合格</text>
+  </g>
+</svg>

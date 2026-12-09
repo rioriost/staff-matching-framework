@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.3 実装フェーズ詳細計画 (Phase 0–6) &amp; 品質ゲート定義 (Gate G0–G6) | Staff Matching Implementation Plan</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Plan Vol. 03</span>
+        <span>Phase 0–6 Implementation Roadmap &amp; Quality Gates G0–G6</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 実装プラン統括</a>
+        <a href="01-architecture-review-and-delta.html">01. 設計レビュー &amp; 修正内容</a>
+        <a href="02-multi-agent-orchestration.html">02. マルチエージェント編成</a>
+        <a href="03-phases-and-quality-gates.html" class="active">03. Phase 0–6 &amp; Gate G0–G6</a>
+        <a href="04-lean4-and-coverage-testing.html">04. Lean 4 × カバレッジ戦略</a>
+        <a href="05-azd-bicep-and-saas-operations.html">05. Bicep/azd &amp; SaaS運用監視</a>
+        <a href="../architecture/index.html">← 設計書 (Architecture)</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.3 目次</p>
+      <ul class="sidebar-nav">
+        <li><a href="#phase-0" class="current">Phase 0 &amp; Gate G0 (仕様・契約凍結)</a></li>
+        <li><a href="#phase-1">Phase 1 &amp; Gate G1 (Bicep/azd &amp; DB核)</a></li>
+        <li><a href="#phase-2">Phase 2 &amp; Gate G2 (RLS/Stamp &amp; PII保護)</a></li>
+        <li><a href="#phase-3">Phase 3 &amp; Gate G3 (Rustソルバ &amp; 評価学習)</a></li>
+        <li><a href="#phase-4">Phase 4 &amp; Gate G4 (マルチUI &amp; SaaS管理)</a></li>
+        <li><a href="#phase-5">Phase 5 &amp; Gate G5 (Fabric IQ &amp; Copilot)</a></li>
+        <li><a href="#phase-6">Phase 6 &amp; Gate G6 (10万件負荷 &amp; 4-Way PITR)</a></li>
+        <li><a href="#gate-runner-script">Gate G0–G6 自動検証スクリプト実装</a></li>
+      </ul>
+      <p class="sidebar-title">他の実装プラン分冊へ</p>
+      <ul class="sidebar-nav">
+        <li><a href="02-multi-agent-orchestration.html">← 02. マルチエージェント編成</a></li>
+        <li><a href="04-lean4-and-coverage-testing.html">→ 04. Lean 4 × カバレッジ戦略</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Phased Execution &amp; Hard Quality Gate Criteria</div>
+        <h1>Vol.3: 実装フェーズ詳細計画（Phase 0〜Phase 6）および各フェーズ品質ゲート（Gate G0〜G6）完全仕様</h1>
+        <p>
+          各実装フェーズの開始条件（Entry Criteria）、エージェント別の並列実装タスク、および次フェーズへ進むために <strong>A8 Gatekeeper エージェントが強制する定量合格ゲート（Exit Gate Criteria）</strong> を定義します。いずれかのゲート項目が1つでも基準を下回った場合、自動的にフェーズ昇格が阻止され、該当エージェントへ修正タスクが差し戻されます。
+        </p>
+      </section>
+
+      <div class="diagram-frame">
+        <img src="diagrams/02-phase-roadmap-and-gates.svg" alt="Phases and Quality Gates Overview" />
+        <div class="diagram-caption">
+          <span>図2: Phase 0〜6 と Gate G0〜G6 の全体マトリクス</span>
+        </div>
+      </div>
+
+      <!-- Phase 0 -->
+      <section id="phase-0" class="section-card">
+        <div class="section-header">
+          <h2>Phase 0: 形式仕様（Lean 4 / TLA+）構築と全インターフェース契約の凍結</h2>
+          <span class="req-tag">Wave 0 — Gate G0</span>
+        </div>
+        <p><strong>目的:</strong> 後続フェーズで7つの実装エージェントが完全に並列稼働できるよう、ドメイン不変条件の機械証明を完了させ、DBスキーマ・OpenAPI・GraphQL・WIT・Proto の全境界契約を確定・ロックする。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A1 (Formal Spec)</strong></td>
+                <td>
+                  ・<code>spec/lean/StaffMatchingCore/</code> にテナント分離（INV-T01/T02）、PII保護とToken Bucket（INV-P01/P02）、派遣法抵触日・日雇例外（INV-M01/M02）、評価学習の単調性・有界性（INV-F01/F02）を実装し、<code>sorry = 0</code> で証明完了。<br/>
+                  ・<code>spec/lean/OracleMain.lean</code> を実装し、10,000件の境界値テストベクタ（<code>target/oracle-vectors.json</code>）を出力可能にする。<br/>
+                  ・<code>spec/tla/DurableMatchingWorkflow.tla</code> で <code>pg_durable</code> の Publication Gate 遷移にデッドロックがないことを Apalache で検査。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A3 (HorizonDB)</strong></td>
+                <td>
+                  ・<code>db/migrations/001_control_plane.sql</code> 〜 <code>005_contract_finance.sql</code> の5大スキーマ DDL 契約を作成。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A7 (BFF/UI) &amp; A0</strong></td>
+                <td>
+                  ・<code>contracts/openapi/v2-headless-api.yaml</code>、<code>contracts/graphql/schema.graphql</code>、<code>contracts/wit/matching-plugin.wit</code>、<code>contracts/proto/solver_v2.proto</code> を策定し、<code>contracts/CONTRACT_LOCK.json</code> を生成。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G0 (Contract &amp; Formal Proof Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G0-1 (Lean 4 完全証明):</strong> <code>lake build</code> が警告・エラー 0 で完了し、<code>grep -rn "sorry" spec/lean/</code> の検出件数が <strong>0件</strong> であること。</li>
+            <li><strong>G0-2 (TLA+ 状態空間検証):</strong> Apalache モデル検査で状態不変条件違反・デッドロックが <strong>0件</strong> であること。</li>
+            <li><strong>G0-3 (Oracle ベクタ出力):</strong> <code>lake exe oracle-gen --count 10000</code> が JSON Schema 準拠の 10,000 テストケースを 5秒以内に出力すること。</li>
+            <li><strong>G0-4 (契約 Linter 完全通過):</strong> OpenAPI (<code>redocly lint</code>)、GraphQL (<code>graphql-inspector</code>)、WIT (<code>wasm-tools component wit</code>)、SQL (<code>sqlfluff</code>) の構文エラーが <strong>0件</strong> であること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 1 -->
+      <section id="phase-1" class="section-card">
+        <div class="section-header">
+          <h2>Phase 1: Bicep / <code>azd</code> プラットフォーム基盤構築と HorizonDB 5スキーマ・初期マスタ同梱</h2>
+          <span class="req-tag indigo">Wave 1 — Gate G1</span>
+        </div>
+        <p><strong>目的:</strong> <code>azd provision / deploy / up / down</code> でプラットフォーム全体が再現可能に構築・破棄できる IaC 基盤を確立し、HorizonDB 上に5大スキーマと人材派遣業共通マスタデータを完全ロードする。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A2 (Infra/Bicep/azd)</strong></td>
+                <td>
+                  ・<code>azure.yaml</code> および <code>infra/main.bicep</code>（Control Plane RG、Shared Pool RG、Monitoring RG、Container Apps Env、ACR、Key Vault）を実装。<br/>
+                  ・動的テナント追加用の Bicep Template Specs（<code>ts-tenant-shared-rls</code> / <code>ts-tenant-deployment-stamp</code>）を実装。<br/>
+                  ・<code>hooks/preprovision.sh</code>、<code>hooks/postprovision.sh</code>、<code>hooks/predown.sh</code> を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A3 (HorizonDB)</strong></td>
+                <td>
+                  ・HorizonDB 拡張（<code>vector</code> DiskANN、<code>pg_search</code> BM25、<code>age</code>、<code>postgis</code>、<code>pg_durable</code>、<code>azure_ai</code>）の初期化と 5大スキーマ DDL の適用。<br/>
+                  ・<code>db/seeds/industry_master/01..05_*.sql</code>（JIS地理・全国駅・厚労省職種・労基法/派遣法48ルール・3者間契約法定16項目・債権債務勘定科目）のシードデータ実装と <code>pgTAP</code> スキーマ検証テスト作成。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G1 (azd Lifecycle &amp; DB Foundation Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G1-1 (Bicep &amp; PSRule 静的検証):</strong> <code>az bicep build</code> エラー 0件、かつ <code>PSRule for Azure</code> のセキュリティ・可用性ルール違反が <strong>0件</strong> であること。</li>
+            <li><strong>G1-2 (<code>azd</code> ライフサイクルべき等性):</strong> 検証サブスクリプション上で <code>azd up</code> → ヘルスチェック → <code>azd down --force --purge</code> → 再 <code>azd up</code> を連続実行し、<strong>残存孤児リソース 0件・エラー 0件</strong>で完走すること。</li>
+            <li><strong>G1-3 (初期マスタ &amp; DDL カバレッジ):</strong> <code>pgTAP</code> による全テーブル・主キー・CHECK制約・外部キー・初期マスタ件数検証テスト（240項目）が <strong>100% Pass</strong> すること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 2 -->
+      <section id="phase-2" class="section-card">
+        <div class="section-header">
+          <h2>Phase 2: テナント分離（Shared RLS / Deployment Stamps）と PII Vault 大量窃取防止の実装</h2>
+          <span class="req-tag rose">Wave 2 — Gate G2</span>
+        </div>
+        <p><strong>目的:</strong> <code>shared_rls</code> と <code>deployment_stamp</code> の両分離方式を Azure Deployment Stacks と接続ルータで実装し、テナント内ロール分離および Token Bucket による PII 大量持ち出し防止を Lean 4 仕様と1ビットの狂いもなく一致させる。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A2 (Infra/Stacks)</strong></td>
+                <td>
+                  ・<code>crates/control-plane-operator</code> に Azure ARM `Microsoft.Resources/deploymentStacks` クライアントを実装し、<code>stack-rls-{slug}</code> / <code>stack-stamp-{slug}</code> の動的作成・<code>denyDelete</code> ロック・<code>deleteAll</code> 削除を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A3 (HorizonDB RLS/PII)</strong></td>
+                <td>
+                  ・全テナント業務テーブルへの <code>FORCE ROW LEVEL SECURITY</code> と <code>placement_generation</code> フェンシングトリガ実装。<br/>
+                  ・<code>pii_vault.reveal_staff_contact()</code>（ロール検査・担当支店検査・アクティブ提案検査・15分15件/24時間60件 Token Bucket・不変監査ログ記録）を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A5 (Security Guard)</strong></td>
+                <td>
+                  ・<code>crates/security-guard</code> に <code>TenantPlacementRouter</code>、Azure Key Vault CMK/DEK エンベロープ暗号化ドライバ、Entra ID JWT クレーム検証ミドルウェアを実装。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G2 (Zero-Trust Isolation &amp; PII Security Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G2-1 (Lean 4 ⇄ Rust ⇄ PL/pgSQL Differential Test):</strong> <code>INV-T01/T02</code> および <code>INV-P01/P02</code> に関する Lean 4 Oracle 5,000ベクタに対し、Rust <code>security-guard</code> と HorizonDB <code>reveal_staff_contact()</code> の判定結果が <strong>100% 完全一致</strong> すること。</li>
+            <li><strong>G2-2 (HorizonDB RLS カバレッジ 100%):</strong> システムカタログ検査クエリにより、<code>matching_core</code>, <code>pii_vault</code>, <code>contract_finance</code> の全テーブルで <code>relrowsecurity = true AND relforcerowsecurity = true</code> が <strong>100%</strong> であり、<code>pgTAP</code> の全5ロール交差アクセステスト（テナントA→B、支店X→Y、<code>security_admin</code>→PII復号、16件目連続開示→<code>ERRCODE 54000</code>）が <strong>100% Pass</strong> すること。</li>
+            <li><strong>G2-3 (セキュリティクレート高カバレッジ &amp; 変異テスト):</strong> <code>crates/security-guard</code> の <code>cargo-llvm-cov</code> が <strong>Line &ge; 95%, Branch &ge; 90%</strong>、かつ <code>cargo-mutants</code> の Mutation Score が <strong>&ge; 90%</strong> であること。</li>
+            <li><strong>G2-4 (動的テナント追加・削除 E2E):</strong> <code>shared_rls</code> テナントと <code>deployment_stamp</code> テナントを各2社プロビジョニングし、分離動作確認後に削除して Azure 上の孤児リソースが <strong>0件</strong> であることを確認。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 3 -->
+      <section id="phase-3" class="section-card">
+        <div class="section-header">
+          <h2>Phase 3: Rust 大規模並列マッチングソルバ・オペレーター評価学習・Wasm プラグイン基盤</h2>
+          <span class="req-tag amber">Wave 3 — Gate G3</span>
+        </div>
+        <p><strong>目的:</strong> 先行実装のスケーラビリティ限界を打破する Rust 連結成分分解＋並列最小費用流ソルバ、オペレーターの妥当/不適切評価を次回採点に即時反映する2層学習ループ、および Wasm Component Model プラグインホストを実装する。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A4 (Solver &amp; Learning)</strong></td>
+                <td>
+                  ・<code>crates/matching-solver</code> に2段階ハード制約フィルタ（抵触日・日雇例外・資格・通勤上限）＋ Union-Find 連結成分分解 ＋ Rayon 並列 Primal-Dual 最小費用流ソルバを実装。<br/>
+                  ・オペレーター評価フィードバック（$\Delta w_u$ 正則化オンライン更新 ＋ DiskANN 類似過去判断メモリ補正）を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A5 (Wasm Host)</strong></td>
+                <td>
+                  ・<code>crates/wasm-plugin-host</code> に Wasmtime Component Model (WIT) ホスト（Fuel上限 500,000・メモリ上限 16MB・ネットワーク/FS完全遮断）と、医療・IT・製造業向けサンプルプラグイン3種を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A3 (HorizonDB)</strong></td>
+                <td>
+                  ・<code>azure_ai</code> インデータベース埋め込み生成パイプラインと、<code>pg_durable</code> による Publication Gate（<code>staged</code> → 検証 → <code>published</code> アトミック昇格）を実装。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G3 (Solver Scale, Operator Learning &amp; Wasm Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G3-1 (ハード制約 &amp; 評価単調性 Differential Test):</strong> Lean 4 Oracle の <code>INV-M01/M02</code>（不適格候補は常にスコア0）および <code>INV-F01/F02</code>（妥当評価後の再採点スコア単調増加・有界性）5,000ベクタに対し、Rust ソルバと SQL 関数が <strong>100% 一致</strong> すること。</li>
+            <li><strong>G3-2 (コードカバレッジ &amp; 変異テスト):</strong> <code>crates/matching-solver</code> が <strong>Line &ge; 92%, Branch &ge; 88%, Mutation Score &ge; 90%</strong>、<code>crates/wasm-plugin-host</code> が <strong>Line &ge; 90%</strong> を達成すること。</li>
+            <li><strong>G3-3 (Wasm 境界ファジング耐性):</strong> <code>cargo-fuzz</code> による 100万回の不正入力・無限ループ Wasm バイナリ投入テストにおいて、ホストプロセスのクラッシュ・メモリリーク・5ms 超過が <strong>0件</strong> であること。</li>
+            <li><strong>G3-4 (ソルバ単体スケールベンチマーク):</strong> 候補者 10,000名 × 求人案件 1,000件の全体最適割当が、単一 Worker ノード（8 vCPU）上で <strong>p95 &lt; 1.8秒</strong> 以内に完了すること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 4 -->
+      <section id="phase-4" class="section-card">
+        <div class="section-header">
+          <h2>Phase 4: Headless BFF・マルチデバイス Web UI・AI オペレーター支援・SaaS事業者管理画面</h2>
+          <span class="req-tag purple">Wave 4 — Gate G4</span>
+        </div>
+        <p><strong>目的:</strong> フロントエンド差し替え可能な Headless API/BFF、PC/タブレット/スマホの3モード Web UI、AI オペレーター支援（Fail-Open対応）、および SaaS事業者がテナント管理と監視を行う Admin Portal + Azure Monitor Workbooks を完成させる。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A7 (BFF &amp; UI)</strong></td>
+                <td>
+                  ・<code>crates/api-bff</code>（OpenAPI 3.1 / GraphQL / Connect-RPC / Server-Driven UI Schema）と AI Operator Copilot 6機能（サーキットブレーカ付き）を実装。<br/>
+                  ・<code>apps/web-operator</code>（PC 3ペイン全体最適ワークベンチ / Tablet 2ペイン面談モード / Mobile 1カラム即応モード）を実装。<br/>
+                  ・<code>apps/saas-admin</code>（SaaS事業者向けテナント追加・削除・無停止Stamp昇格・クォータ制御・Azure Portal Deep Link 画面）を実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A2 (Monitoring/SOC)</strong></td>
+                <td>
+                  ・<code>infra/modules/monitoring-soc/</code> に Azure Monitor Workbooks 3種（Tenant Placement / HorizonDB &amp; Solver Performance / PII Security SOC）、Managed Grafana ダッシュボード、Microsoft Sentinel Analytics Rules + Logic Apps 自動隔離 Playbook を Bicep 実装。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G4 (Multi-Device UX, AI Fail-Open &amp; SaaS Ops Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G4-1 (BFF &amp; UI カバレッジ):</strong> <code>crates/api-bff</code> が <strong>Line &ge; 88%</strong>、<code>apps/web-operator</code> および <code>apps/saas-admin</code> の <code>Vitest</code> カバレッジが <strong>Line &ge; 85%, Branch &ge; 80%</strong> であること。</li>
+            <li><strong>G4-2 (オペレーター標準フロー &amp; 3デバイス E2E / アクセシビリティ):</strong> Desktop (1440×900)、Tablet (1024×768)、Mobile (390×844) の3ビューポートで、<strong>①求人案件検索・フィルタ（キーワード・職種・派遣/紹介区分）→ ②案件選択・詳細条件（36協定・抵触日・特定目的行為禁止通知）確認 → ③選択案件に対するマッチング人材（推薦/適格/不適合理由）表示・最大3名の5軸レーダー比較・公開通勤経路マップ・職歴/根拠資料(Evidence)確認＆追加 → ④オペレーター所見登録と個人重みベクトル $\boldsymbol{w}_u$ 学習による次回順位変動確認 → ⑤ピン留め再計算および紹介候補確定・面接調整・配置進行・PII 1件開示</strong>までの全オペレーター業務シナリオが <strong>100% Pass</strong> し、<code>axe-core</code> WCAG 2.2 AA 重大違反が <strong>0件</strong> であること。</li>
+            <li><strong>G4-3 (AI Fail-Open カオステスト):</strong> Azure OpenAI エンドポイントを意図的に遮断（HTTP 503 / タイムアウト注入）した状態で、1.5秒以内に決定論的テンプレートへ自動フォールバックし、マッチング・評価・契約業務がエラー率 0% で継続できること。</li>
+            <li><strong>G4-4 (SaaS 運用 &amp; Sentinel 連携検証):</strong> <code>apps/saas-admin</code> から新規テナント作成・削除が成功し、模擬的な PII 16回連続開示を実行した際に <strong>3秒以内に Sentinel アラート発火＋オペレーター隔離</strong> が自動完了すること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 5 -->
+      <section id="phase-5" class="section-card">
+        <div class="section-header">
+          <h2>Phase 5: Microsoft Fabric Mirroring・Fabric IQ Ontology・M365 Copilot 自然言語因果解析</h2>
+          <span class="req-tag emerald">Wave 5 — Gate G5</span>
+        </div>
+        <p><strong>目的:</strong> HorizonDB から OneLake へのリアルタイム Open Mirroring と Fabric IQ オントロジーを構築し、M365 Copilot から「オペレータAとBの定着率差と原因分析」などの高度な問いに対して、PII保護・$k$-匿名性を厳守しつつ回答可能にする。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>担当 Agent</th>
+                <th>具体的な実装タスクと成果物</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A6 (Fabric IQ)</strong></td>
+                <td>
+                  ・<code>fabric/mirroring/</code> に <code>pii_vault</code> を物理除外した Mirroring 定義を実装。<br/>
+                  ・<code>fabric/ontology/staff-matching-ontology.yaml</code> と Direct Lake セマンティックモデル、共変量調整定着率・媒介分析（通勤・シフト・時給マージン分解）SQL/DAX メジャーを実装。<br/>
+                  ・M365 Copilot Data Agent 用のゴールデンプロンプト 10 シナリオ評価スイートを実装。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>A5 &amp; A3</strong></td>
+                <td>
+                  ・OneLake Security RLS ロール自動同期ジョブと、集計母数 $N &lt; 5$ のセルを自動マスクする $k$-匿名化セキュアビューを実装。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="info-box success">
+          <h4>Gate G5 (Fabric IQ &amp; Privacy Governance Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G5-1 (OneLake PII ゼロ混入証明):</strong> OneLake Delta テーブルの全スキーマ・全パーティションを自動スキャンし、<code>pii_vault</code> 由来カラムおよび平文の氏名・電話番号・メールアドレス・詳細番地の混入が <strong>0件</strong> であること。</li>
+            <li><strong>G5-2 ($k$-匿名化・越境防止テスト):</strong> 対象スタッフ数が 4名以下の条件で M365 Copilot に質問した際、個別値が返らず <code>SUPPRESSED_K_ANONYMITY</code> となること（100%遮断）、および他テナント・権限外支店のデータが集計に含まれないこと。</li>
+            <li><strong>G5-3 (定着率因果分析の統計的正確性):</strong> 既知の因果効果（例：オペレータBの通勤時間軽視により定着率が -14.3pt 低下）を埋め込んだ合成データセットに対し、Fabric IQ Agent が主要原因トップ2と統計的有意性を <strong>100% 正確に特定・説明</strong> できること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Phase 6 -->
+      <section id="phase-6" class="section-card">
+        <div class="section-header">
+          <h2>Phase 6: 大規模負荷試験（10万人材×2万案件）・4-Way PITR 災害復旧演習・本番リリース判定</h2>
+          <span class="req-tag">Wave 6 — Gate G6 (Final GA Gate)</span>
+        </div>
+        <p><strong>目的:</strong> 本番同等スケールでの性能劣化ゼロの実証、無停止テナント昇格（RLS → Stamp）、および 4-Way PITR 災害復旧訓練を完遂し、本番 GA リリースの最終承認を行う。</p>
+        <div class="info-box success">
+          <h4>Gate G6 (Production Release Sign-Off Gate) 必須合格基準</h4>
+          <ul>
+            <li><strong>G6-1 (全レイヤー総合カバレッジ達成):</strong> ワークスペース全体で Rust Line Coverage <strong>&ge; 90%</strong> (Branch <strong>&ge; 85%</strong>, Security <strong>&ge; 95%</strong>)、HorizonDB <code>pgTAP</code> <strong>100% Pass</strong>、Web UI <code>Vitest</code> <strong>&ge; 85%</strong>、Lean 4 <code>sorry = 0</code> を同時に満たすこと。</li>
+            <li><strong>G6-2 (10万人材×2万案件 大規模負荷試験):</strong> Azure Load Testing により同時 500 オペレーターが検索・評価・全体最適を実行した際、<strong>ハイブリッド検索 p95 &lt; 120ms、1万件バッチ全体最適 &lt; 1.8秒、エラー率 &lt; 0.01%</strong> を達成すること。</li>
+            <li><strong>G6-3 (無停止 RLS → Stamp ライブマイグレーション実証):</strong> 負荷印加中の <code>shared_rls</code> テナントを <code>deployment_stamp</code> へ昇格させ、<strong>ダウンタイム 0秒・ロストトランザクション 0件・旧世代書き込み 100% フェンシング</strong> を実証すること。</li>
+            <li><strong>G6-4 (4-Way PITR リコンシリエーション演習):</strong> Control Plane・HorizonDB・Azure Blob・Fabric OneLake の4者間で模擬障害からの PITR 復旧を実行し、<strong>RPO &lt; 5分 / RTO &lt; 30分 / 不整合レコード自動隔離 100%</strong> を達成すること。</li>
+            <li><strong>G6-5 (Azure HorizonDB 実クラスタ・プール・パラメータグループ稼働検証 — 簡略化防止ハードゲート):</strong> Azure サブスクリプションのリソースグループ上に <code>Microsoft.HorizonDb/clusters</code> (<code>state: Ready</code>)、<code>Microsoft.HorizonDb/clusters/pools</code> (<code>state: Ready</code>)、<code>Microsoft.HorizonDb/parameterGroups</code> (<code>syncStatus: InSync</code>, <code>shared_preload_libraries = vector,pg_search,age,postgis,pg_durable,azure_ai</code>)、<code>authentications/passwordMethod</code>、<code>firewallRules</code> の全5リソースが実体プロビジョニングされ、5論理スキーマ・Global MCMF・3者間契約台帳 API がライブ稼働していること。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Automated Gate Runner Script -->
+      <section id="gate-runner-script" class="section-card">
+        <div class="section-header">
+          <h2>A8 Gatekeeper エージェントが実行する統合ゲート検証スクリプト (`scripts/gates/verify-gate.sh`)</h2>
+          <span class="req-tag indigo">Executable Gate Enforcement</span>
+        </div>
+        <pre><code>#!/usr/bin/env bash
+# scripts/gates/verify-gate.sh
+# A8 Independent Gatekeeper Agent によって各フェーズ終了時に実行されるハードゲート審査スクリプト
+set -euo pipefail
+
+PHASE_GATE="${1:-ALL}"
+echo "=================================================================="
+echo " [A8 Gatekeeper] Executing Hard Quality Gate: ${PHASE_GATE}"
+echo "=================================================================="
+
+# 1. Layer 1: Lean 4 Formal Proof Gate (Zero `sorry` policy)
+echo "--- [Check 1/6] Lean 4 Formal Verification (sorry == 0) ---"
+pushd spec/lean >/dev/null
+lake build
+if grep -rnw "sorry" StaffMatchingCore/; then
+  echo "[GATE FAILED] Found unproven 'sorry' in Lean 4 specifications!"
+  exit 1
+fi
+lake exe oracle-gen --count 10000 --out ../../target/oracle-vectors.json
+popd >/dev/null
+
+# 2. Layer 2: Differential Conformance Test (Lean 4 Oracle &lt;-&gt; Rust &lt;-&gt; HorizonDB SQL)
+echo "--- [Check 2/6] Differential Testing (10,000 Oracle Vectors) ---"
+cargo test --test differential_oracle_conformance -- --nocapture
+
+# 3. Layer 3a: Rust Code Coverage Gate (cargo-llvm-cov)
+echo "--- [Check 3/6] Rust Code Coverage Thresholds ---"
+cargo llvm-cov --workspace --all-targets --lcov --output-path target/lcov.info
+cargo llvm-cov report --package security-guard --fail-under-lines 95 --fail-under-branches 90
+cargo llvm-cov report --package matching-solver --fail-under-lines 92 --fail-under-branches 88
+cargo llvm-cov report --workspace --fail-under-lines 90 --fail-under-branches 85
+
+# 4. Layer 3b: HorizonDB pgTAP &amp; 100% FORCE RLS Table Audit
+echo "--- [Check 4/6] HorizonDB pgTAP &amp; 100% FORCE RLS Audit ---"
+UNPROTECTED_TABLES=$(psql "${DATABASE_URL}" -Atc "
+  SELECT count(*) FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname IN ('matching_core', 'pii_vault', 'contract_finance')
+    AND c.relkind = 'r'
+    AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);
+")
+if [[ "${UNPROTECTED_TABLES}" -ne 0 ]]; then
+  echo "[GATE FAILED] Found ${UNPROTECTED_TABLES} tenant tables without FORCE ROW LEVEL SECURITY!"
+  exit 1
+fi
+pg_prove -d "${DATABASE_URL}" db/tests/pgtap/*.sql
+
+# 5. Layer 4: Frontend Coverage &amp; Multi-Device Playwright E2E
+echo "--- [Check 5/6] Web UI Coverage (Vitest) &amp; Multi-Device E2E (Playwright) ---"
+pnpm --filter "./apps/*" test:cov
+pnpm playwright test --project=desktop-chrome --project=tablet-ipad --project=mobile-safari
+
+# 6. Layer 5: Bicep IaC Static Analysis &amp; PSRule for Azure
+echo "--- [Check 6/6] Bicep Build &amp; PSRule Security Gate ---"
+az bicep build --file infra/main.bicep
+az bicep build --file infra/template-specs/tenant-shared-rls.bicep
+az bicep build --file infra/template-specs/tenant-stamp.bicep
+pwsh -NoProfile -Command "Assert-PSRule -InputPath 'infra/' -Module 'PSRule.Rules.Azure' -Format File"
+
+echo "=================================================================="
+echo " [GATE PASSED] Phase Gate ${PHASE_GATE} verified with 0 violations."
+echo "=================================================================="</code></pre>
+      </section>
+
+      <footer class="footer">
+        <p><a href="02-multi-agent-orchestration.html">← Vol.2 マルチエージェント編成</a> | <a href="04-lean4-and-coverage-testing.html">次へ: Vol.4 Lean 4 × カバレッジ・多層テスト完全仕様 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

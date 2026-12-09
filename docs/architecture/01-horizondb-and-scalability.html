@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.1 Azure HorizonDB核 &amp; 大規模スケーラビリティ設計 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 01</span>
+        <span>HorizonDB Architectural Core &amp; High Scalability</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html" class="active">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.1 目次 (Req 1 &amp; Req 5)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#horizon-core" class="current">1. HorizonDBを核にする設計原則</a></li>
+        <li><a href="#multimodel-query">2. 単一SQLでのマルチモデル候補抽出</a></li>
+        <li><a href="#ai-pipelines-gate">3. AI Pipelines &amp; Publication Gate</a></li>
+        <li><a href="#pg-durable">4. pg_durable 永続オーケストレーション</a></li>
+        <li><a href="#scalability-bottlenecks">5. 先行実装のボトルネック解剖</a></li>
+        <li><a href="#rust-solver">6. Rust 連結成分分解 &amp; 並列ソルバ</a></li>
+        <li><a href="#scale-benchmarks">7. スケーラビリティ目標とSLO</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="index.html">← 00. 全体統括ポータルへ戻る</a></li>
+        <li><a href="02-tenancy-security-and-lean4.html">→ 02. Lean 4・分離・PII保護</a></li>
+        <li><a href="03-fabric-iq-and-bi.html">→ 03. Fabric IQ &amp; M365 Copilot</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 01 &amp; Requirement 05 Deep-Dive</div>
+        <h1>Vol.1: Azure HorizonDB を核としたマルチモデル設計と Rust 超高並列マッチング基盤</h1>
+        <p>
+          <code>docs/2026_latest_db_capabilities.md</code> の知見を全面採用し、Azure HorizonDB を単なるデータストアではなく「マルチモデル検索・宣言的AIパイプライン・永続ワークフローの核」として設計します。さらに、数万〜数十万人規模でも性能劣化を起こさない Rust + グラフ連結成分分解アーキテクチャを定義します。
+        </p>
+      </section>
+
+      <!-- 1. HorizonDB Architectural Core -->
+      <section id="horizon-core" class="section-card">
+        <div class="section-header">
+          <h2>1. Azure HorizonDB をアーキテクチャの核にする設計原則</h2>
+          <span class="req-tag">Requirement 01</span>
+        </div>
+        <p>
+          従来のシステムでは、リレーショナルDBの周囲に「全文検索エンジン（Elasticsearch等）」「ベクトルDB（Pinecone/Qdrant等）」「グラフDB（Neo4j等）」「ワークフローエンジン（Temporal等）」「キャッシュ・メッセージング」を個別構築し、CDC（Change Data Capture）でつなぎ合わせる構成が一般的でした。しかしこの構成は、<strong>① 派生データの鮮度ズレ（古いスキル情報で推薦してしまう）、② テナント分離（RLS）の二重・三重実装漏れ、③ 障害時のリカバリ不整合</strong>という深刻な負債を生みます。
+        </p>
+        <p>
+          本フレームワークでは、Azure HorizonDB のクラウドネイティブ分離ストレージ（Database-as-a-Log）と拡張機能群を活用し、<strong>「正本データ・検索索引・グラフ・AI派生生成・業務状態遷移」を単一の HorizonDB エンジンのガバナンス下に統合</strong>します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/02-horizondb-core.svg" alt="HorizonDB Core Architecture" />
+          <div class="diagram-caption">
+            <span>図2: Azure HorizonDB を核とした Eliminate / Consolidate / Retain / Govern アーキテクチャ</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Multi-Model Candidate Retrieval in a Single HorizonDB Query -->
+      <section id="multimodel-query" class="section-card">
+        <div class="section-header">
+          <h2>2. 単一SQLでの5種マルチモデル統合候補抽出（Relational + Spatial + Vector + BM25 + Graph）</h2>
+          <span class="req-tag">In-Database Multi-Model</span>
+        </div>
+        <p>
+          先行の <code>staff-matching</code> では、Python側へ全スタッフと全求人をロードし、メモリ上で経路探索とループ判定を行っていました。新フレームワークでは、HorizonDB の Read Replica 上で以下の <strong>単一ハイブリッドSQL</strong> を実行することで、数万人のスタッフから各求人の適格上位 $K$ 名（例: $K=50$）を数ミリ秒で抽出します。
+        </p>
+
+        <pre><code>-- Azure HorizonDB: 5つのモデル（Relationalハード制約 + 駅間到達行列/PostGIS + DiskANN Vector + BM25 + Apache AGE Graph）
+-- を1クエリで統合した候補ペア高速抽出関数
+CREATE OR REPLACE FUNCTION matching_core.fetch_eligible_candidate_edges(
+    p_tenant_id UUID,
+    p_branch_id UUID,
+    p_operator_id UUID,
+    p_order_ids UUID[],
+    p_top_k INT DEFAULT 50
+)
+RETURNS TABLE (
+    order_id UUID,
+    staff_id UUID,
+    commute_minutes SMALLINT,
+    transfer_count SMALLINT,
+    hybrid_rrf_score DOUBLE PRECISION,
+    graph_skill_compat_score DOUBLE PRECISION,
+    published_feature_vec DOUBLE PRECISION[]
+)
+LANGUAGE sql
+STABLE
+AS $$
+WITH target_orders AS (
+    SELECT o.order_id, o.tenant_id, o.client_id, o.org_unit_id,
+           o.work_station_cd, o.work_location_geom,
+           o.min_pay_rate, o.max_pay_rate, o.start_date, o.end_date,
+           o.contract_days, o.required_qual_codes, o.search_query_text,
+           s.job_embedding, o.revision
+      FROM matching_core.job_orders o
+      -- Publication Gate を通過し、現在の revision と一致するAI派生データのみ結合
+      LEFT JOIN matching_core.v_published_job_order_ai s
+        ON s.tenant_id = o.tenant_id
+       AND s.order_id = o.order_id
+       AND s.source_revision = o.revision
+     WHERE o.tenant_id = p_tenant_id
+       AND o.order_id = ANY(p_order_ids)
+       AND o.status = 'open'
+),
+hard_filtered_candidates AS (
+    SELECT o.order_id,
+           sp.staff_id,
+           tm.travel_minutes + sp.station_walk_minutes AS commute_minutes,
+           tm.transfer_count,
+           -- 1. Vector 類似度 (pg_diskann 索引利用)
+           1.0 - (sp_ai.skill_embedding &lt;=&gt; o.job_embedding) AS vec_sim,
+           -- 2. BM25 全文検索スコア (pg_textsearch 索引利用)
+            COALESCE(bm25_score(sp.resume_search_tsv, o.search_query_text), 0.0) AS bm25_sim
+      FROM target_orders o
+      JOIN matching_core.staff_profiles sp
+        ON sp.tenant_id = o.tenant_id
+       AND sp.branch_id = p_branch_id
+       AND sp.availability_status = 'available'
+       AND sp.available_from &lt;= o.start_date
+      -- 駅間到達時間マトリクスによる高速空間フィルタ (Python Dijkstraを完全置換)
+      JOIN industry_master.m_station_travel_matrix tm
+        ON tm.from_station_cd = sp.nearest_station_cd
+       AND tm.to_station_cd = o.work_station_cd
+       AND (tm.travel_minutes + sp.station_walk_minutes) &lt;= sp.max_commute_minutes
+      -- Publication Gate 通過済みのスタッフ埋め込み
+      LEFT JOIN matching_core.v_published_staff_ai sp_ai
+        ON sp_ai.tenant_id = sp.tenant_id
+       AND sp_ai.staff_id = sp.staff_id
+       AND sp_ai.source_revision = sp.revision
+     WHERE
+       -- ハード制約①: 希望最低時給 &amp; 都道府県別最低賃金の遵守
+       sp.desired_min_wage &lt;= o.max_pay_rate
+       -- ハード制約②: 必須資格の完全包含 (GIN配列インデックス)
+       AND sp.verified_qual_codes @&gt; o.required_qual_codes
+       -- ハード制約③: 労働者派遣法 離職後1年以内の元の雇用主への派遣禁止
+       AND NOT (o.client_id = ANY(sp.recent_1yr_direct_employer_ids))
+       -- ハード制約④: 日雇派遣(30日以内)原則禁止と例外要件チェック
+       AND (o.contract_days &gt;= 31 OR sp.day_dispatch_exception_eligible = TRUE)
+       -- ハード制約⑤: 個人単位(同一組織単位3年)および事業所単位抵触日チェック
+       AND NOT EXISTS (
+           SELECT 1
+             FROM contract_finance.staff_org_unit_tenures t
+            WHERE t.tenant_id = o.tenant_id
+              AND t.staff_id = sp.staff_id
+              AND t.org_unit_id = o.org_unit_id
+              AND t.individual_conflict_date &lt;= o.end_date
+       )
+),
+ranked_by_order AS (
+    SELECT h.*,
+           -- Reciprocal Rank Fusion (RRF) によるハイブリッド順位スコア
+           (1.0 / (60 + RANK() OVER (PARTITION BY h.order_id ORDER BY h.vec_sim DESC NULLS LAST))) +
+           (1.0 / (60 + RANK() OVER (PARTITION BY h.order_id ORDER BY h.bm25_sim DESC))) AS rrf_score,
+           -- Apache AGE グラフによる上位互換スキル・職場環境適合スコア
+           matching_core.eval_age_graph_compatibility(p_tenant_id, h.staff_id, h.order_id) AS graph_compat
+      FROM hard_filtered_candidates h
+)
+SELECT r.order_id,
+       r.staff_id,
+       r.commute_minutes,
+       r.transfer_count,
+       r.rrf_score,
+       r.graph_compat,
+       ARRAY[
+           r.vec_sim,
+           r.bm25_sim,
+           r.graph_compat,
+           GREATEST(0.0, 1.0 - (r.commute_minutes::float8 / 90.0)),
+           GREATEST(0.0, 1.0 - (r.transfer_count::float8 / 4.0))
+       ] AS published_feature_vec
+  FROM (
+      SELECT *,
+             ROW_NUMBER() OVER (
+                 PARTITION BY order_id
+                 ORDER BY (rrf_score * 0.7 + graph_compat * 0.3) DESC
+             ) AS rn
+        FROM ranked_by_order
+  ) r
+ WHERE r.rn &lt;= p_top_k;
+$$;</code></pre>
+      </section>
+
+      <!-- 3. AI Pipelines & Publication Gate -->
+      <section id="ai-pipelines-gate" class="section-card">
+        <div class="section-header">
+          <h2>3. 宣言的 AI Pipelines と 3つの整合性・Publication Gate</h2>
+          <span class="req-tag amber">Govern &amp; Publication Gate</span>
+        </div>
+        <p>
+          求人票の自由記述やスタッフの職務経歴書、オペレーターの面談メモからスキルタグや埋め込みベクトルを生成する処理は、HorizonDB の <strong>AI Pipelines (<code>ai.create_pipeline</code>)</strong> で宣言的に定義します。重要なのは、AIが出力した結果をそのまま本番テーブルに上書きせず、<strong>ステージングテーブル + Publication Gate</strong> を挟むことです。
+        </p>
+
+        <pre><code>-- 1. 求人票更新に連動する宣言的 AI Pipeline の定義
+SELECT ai.create_pipeline(
+    'job_order_enrichment_pipeline',
+    ai.table_source('matching_core.job_orders', filter =&gt; 'status = ''open''')
+    -- 職務内容テキストから構造化環境タグ・暗黙スキル要件・根拠文字位置を抽出
+    -&gt; ai.extract_step(
+        model =&gt; 'azure-openai:gpt-4.1-mini',
+        schema =&gt; '{
+          "type": "object",
+          "properties": {
+            "inferred_skills": {"type": "array", "items": {"type": "string"}},
+            "workplace_env_tags": {"type": "array", "items": {"type": "string"}},
+            "ojt_support_level": {"type": "string", "enum": ["high", "medium", "low"]},
+            "evidence_spans": {"type": "array", "items": {"type": "string"}},
+            "contains_discriminatory_terms": {"type": "boolean"}
+          },
+          "required": ["inferred_skills", "workplace_env_tags", "ojt_support_level", "contains_discriminatory_terms"]
+        }'::jsonb
+    )
+    -- ハイブリッド検索用の1536次元ベクトルを生成
+    -&gt; ai.embed_step(model =&gt; 'azure-openai:text-embedding-3-large', dimensions =&gt; 1536)
+    -- 直接本番テーブルには書かず、ステージングテーブルへ出力
+    -&gt; ai.table_sink('matching_core.job_order_ai_staging')
+);
+
+-- 2. Publication Gate ビュー: 3つの整合性 (Transactional / Derivation / Semantic) を満たす行のみ公開
+CREATE OR REPLACE VIEW matching_core.v_published_job_order_ai AS
+SELECT s.tenant_id,
+       s.order_id,
+       s.source_revision,
+       s.extracted_json-&gt;'inferred_skills' AS inferred_skills,
+       s.extracted_json-&gt;'workplace_env_tags' AS workplace_env_tags,
+       s.extracted_json-&gt;&gt;'ojt_support_level' AS ojt_support_level,
+       s.embedding AS job_embedding,
+       s.validated_at
+  FROM matching_core.job_order_ai_staging s
+  JOIN matching_core.job_orders o
+    ON o.tenant_id = s.tenant_id
+   AND o.order_id = s.order_id
+ WHERE s.source_revision = o.revision                                           -- [派生データ整合性] 最新リビジョンと一致
+   AND s.schema_valid = TRUE                                                    -- [意味的整合性①] JSON Schema適合
+   AND COALESCE((s.extracted_json-&gt;&gt;'contains_discriminatory_terms')::bool, TRUE) = FALSE -- [意味的整合性②] 差別的表現なし
+   AND s.confidence_score &gt;= 0.85                                               -- [意味的整合性③] 信頼度閾値クリア
+   AND s.gate_status IN ('auto_approved', 'human_approved');                    -- [ガバナンス] 昇格承認済み</code></pre>
+      </section>
+
+      <!-- 4. pg_durable -->
+      <section id="pg-durable" class="section-card">
+        <div class="section-header">
+          <h2>4. <code>pg_durable</code> によるインデータベース永続ワークフロー</h2>
+          <span class="req-tag emerald">In-DB Durable Execution</span>
+        </div>
+        <p>
+          人材派遣のマッチング業務は「ソルバ計算（数秒）→ オペレーターの評価・調整（数分〜数時間）→ スタッフ本人への打診と回答待ち（最大48時間）→ 派遣先との職場見学調整（数日）→ 個別契約・就業条件明示書発行 → 入社後7日/30日/90日定着フォロー」という<strong>長期ステートフルなプロセス</strong>です。これを HorizonDB 内蔵の <code>pg_durable</code>（Rust <code>Duroxide</code> ベース）で記述することで、外部ワークフロー基盤なしにクラッシュ耐性と確定リプレイを実現します。
+        </p>
+
+        <pre><code>-- pg_durable DSL による派遣マッチング〜契約〜定着フォローアップの一貫ワークフロー定義
+SELECT df.define_workflow(
+    'dispatch_placement_lifecycle',
+    $$
+    -- Step 1: 候補抽出とRust並列ソルバへの実行要求 (~&gt; は逐次実行演算子)
+    df.sql('SELECT matching_core.prepare_run_snapshot($1, $2)', [ctx.tenant_id, ctx.run_id])
+    ~&gt; df.http_post(
+        url =&gt; 'http://rust-solver-svc.internal/v1/solve',
+        body =&gt; jsonb_build_object('tenant_id', ctx.tenant_id, 'run_id', ctx.run_id)
+    )
+    -- Step 2: オペレーターによる提案評価・調整シグナルを待機
+    ~&gt; df.wait_for_signal('operator_evaluation_completed')
+    -- Step 3: オペレーターの評価を個人別学習モデル (Δw_u &amp; DiskANN) へ即時反映 (&amp; は並列実行)
+    ~&gt; (
+        df.sql('SELECT matching_core.apply_operator_feedback_learning($1, $2)', [ctx.tenant_id, ctx.run_id])
+        &amp;
+        df.sql('SELECT matching_core.reserve_candidate_slots($1, $2)', [ctx.tenant_id, ctx.run_id])
+    )
+    -- Step 4: スタッフ本人への打診回答待ち（48時間タイムアウトとレース演算子 | ）
+    ~&gt; (
+        df.wait_for_signal('staff_offer_response')
+        | df.sleep(interval '48 hours')
+    )
+    -- Step 5: 承諾時は3者間契約ドラフト生成、辞退/タイムアウト時は @&gt; 補償トランザクションで引当解放
+    ?&gt; [
+        when_accepted =&gt;
+            df.sql('SELECT contract_finance.generate_dispatch_contracts($1, $2)', [ctx.tenant_id, ctx.proposal_id])
+            ~&gt; df.sleep(interval '7 days')
+            ~&gt; df.sql('SELECT matching_core.enqueue_retention_check($1, $2, 7)', [ctx.tenant_id, ctx.proposal_id])
+            ~&gt; df.sleep(interval '23 days')
+            ~&gt; df.sql('SELECT matching_core.enqueue_retention_check($1, $2, 30)', [ctx.tenant_id, ctx.proposal_id])
+            ~&gt; df.sleep(interval '60 days')
+            ~&gt; df.sql('SELECT matching_core.enqueue_retention_check($1, $2, 90)', [ctx.tenant_id, ctx.proposal_id]),
+        otherwise =&gt;
+            df.sql('SELECT matching_core.release_candidate_reservation($1, $2)', [ctx.tenant_id, ctx.proposal_id])
+    ]
+    $$
+);</code></pre>
+      </section>
+
+      <!-- 5 & 6. Scalability & Rust Architecture -->
+      <section id="scalability-bottlenecks" class="section-card">
+        <div class="section-header">
+          <h2>5 &amp; 6. 先行実装のボトルネック解消と Rust 連結成分分解ソルバ</h2>
+          <span class="req-tag">Requirement 05 — Scalability &amp; Rust</span>
+        </div>
+        <p>
+          先行の <code>rioriost/staff-matching</code> が大規模化に耐えられなかった理由は、以下の4点に集約されます。
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ボトルネック箇所</th>
+                <th>先行実装 (<code>staff-matching</code> / Python) の実装コードと限界</th>
+                <th>本フレームワーク (Rust + HorizonDB) での解決アーキテクチャ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① 経路探索の計算量爆発</strong></td>
+                <td><code>saas_engine.py</code> 内で <code>MAX_PAIRS = 80000</code> を上限とし、ペアごとにPythonの <code>heapq</code> で <code>network.json.gz</code> 上のDijkstraを実行。スタッフ1万人×求人500件（500万ペア）で破綻。</td>
+                <td>鉄道駅は約9,500駅と有限であるため、駅間の最短時間は <code>m_station_travel_matrix</code> に事前計算してHorizonDBに格納。PostGIS空間インデックスとB-Tree結合により $O(1)$ ルックアップ化。</td>
+              </tr>
+              <tr>
+                <td><strong>② 単一モノリシックCP-SAT</strong></td>
+                <td>全求人×全候補を1つの巨大なCP-SATモデルに入れてシングルスレッド求解。グラフが疎であっても問題サイズ全体でソルバ時間が指数増加。</td>
+                <td>Rust側で2部グラフ $G=(S \cup O, E)$ を構築後、<strong>Union-Find で連結成分 $G_1, G_2, \dots, G_k$ に分解</strong>。互いに候補スタッフを共有しない求人群を完全に独立させ、<code>rayon::par_iter()</code> で全CPUコア並列求解。</td>
+              </tr>
+              <tr>
+                <td><strong>③ テナント同時実行数 = 1 の制限</strong></td>
+                <td><code>CREATE UNIQUE INDEX saas_one_active_run ON matching_runs(tenant_id) WHERE status IN ('queued','running')</code> により、同じ派遣会社内で2人のオペレーターが同時にマッチングを実行できない。</td>
+                <td><strong>支店・職種スコープ別の細粒度楽観的並行制御（Optimistic Concurrency + Slot Reservation）</strong>へ刷新。同じテナント内の数百人のオペレーターが同時に実行可能。</td>
+              </tr>
+              <tr>
+                <td><strong>④ 全件再計算の無駄</strong></td>
+                <td>オペレーターが「この1人は別案件に回したい」と微調整するたびに、最初から全ペア生成と全体ソルバを再実行。</td>
+                <td>変化したエッジが属する連結成分 $G_i$ のみを再求解する <strong>Delta Incremental Re-Solver</strong> により、UI上のドラッグ＆ドロップや1タップ却下に対して <strong>50ms〜150ms</strong> で代替割当を即時返却。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="rust-solver">Rust 並列全体最適ソルバのコア構造 (<code>crates/matching-solver/src/lib.rs</code>)</h3>
+        <pre><code>//! Rust 2024 Edition: 連結成分分解 + Min-Cost Flow / CP-SAT ハイブリッド並列ソルバ
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+pub struct CandidateEdge {
+    pub staff_idx: u32,
+    pub order_idx: u32,
+    pub base_score: f64,
+    pub operator_delta: f64, // 要件4: オペレーター個人別学習補正値 [-0.20, +0.20]
+    pub final_score: i64,    // 整数スケーリング済み目的関数係数 (× 10_000)
+}
+
+pub struct ConnectedSubproblem {
+    pub component_id: u32,
+    pub staff_nodes: Vec&lt;u32&gt;,
+    pub order_nodes: Vec&lt;u32&gt;,
+    pub edges: Vec&lt;CandidateEdge&gt;,
+    pub has_complex_side_constraints: bool,
+}
+
+/// 1. 疎な候補エッジ集合から Disjoint Set (Union-Find) で独立な部分問題を高速抽出
+pub fn decompose_bipartite_graph(
+    num_staff: usize,
+    num_orders: usize,
+    edges: Vec&lt;CandidateEdge&gt;,
+    order_capacities: &amp;[u16],
+) -&gt; Vec&lt;ConnectedSubproblem&gt; {
+    let mut uf = DisjointSet::new(num_staff + num_orders);
+    for e in &amp;edges {
+        uf.union(e.staff_idx as usize, num_staff + e.order_idx as usize);
+    }
+    // 連結成分ごとにエッジを集約し、独立したSubproblem配列を生成
+    group_into_subproblems(uf, num_staff, edges, order_capacities)
+}
+
+/// 2. Rayon 並列イテレータにより全連結成分をマルチコア並列求解
+pub fn solve_globally_parallel(
+    subproblems: Vec&lt;ConnectedSubproblem&gt;,
+    order_capacities: &amp;HashMap&lt;u32, u16&gt;,
+) -&gt; Vec&lt;AssignmentResult&gt; {
+    subproblems
+        .into_par_iter()
+        .map(|sub| {
+            if !sub.has_complex_side_constraints {
+                // 標準の容量制約 (1スタッフ<=1案件, 1案件<=headcount_limit) は
+                // 最小費用流 (Primal-Dual Capacity Scaling) で厳密最適解を O(E log V) で超高速算出
+                solve_via_min_cost_max_flow(&amp;sub, order_capacities)
+            } else {
+                // ペア同時配属制約やWasmカスタム複合制約を含む成分のみ CP-SAT を適用
+                solve_via_bounded_cpsat(&amp;sub, order_capacities)
+            }
+        })
+        .collect()
+}</code></pre>
+
+        <h3 id="scale-benchmarks">7. スケーラビリティ目標と性能SLO</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>スケール指標</th>
+                <th>小規模テナント (Standard RLS)</th>
+                <th>中規模テナント (Standard / Stamp)</th>
+                <th>大規模エンタープライズ (Dedicated Stamp)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>稼働・登録スタッフ数</strong></td>
+                <td>〜 5,000 名</td>
+                <td>50,000 名</td>
+                <td>500,000 名以上</td>
+              </tr>
+              <tr>
+                <td><strong>同時オープン求人枠数</strong></td>
+                <td>〜 300 件</td>
+                <td>3,000 件</td>
+                <td>30,000 件以上</td>
+              </tr>
+              <tr>
+                <td><strong>単一求人ハイブリッド検索 (P95)</strong></td>
+                <td>&lt; 25 ms</td>
+                <td>&lt; 45 ms</td>
+                <td>&lt; 80 ms (HorizonDB Read Replicas + DiskANN)</td>
+              </tr>
+              <tr>
+                <td><strong>支店単位 全体最適N:Nバッチ (500求人×1万人)</strong></td>
+                <td>&lt; 0.8 秒</td>
+                <td>&lt; 1.8 秒</td>
+                <td>&lt; 3.5 秒 (連結成分分解 + Rust 16vCPU並列)</td>
+              </tr>
+              <tr>
+                <td><strong>オペレーター1タップ評価後の差分再計算 (P95)</strong></td>
+                <td>&lt; 40 ms</td>
+                <td>&lt; 75 ms</td>
+                <td>&lt; 120 ms (影響連結成分のみ局所再最適化)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p><a href="index.html">← 00. 全体統括ポータル</a> | <a href="02-tenancy-security-and-lean4.html">次へ: Vol.2 Lean 4 形式検証・テナント分離・PII保護 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

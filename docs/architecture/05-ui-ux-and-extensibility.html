@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.5 マルチデバイスUI/UX実機モック &amp; プラグイン拡張設計 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    /* Interactive Workbench Mockup Specific Styles */
+    .wb-header {
+      background: #0f172a;
+      color: #fff;
+      padding: 12px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid #334155;
+    }
+    .wb-stepper {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .wb-step {
+      background: #1e293b;
+      color: #cbd5e1;
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .wb-step.active {
+      background: #0284c7;
+      color: #ffffff;
+    }
+    .wb-cmdbar {
+      background: #1e293b;
+      border: 1px solid #475569;
+      color: #94a3b8;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      min-width: 280px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .wb-grid {
+      display: grid;
+      grid-template-columns: 270px 1fr 330px;
+      min-height: 520px;
+      background: #f1f5f9;
+    }
+    .mockup-window.tablet .wb-grid {
+      grid-template-columns: 250px 1fr;
+    }
+    .mockup-window.tablet .wb-pane-right {
+      grid-column: 1 / -1;
+      border-top: 1px solid #cbd5e1;
+    }
+    .mockup-window.mobile .wb-grid {
+      grid-template-columns: 1fr;
+    }
+    .mockup-window.mobile .wb-cmdbar {
+      min-width: 100%;
+    }
+    .wb-pane {
+      padding: 14px;
+      overflow-y: auto;
+    }
+    .wb-pane-left {
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
+    }
+    .wb-pane-center {
+      background: #f8fafc;
+    }
+    .wb-pane-right {
+      background: #ffffff;
+      border-left: 1px solid #e2e8f0;
+    }
+    .job-card {
+      padding: 11px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      margin-bottom: 10px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .job-card.selected {
+      border: 2px solid #0284c7;
+      background: #f0f9ff;
+    }
+    .cand-card {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    .cand-card.top-rank {
+      border-left: 5px solid #059669;
+    }
+    .score-bar-wrap {
+      display: flex;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: #e2e8f0;
+      margin: 8px 0;
+    }
+    .eval-btn-group {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .eval-btn {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .eval-btn.good:hover, .eval-btn.good.selected {
+      background: #059669;
+      color: #fff;
+      border-color: #059669;
+    }
+    .eval-btn.bad:hover, .eval-btn.bad.selected {
+      background: #e11d48;
+      color: #fff;
+      border-color: #e11d48;
+    }
+    .toast-feedback {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 05</span>
+        <span>Headless Multi-Device UI/UX &amp; Plugin Extensibility</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html" class="active">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.5 目次 (Req 6 &amp; Req 7)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#interactive-mockup" class="current">1. 操作可能なUI/UXモック (PC/Tablet/スマホ)</a></li>
+        <li><a href="#headless-architecture">2. Headless API / フロント分離設計</a></li>
+        <li><a href="#wasm-plugin-arch">3. Wasm (WIT) プラグイン拡張基盤</a></li>
+        <li><a href="#custom-jsonb-webhooks">4. カスタムJSONB属性 &amp; イベントフック</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="04-operator-learning-and-ai-assist.html">← 04. 評価学習 &amp; AIオペレータ支援</a></li>
+        <li><a href="06-data-models-and-master-data.html">→ 06. 同梱データモデル &amp; 運用設計</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 06 &amp; Requirement 07 Deep-Dive</div>
+        <h1>Vol.5: 一見して操作が分かるマルチデバイス Web UI/UX モックアップと Headless / Wasm プラグイン設計</h1>
+        <p>
+          PC・タブレット・スマートフォンのいずれでも直感的に操作できる標準Webアプリのインタラクティブモックアップと、フロントエンドを差し替え可能にする Headless API 契約、およびテナント別オプション機能を安全に提供する Wasm プラグイン基盤を定義します。
+        </p>
+      </section>
+
+      <!-- 1. Interactive Live UI/UX Mockup -->
+      <section id="interactive-mockup" class="section-card">
+        <div class="section-header">
+          <h2>1. インタラクティブ UI/UX プロトタイプ（PC / タブレット / スマホ 切替体験）</h2>
+          <span class="req-tag purple">Requirement 06 — Self-Explanatory Modern UI</span>
+        </div>
+        <p>
+          以下のボタンで <strong>PC（3ペイン全体最適ワークベンチ）・タブレット（営業/面談2ペイン）・スマートフォン（現場即応1カラム）</strong> のレスポンシブ表示を実際に切り替えられます。また、候補者カード内の <strong>「👍 妥当（OJT適合）」「👎 不適切（バス乗継負担）」ボタンや「🔓 打診用に連絡先を1件開示」ボタンをクリックすると、リアルタイムにスコア再計算やPII予算消費の挙動を確認</strong>できます。
+        </p>
+
+        <div class="device-switcher">
+          <button class="device-btn active" onclick="switchDevice('pc', this)">💻 PC デスクトップ表示 (3ペイン標準)</button>
+          <button class="device-btn" onclick="switchDevice('tablet', this)">タブレット表示 (営業・面談モード)</button>
+          <button class="device-btn" onclick="switchDevice('mobile', this)">📱 スマートフォン表示 (外出先・即応評価)</button>
+        </div>
+
+        <div class="mockup-viewport">
+          <div id="mockupWindow" class="mockup-window pc">
+            <div class="mockup-titlebar">
+              <div class="window-dots">
+                <span class="window-dot" style="background:#ef4444;"></span>
+                <span class="window-dot" style="background:#f59e0b;"></span>
+                <span class="window-dot" style="background:#10b981;"></span>
+              </div>
+              <span>StaffMatching Cloud Workbench — テナント: 株式会社メトロスタッフ (新宿支店 / オペレータA)</span>
+              <span class="badge badge-green">PII保護: 仮名化モード (残り開示枠 14/15件)</span>
+            </div>
+
+            <!-- App Header with Clear Workflow Stepper & AI Command Bar -->
+            <div class="wb-header">
+              <div class="wb-stepper">
+                <div class="wb-step">① 未割当求人 <span class="badge badge-blue">12</span></div>
+                <div class="wb-step active">② AI提案・妥当性評価 <span class="badge badge-amber">4件選択中</span></div>
+                <div class="wb-step">③ 本人打診中 <span class="badge badge-green">5</span></div>
+                <div class="wb-step">④ 3年抵触日確認 <span class="badge badge-red">1</span></div>
+              </div>
+              <div class="wb-cmdbar">
+                <span>✨ AI操作・検索: 「新宿30分以内・週4日・経理補助…」</span>
+                <kbd style="background:#334155;color:#fff;padding:1px 6px;border-radius:4px;">⌘K</kbd>
+              </div>
+            </div>
+
+            <!-- 3-Pane Workbench Body -->
+            <div class="wb-grid">
+              <!-- Left Pane: Job Orders -->
+              <div class="wb-pane wb-pane-left">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <strong style="font-size:13px;color:#0f172a;">対象求人リスト (全体最適スコープ)</strong>
+                  <span class="badge badge-blue">充足率 92%</span>
+                </div>
+
+                <div class="job-card selected">
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px;">
+                    <span class="badge badge-blue">ORD-2026-041</span>
+                    <span style="color:#059669;font-weight:700;">募集 2名 (残1)</span>
+                  </div>
+                  <div style="font-weight:700;font-size:13px;color:#0f172a;">大手商社グループ 経理補助・伝票処理</div>
+                  <div style="font-size:11.5px;color:#475569;margin-top:4px;">
+                    📍 新宿駅 徒歩5分 | 💰 時給 1,900円 (請求 2,650円)<br/>
+                    🏷️ <code>[簿記3級以上]</code> <code>[OJT丁寧]</code> <code>[残業月10h以内]</code>
+                  </div>
+                  <div style="font-size:11px;color:#0369a1;margin-top:6px;font-weight:600;">
+                    ✓ 事業所抵触日: 2028-04-01 (問題なし)
+                  </div>
+                </div>
+
+                <div class="job-card">
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px;">
+                    <span class="badge badge-slate">ORD-2026-042</span>
+                    <span style="color:#d97706;font-weight:700;">募集 1名</span>
+                  </div>
+                  <div style="font-weight:700;font-size:13px;color:#0f172a;">IT SaaS企業 請求インボイス照合事務</div>
+                  <div style="font-size:11.5px;color:#475569;margin-top:4px;">
+                    📍 渋谷駅 徒歩4分 | 💰 時給 1,950円 | <code>[VLOOKUP必須]</code>
+                  </div>
+                </div>
+
+                <!-- What-If Simulator Box -->
+                <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-top:14px;">
+                  <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
+                    🎛️ 条件緩和 What-If シミュレータ
+                  </div>
+                  <div style="font-size:11px;color:#475569;">
+                    提示時給: <strong id="wageVal">1,900</strong> 円
+                    <input type="range" min="1800" max="2100" step="50" value="1900" style="width:100%;" oninput="updateWhatIf(this.value)" />
+                  </div>
+                  <div id="whatIfResult" style="font-size:11px;color:#059669;font-weight:600;margin-top:4px;">
+                    適格候補: 7名 | 予測90日定着率: 89.2%
+                  </div>
+                </div>
+              </div>
+
+              <!-- Center Pane: Candidate Proposals & One-Tap Evaluation -->
+              <div class="wb-pane wb-pane-center">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+                  <div>
+                    <strong style="font-size:14px;color:#0f172a;">ORD-2026-041 への全体最適マッチング提案候補</strong>
+                    <span style="font-size:11.5px;color:#64748b;display:block;">
+                      あなたの評価履歴 (312件: 通勤乗換・OJT相性重視) がスコアの緑色バー (+ΔS_op) に反映されています
+                    </span>
+                  </div>
+                  <span class="badge badge-purple">Rust並列ソルバ計算: 42ms</span>
+                </div>
+
+                <!-- Candidate 1 -->
+                <div class="cand-card top-rank" id="candCard1">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
+                    <div>
+                      <span class="badge badge-green">全体最適 第1位推奨</span>
+                      <strong style="font-size:14.5px;color:#0f172a;margin-left:6px;">スタッフ仮名ID: STF-892A</strong>
+                      <span style="font-size:12px;color:#475569;margin-left:6px;">(実務経験4年 / 簿記2級 / ブランク8ヶ月)</span>
+                    </div>
+                    <div style="text-align:right;">
+                      <span style="font-size:18px;font-weight:800;color:#059669;" id="score1">91.4点</span>
+                      <span style="font-size:11px;color:#0369a1;display:block;" id="delta1">(基本 84.0 + あなた固有補正 +7.4)</span>
+                    </div>
+                  </div>
+
+                  <!-- Visual Score Breakdown Bar -->
+                  <div class="score-bar-wrap" title="青:スキル適合 / 緑:通勤快適度 / 紫:時給一致 / 橙:あなたの学習ノウハウ加点">
+                    <div style="width:42%;background:#0284c7;"></div>
+                    <div style="width:24%;background:#10b981;"></div>
+                    <div style="width:18%;background:#6366f1;"></div>
+                    <div style="width:7.4%;background:#f59e0b;"></div>
+                  </div>
+                  <div style="display:flex;gap:12px;font-size:11px;color:#475569;flex-wrap:wrap;">
+                    <span>🚃 <strong>通勤 28分 (乗換0回・中央線直通)</strong></span>
+                    <span>💰 希望 1,850円 ≦ 提示 1,900円</span>
+                    <span>🤝 <strong>OJT丁寧な職場 × ブランク明け相性◎</strong></span>
+                    <span>🛡️ 個人抵触日: 残り36ヶ月</span>
+                  </div>
+
+                  <!-- Evaluation Buttons -->
+                  <div class="eval-btn-group">
+                    <button class="eval-btn good" onclick="evaluateCandidate(1, 'good', this)">👍 妥当・次回もこのタイプを上位へ (+学習)</button>
+                    <button class="eval-btn bad" onclick="evaluateCandidate(1, 'bad_skill', this)">👎 不適切: 商社固有の英語伝票経験が不足</button>
+                    <button class="eval-btn" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;" onclick="revealPii(this)">🔓 打診へ進む (監査付き連絡先1件開示)</button>
+                  </div>
+                  <div id="toast1" class="toast-feedback"></div>
+                </div>
+
+                <!-- Candidate 2 -->
+                <div class="cand-card" id="candCard2">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
+                    <div>
+                      <span class="badge badge-amber">全体最適 第2位 (要注意点あり)</span>
+                      <strong style="font-size:14.5px;color:#0f172a;margin-left:6px;">スタッフ仮名ID: STF-410C</strong>
+                      <span style="font-size:12px;color:#475569;margin-left:6px;">(経理6年 / 簿記2級・SAP経験あり)</span>
+                    </div>
+                    <div style="text-align:right;">
+                      <span style="font-size:18px;font-weight:800;color:#d97706;" id="score2">78.2点</span>
+                      <span style="font-size:11px;color:#be123c;display:block;" id="delta2">(基本 86.5 / あなたの通勤懸念学習 -8.3)</span>
+                    </div>
+                  </div>
+
+                  <div class="score-bar-wrap">
+                    <div style="width:48%;background:#0284c7;"></div>
+                    <div style="width:12%;background:#f43f5e;"></div>
+                    <div style="width:18%;background:#6366f1;"></div>
+                  </div>
+                  <div style="display:flex;gap:12px;font-size:11px;color:#475569;flex-wrap:wrap;">
+                    <span style="color:#be123c;font-weight:600;">⚠️ 通勤 56分 (バス15分＋電車乗換2回)</span>
+                    <span>💰 希望 1,900円</span>
+                    <span>💡 AI注記: スキルは最高ですが、別案件 <code>ORD-2026-045 (品川・乗換0回)</code> へ回すと全体定着率が+6.2%向上します</span>
+                  </div>
+
+                  <div class="eval-btn-group">
+                    <button class="eval-btn good" onclick="evaluateCandidate(2, 'good', this)">👍 妥当 (このスキルなら通勤56分でも可)</button>
+                    <button class="eval-btn bad" onclick="evaluateCandidate(2, 'bad_commute', this)">👎 不適切: バス乗継負担大 → 品川案件へ自動振替</button>
+                  </div>
+                  <div id="toast2" class="toast-feedback"></div>
+                </div>
+              </div>
+
+              <!-- Right Pane: AI Assistant & Operator Preference Inspector -->
+              <div class="wb-pane wb-pane-right">
+                <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
+                  🧠 あなたの個人学習重みプロファイル ($\Delta w_u$)
+                </div>
+                <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;font-size:11.5px;margin-bottom:14px;">
+                  <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                    <span>・乗換・バス負担ペナルティ重視</span>
+                    <strong style="color:#059669;" id="wCommute">+14.0%</strong>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                    <span>・ブランク×職場OJT体制適合重視</span>
+                    <strong style="color:#059669;" id="wOjt">+16.0%</strong>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                    <span>・SAP/ERP専門スキル加点</span>
+                    <strong style="color:#0284c7;" id="wSkill">+8.5%</strong>
+                  </div>
+                  <div style="font-size:10.5px;color:#64748b;margin-top:6px;">
+                    ※ 評価ボタンを押すとHorizonDB内の <code>operator_preference_models</code> が即時更新されます。
+                  </div>
+                </div>
+
+                <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
+                  🤖 AI オペレーター支援ドラフト (Req 8)
+                </div>
+                <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:10px;font-size:11.5px;">
+                  <strong style="color:#065f46;display:block;margin-bottom:4px;">✉️ STF-892A 様向け打診メッセージ案:</strong>
+                  <p style="font-size:11px;color:#334155;margin-bottom:8px;">
+                    「中央線で乗換なし28分で通える新宿の商社経理補助のお仕事です。OJTマニュアルが整っており、ブランク明けの方も3名活躍中の穏やかな部署ですのでぜひご検討ください。」
+                  </p>
+                  <button class="eval-btn good" style="width:100%;text-align:center;">LINE / メール打診文としてコピー</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <script>
+          function switchDevice(mode, btn) {
+            document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const win = document.getElementById('mockupWindow');
+            win.className = 'mockup-window ' + mode;
+          }
+          function updateWhatIf(val) {
+            document.getElementById('wageVal').textContent = Number(val).toLocaleString();
+            const cands = val >= 2000 ? 14 : (val >= 1950 ? 11 : (val >= 1900 ? 7 : 4));
+            const ret = val >= 2000 ? '92.4%' : (val >= 1950 ? '91.0%' : (val >= 1900 ? '89.2%' : '84.5%'));
+            document.getElementById('whatIfResult').textContent = `適格候補: ${cands}名 | 予測90日定着率: ${ret}`;
+          }
+          function evaluateCandidate(id, type, btn) {
+            const toast = document.getElementById('toast' + id);
+            toast.style.display = 'block';
+            if (id === 1 && type === 'good') {
+              document.getElementById('score1').textContent = '93.2点';
+              document.getElementById('delta1').textContent = '(基本 84.0 + あなた固有補正 +9.2 ↑)';
+              document.getElementById('wOjt').textContent = '+17.8% ↑';
+              toast.style.background = '#dcfce7';
+              toast.style.color = '#166534';
+              toast.textContent = '✓ 「妥当」を記録しました！HorizonDB の Δw_u (OJT×ブランク適合軸) が +1.8% 強化され、次回から同タイプの候補がさらに上位に採点されます。';
+            } else if (id === 1 && type === 'bad_skill') {
+              document.getElementById('score1').textContent = '79.5点';
+              document.getElementById('delta1').textContent = '(基本 84.0 / 商社英語伝票要件で減点 -4.5 ↓)';
+              toast.style.background = '#ffe4e6';
+              toast.style.color = '#9f1239';
+              toast.textContent = '✓ 「不適切（商社固有伝票経験不足）」を記録しました。DiskANN 事例メモリに登録され、次回から類似案件で自動的に下位へ採点されます。';
+            } else if (id === 2 && type === 'bad_commute') {
+              document.getElementById('score2').textContent = '71.0点 (品川案件へ振替済)';
+              document.getElementById('wCommute').textContent = '+15.6% ↑';
+              toast.style.background = '#e0f2fe';
+              toast.style.color = '#075985';
+              toast.textContent = '✓ 「バス乗継負担NG」を学習し、Rust差分ソルバ (48ms) により STF-410C 様を乗換0回の「ORD-2026-045 (品川)」の第1位候補へ自動再配置しました！';
+            } else {
+              document.getElementById('score2').textContent = '84.0点';
+              toast.style.background = '#dcfce7';
+              toast.style.color = '#166534';
+              toast.textContent = '✓ 評価を個人別モデルに反映しました。';
+            }
+          }
+          function revealPii(btn) {
+            const toast = document.getElementById('toast1');
+            toast.style.display = 'block';
+            toast.style.background = '#fef3c7';
+            toast.style.color = '#92400e';
+            toast.textContent = '🔓 pii_vault.reveal_staff_contact() 実行完了 [監査ID #98412 / 15分枠残り 13/15件]: 佐藤 美咲 様 (090-XXXX-5678 / sato.m@example.jp)';
+          }
+        </script>
+      </section>
+
+      <!-- 1.5 Operator Core Workflow Specification (Inherited & Enhanced from rioriost/staff-matching) -->
+      <section id="operator-core-workflow" class="section-card">
+        <div class="section-header">
+          <h2>1.5 人材派遣企業オペレーターの標準業務フロー仕様（求人検索 → 案件選択 → マッチング人材表示・比較・評価学習・紹介/配置）</h2>
+          <span class="req-tag amber">Core Operator Workflow (rioriost/staff-matching 完全継承＋拡張)</span>
+        </div>
+        <p>
+          先行の <code>github.com/rioriost/staff-matching</code> において中核であった<strong>「人材派遣企業のオペレーターが求人案件を検索し、対象案件を選択した上で、その案件にマッチングした人材を表示・比較・評価・紹介/配置する」</strong>一連の業務導線を標準ワークスペースの主軸として定義し、そこに HorizonDB ハイブリッド検索・Rust MCMF 全体最適ソルバ・オペレーター別の重み学習 $\boldsymbol{w}_u$・Lean 4 労務ガードレールを統合します。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>業務ステップ</th>
+                <th>画面ペイン / コンポーネント</th>
+                <th>オペレーターの操作と表示項目</th>
+                <th>Headless BFF API &amp; ドメイン不変条件</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Step 1<br/>求人案件の検索・絞り込み</strong></td>
+                <td>左ペイン：<br/><code>JobSearch &amp; FilterList</code></td>
+                <td>
+                  ・キーワード検索 <code>q</code>（職種、業務内容、派遣先/募集企業名、最寄駅・エリア）<br/>
+                  ・職種フィルタ <code>occupation</code>（一般事務、経理・財務、ITインフラ・ヘルプデスク、医療事務、倉庫・フォークリフト等）<br/>
+                  ・募集区分フィルタ <code>business_type</code>（すべて ／ <code>dispatch</code> 通常派遣 ／ <code>placement</code> 職業紹介・紹介予定派遣）および募集状態（募集中 <code>open</code> ／ 募集終了 <code>closed</code>）<br/>
+                  ・適用中の検索条件トークン表示とワンクリッククリア、該当件数表示
+                </td>
+                <td>
+                  <code>GET /api/v1/jobs?tenant_id=&amp;q=&amp;occupation=&amp;business_type=&amp;status=</code><br/>
+                  テナント境界 <code>INV-TENANT-01</code> により自テナントの求人のみ返却。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Step 2<br/>求人案件の選択・詳細確認</strong></td>
+                <td>右ペイン上部：<br/><code>SelectedJobProfile &amp; MatchToolbar</code></td>
+                <td>
+                  ・一覧から求人をクリックして選択すると、選択中求人の詳細プロファイルを表示：<br/>
+                  　① 募集企業・就業先（所在地、最寄駅・徒歩分数、駐車場有無、バリアフリー設備）と就業先マップ<br/>
+                  　② 業務内容、時給レンジ（下限〜上限）および請求単価、勤務曜日・勤務時間・休憩時間、募集人数枠<br/>
+                  　③ 勤務期間、必要な経験月数、必須スキル（1〜5段階レベル）、必須資格、歓迎資格<br/>
+                  　④ 契約更新条件、業務・就業場所の変更範囲、36協定時間外上限、事業所抵触日、労働者派遣法第4条該当性<br/>
+                  　⑤ <code>dispatch</code>（通常派遣）の場合は<strong>労働者派遣法第26条第6項（特定目的行為の禁止：派遣先による事前面接・履歴書選考の禁止）</strong>バナーを表示<br/>
+                  ・操作ツールバー：<strong>「この求人のマッチングを実行」</strong>（選択案件単体）および<strong>「全求人のマッチングを実行」</strong>（全体最適 MCMF バッチ）、固定ペア（Pin）指定に対応
+                </td>
+                <td>
+                  <code>GET /api/v1/jobs/{job_id}</code><br/>
+                  <code>POST /api/v1/matching/proposals</code>（<code>job_id</code> 指定または全体一括、<code>pins</code> 固定ペア対応）<br/>
+                  派遣法第4条禁止業務は <code>INV-LABOR-03</code> によりソルバ実行不可を明示。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Step 3<br/>選択案件に対するマッチング人材の表示・5軸レーダー比較</strong></td>
+                <td>右ペイン中部：<br/><code>MatchedCandidatesList &amp; MultiCandidateRadar</code></td>
+                <td>
+                  ・選択した求人に対するマッチング結果サマリー（対象求人・人材数、ソルバ推薦組数、適格ペア数、計算時間）を表示<br/>
+                  ・当該求人の候補者リストを表示：<br/>
+                  　- <strong>バッジ表示:</strong> <code>★ 推薦 (recommended)</code>、<code>適格 (eligible)</code> ／ <code>条件不適合 (ineligible)</code>、<code>固定中 (pinned)</code><br/>
+                  　- <strong>スコア内訳:</strong> 初期スコア、オペレーター個人重み $\boldsymbol{w}_u$ 反映後スコア、Wasm プラグイン補正、総合スコア（100点満点換算）<br/>
+                  　- <strong>通勤・適格理由:</strong> 居住エリア代表点、公開経路による概算通勤分数・交通手段・経由駅、適格/不適合の具体的理由（例：必須資格未保有、36協定上限超過、通勤上限超過）<br/>
+                  ・<strong>複数候補の並列比較（最大3名）:</strong> チェックボックスで選択した候補者の<strong>5軸レーダーチャート（スキル・資格・希望条件・通勤・職歴/定着）</strong>と数値比較表を並列描画<br/>
+                  ・<strong>次回実行用の固定（Pin）:</strong> 特定の（求人, 人材）ペアをピン留めして全体最適を再計算可能
+                </td>
+                <td>
+                  <code>GET /api/v1/jobs/{job_id}/candidates</code><br/>
+                  <code>POST /api/v1/matching/proposals</code><br/>
+                  ハード制約違反候補は <code>INV-LABOR-03</code> により推薦対象から除外しつつ、なぜ不適合かの理由を透明に提示。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Step 4<br/>候補者深掘り・通勤経路マップ・職歴/根拠資料・所見学習・紹介/配置</strong></td>
+                <td>右ペイン下部：<br/><code>CandidateDeepDive, PublicRouteMap, Evidence &amp; FeedbackLearning</code></td>
+                <td>
+                  ・候補者一覧から1名を選択（「条件・根拠を確認」）すると詳細検査パネルを展開：<br/>
+                  　① <strong>5軸レーダーチャート &amp; 評価の根拠リスト</strong><br/>
+                  　② <strong>所在地と公開通勤経路マップ:</strong> ● 青＝公開就業先、◌ 黄＝居住エリア代表点（自宅ピンポイント非表示）、破線＝公開鉄道/道路ネットワーク経路と経由駅を表示<br/>
+                  　③ <strong>人材詳細・職歴・4軸評価（勤怠・品質・協働・改善）・根拠資料（Evidence）:</strong> ポートフォリオ、職務プロフィール、勤務事実の閲覧および新規根拠資料の追加登録<br/>
+                  　④ <strong>オペレーターの所見登録と個人重み学習 ($\boldsymbol{w}_u$):</strong> 「👍 妥当 (`reasonable` / `ACCEPT`)」「✏️ 要再確認・条件調整 (`review` / `MODIFY`)」「👎 不適合・見送り (`unsuitable` / `REJECT`)」＋理由コード＋所見コメントを保存すると、所見履歴に記録されると同時にオペレーター個人の重みベクトル $\boldsymbol{w}_u$ が Online Mirror Descent で即時更新され、次回マッチングで妥当な候補が上位・不適合な候補が下位に採点される（<code>INV-LEARN-04</code>）<br/>
+                  　⑤ <strong>紹介候補確定・面接日程・配置ワークフロー:</strong> 職業紹介（<code>placement</code>）では「紹介候補を確定」→ 模擬依頼 → 本人同意 → 面接日時提案・合意 → 成約記録までを一貫管理。通常派遣（<code>dispatch</code>）では派遣先事前面接を禁止しつつ社内配置候補として登録
+                </td>
+                <td>
+                  <code>GET /api/v1/staff/{staff_id}</code><br/>
+                  <code>POST /api/v1/staff/{staff_id}/evidence</code><br/>
+                  <code>POST /api/v1/matching/feedback</code><br/>
+                  <code>GET/POST /api/v1/introductions</code><br/>
+                  <code>POST /api/v1/introductions/{id}/action</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. Headless API Contract -->
+      <section id="headless-architecture" class="section-card">
+        <div class="section-header">
+          <h2>2. フロントエンド差し替えを容易にする Headless API 設計</h2>
+          <span class="req-tag">Requirement 06 — Headless Architecture</span>
+        </div>
+        <div class="diagram-frame">
+          <img src="diagrams/07-plugin-and-headless-ui.svg" alt="Headless UI and Plugin Architecture" />
+          <div class="diagram-caption">
+            <span>図7: Headless API/BFF 境界と WebAssembly プラグイン拡張基盤</span>
+          </div>
+        </div>
+        <p>
+          バックエンド（Rust Axum / Async-GraphQL / Connect-RPC）は、画面レイアウトに依存しない純粋なドメインAPIと <strong>Server-Driven UI メタデータ API (`/v1/ui-schema/{screen_id}`)</strong> を公開します。これにより、人材派遣企業が将来 iOS/Android 専用ネイティブアプリや Teams ミニアプリを開発する場合でも、バックエンドの改修は一切不要です。
+        </p>
+      </section>
+
+      <!-- 3 & 4. Wasm Plugin & Extension Architecture -->
+      <section id="wasm-plugin-arch" class="section-card">
+        <div class="section-header">
+          <h2>3 &amp; 4. WebAssembly (WIT) プラグインとカスタムJSONBによるマルチテナント拡張 (要件7)</h2>
+          <span class="req-tag purple">Requirement 07 — Safe Multi-Tenant Extensibility</span>
+        </div>
+        <p>
+          マルチテナントSaaSにおいて「A社だけ夜勤シフト間隔の独自制約を入れたい」「B社だけ自社のスキルグレード換算式を使いたい」という要望に、コアコードの分岐（<code>if tenant_id == ...</code>）で対応すると保守不能になります。本フレームワークでは <strong>Wasmtime Component Model (WIT)</strong> を採用し、テナント別の拡張ロジックを完全隔離されたサンドボックス内でミリ秒実行します。
+        </p>
+
+        <pre><code>// wit/staffing-extension.wit : テナント別プラグインの型安全インターフェース定義 (WebAssembly Interface Types)
+package staffing:matching-extension@2.0.0;
+
+interface types {
+    record staff-context {
+        staff-id: string,
+        nearest-station-cd: string,
+        verified-qualifications: list&lt;string&gt;,
+        custom-attributes-json: string, // PIIを含まないテナント拡張JSONB
+    }
+
+    record job-order-context {
+        order-id: string,
+        occupation-cd: string,
+        hourly-pay-yen: u32,
+        custom-requirements-json: string,
+    }
+
+    record plugin-evaluation {
+        hard-eligible: bool,
+        ineligible-reason-code: option&lt;string&gt;,
+        score-adjustment: f64, // [-0.15, +0.15] の範囲にホスト側で強制クリップ
+        explanation-tag: option&lt;string&gt;,
+    }
+}
+
+world tenant-matching-plugin {
+    use types.{staff-context, job-order-context, plugin-evaluation};
+
+    /// テナント固有の追加ハード制約 &amp; カスタム採点ロジック (CPU上限 5ms, ネットワーク/FS権限ゼロ)
+    export evaluate-pair: func(staff: staff-context, job: job-order-context) -&gt; result&lt;plugin-evaluation, string&gt;;
+}</code></pre>
+
+        <h3 id="custom-jsonb-webhooks">ホスト側 Rust Wasmtime ランタイムによる燃料（Fuel）・メモリ制限実装</h3>
+        <pre><code>//! crates/plugin-host/src/lib.rs : テナント別 Wasm プラグインの安全実行ホスト
+use wasmtime::{Config, Engine, Store, StoreLimitsBuilder};
+
+pub fn execute_tenant_plugin_safely(
+    engine: &amp;Engine,
+    compiled_component: &amp;wasmtime::component::Component,
+    staff_ctx: &amp;StaffContext,
+    job_ctx: &amp;JobOrderContext,
+) -&gt; anyhow::Result&lt;PluginEvaluation&gt; {
+    // 1. メモリ上限 (16MB) と CPU Fuel 上限 (500,000 命令 ≒ 約2ms) を強制し、無限ループや暴走を100%遮断
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(16 * 1024 * 1024)
+        .instances(1)
+        .build();
+
+    let mut store = Store::new(engine, limits);
+    store.limiter(|state| state);
+    store.set_fuel(500_000)?;
+    // WASI ネットワーク・ファイルシステムは一切バインドしない (Capability-based Zero-Trust)
+
+    let mut eval = call_wasm_evaluate_pair(&amp;mut store, compiled_component, staff_ctx, job_ctx)?;
+    // 2. ホスト側でスコア調整幅を [-0.15, +0.15] に強制クリップ (Lean 4 INV-F02 準拠)
+    eval.score_adjustment = eval.score_adjustment.clamp(-0.15, 0.15);
+    Ok(eval)
+}</code></pre>
+      </section>
+
+      <footer class="footer">
+        <p><a href="04-operator-learning-and-ai-assist.html">← Vol.4 評価学習 &amp; AIオペレータ支援</a> | <a href="06-data-models-and-master-data.html">次へ: Vol.6 同梱データモデル・初期マスタ・運用設計 →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

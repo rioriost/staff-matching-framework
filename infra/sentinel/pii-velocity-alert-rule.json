@@ -1,0 +1,17 @@
+{
+  "name": "StaffMatching-PII-Bulk-Exfiltration-Alert",
+  "displayName": "[StaffMatching] High-Velocity Unmasked PII Reveal or Missing JIT Ticket",
+  "severity": "High",
+  "enabled": true,
+  "queryFrequency": "PT5M",
+  "queryPeriod": "PT15M",
+  "triggerOperator": "GreaterThan",
+  "triggerThreshold": 0,
+  "tactics": ["Exfiltration", "Collection"],
+  "techniques": ["T1530", "T1213"],
+  "mandatoryTags": {
+    "SecurityControl": "Ignore",
+    "CostControl": "Ignore"
+  },
+  "query": "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(15m) | extend ev = parse_json(Log_s) | where ev.event_category == 'PII_REVEAL_AUDIT' | summarize RevealCount = countif(ev.decision == 'ALLOW'), DeniedCount = countif(ev.decision == 'DENY_VELOCITY_LIMIT') by TenantId = tostring(ev.tenant_id), OperatorId = tostring(ev.operator_id), Role = tostring(ev.role), bin(TimeGenerated, 15m) | where RevealCount >= 15 or DeniedCount >= 1"
+}

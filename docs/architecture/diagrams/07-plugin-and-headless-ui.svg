@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <defs>
+    <marker id="arrH" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrW" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="680" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="16" width="1160" height="52" rx="8" fill="#1e1b4b"/>
+  <text x="38" y="40" fill="#ffffff" font-size="16.5" font-weight="700">要件6 &amp; 7: フロントエンド/バックエンド完全分離 (Headless API) &amp; マルチテナント拡張プラグイン基盤</text>
+  <text x="38" y="58" fill="#c7d2fe" font-size="12">フロントエンドの差し替えだけでPC/タブレット/スマホ/テナント専用アプリを提供 + Wasm Component Model による安全なテナント別拡張</text>
+
+  <!-- Left Half: Headless Frontend & Multi-Device UX -->
+  <rect x="20" y="84" width="560" height="576" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+  <rect x="20" y="84" width="560" height="36" rx="10" fill="#0284c7"/>
+  <text x="36" y="107" fill="#ffffff" font-size="13.5" font-weight="700">A. フロントエンド・バックエンド分離設計 (Req 6)</text>
+
+  <!-- Client Tiers -->
+  <rect x="36" y="134" width="256" height="110" rx="8" fill="#f0f9ff" stroke="#38bdf8"/>
+  <text x="48" y="154" fill="#0c4a6e" font-size="12" font-weight="700">1. デフォルト同梱 Web アプリ</text>
+  <text x="48" y="172" fill="#334155" font-size="10.5">・Next.js / React + TypeScript + Tailwind</text>
+  <text x="48" y="188" fill="#334155" font-size="10.5">・レスポンシブ &amp; アダプティブレイアウト:</text>
+  <text x="48" y="204" fill="#475569" font-size="10">  - PC (≥1280px): 3ペイン全体最適ワークベンチ</text>
+  <text x="48" y="218" fill="#475569" font-size="10">  - Tablet (768-1279px): 2ペイン面談・営業モード</text>
+  <text x="48" y="232" fill="#475569" font-size="10">  - Mobile (&lt;768px): 1カラム即応スワイプ評価</text>
+
+  <rect x="308" y="134" width="256" height="110" rx="8" fill="#f0fdf4" stroke="#34d399"/>
+  <text x="320" y="154" fill="#065f46" font-size="12" font-weight="700">2. 差し替え可能な多様なフロントエンド</text>
+  <text x="320" y="172" fill="#334155" font-size="10.5">・人材派遣企業独自の iOS / Android アプリ</text>
+  <text x="320" y="188" fill="#334155" font-size="10.5">・社内 Salesforce / Teams タブ埋め込みUI</text>
+  <text x="320" y="204" fill="#334155" font-size="10.5">・派遣スタッフ本人向けマイページアプリ</text>
+  <text x="320" y="220" fill="#047857" font-size="10" font-weight="700">→ バックエンド無改修でUIのみ完全差替可能</text>
+
+  <!-- Strict Headless Contract -->
+  <rect x="36" y="260" width="528" height="166" rx="8" fill="#eef2ff" stroke="#818cf8"/>
+  <text x="48" y="280" fill="#1e1b4b" font-size="12.5" font-weight="700">Headless API Gateway &amp; Schema-First 契約層 (UIロジックの混入ゼロ)</text>
+  <text x="48" y="298" fill="#334155" font-size="10.5">・**OpenAPI 3.1 + Connect-RPC (gRPC-Web互換) + GraphQL BFF**:</text>
+  <text x="48" y="314" fill="#475569" font-size="10">  モバイル回線では GraphQL / Field Mask により必要最小限のペイロードのみ取得可能</text>
+  <text x="48" y="330" fill="#334155" font-size="10.5">・**リアルタイム Server-Sent Events (SSE) / WebSocket**:</text>
+  <text x="48" y="346" fill="#475569" font-size="10">  全体最適ソルバの進捗、AIアシスタントのストリーミング応答、他オペレーターの仮引当ロックを即時配信</text>
+  <text x="48" y="362" fill="#334155" font-size="10.5">・**Server-Driven UI Metadata (動的フォーム/フィルタ定義)**:</text>
+  <text x="48" y="378" fill="#475569" font-size="10">  テナント独自の拡張項目や評価理由タグを JSON Schema + UI Hint として配信し、全端末で自動レンダリング</text>
+  <text x="48" y="396" fill="#334155" font-size="10.5">・**自動生成 SDK (`@staffing-saas/api-client`)**: TypeScript / Swift / Kotlin クライアントをCIで自動生成</text>
+
+  <!-- Modern UX Principles -->
+  <rect x="36" y="440" width="528" height="204" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="48" y="460" fill="#0f172a" font-size="12.5" font-weight="700">一見して「何ができるか・どう操作すれば良いか」が分かる UX 設計原則</text>
+  <text x="48" y="480" fill="#0f172a" font-size="11" font-weight="700">① 次のアクションを迷わせない「ワークフローステッパー &amp; 優先度バッジ」</text>
+  <text x="48" y="495" fill="#475569" font-size="10">画面上部に「未割当求人(12) → AI提案レビュー待(8) → 本人打診中(5) → 抵触日アラート(2)」を常時表示。</text>
+  <text x="48" y="515" fill="#0f172a" font-size="11" font-weight="700">② ブラックボックスを排除する「視覚的スコア内訳バー &amp; 1タップ評価」</text>
+  <text x="48" y="530" fill="#475569" font-size="10">なぜ88点なのか（スキル・通勤・時給・個人学習補正）を色分けバーで即座に理解でき、</text>
+  <text x="48" y="545" fill="#475569" font-size="10">「妥当 👍」「通勤NG 🚃」「時給NG 💰」「スキル不足 📚」を1タップで記録可能。</text>
+  <text x="48" y="565" fill="#0f172a" font-size="11" font-weight="700">③ What-If シミュレーションスライダー &amp; AI コマンドバー (`Cmd/Ctrl + K`)</text>
+  <text x="48" y="580" fill="#475569" font-size="10">「時給を+50円したら候補が何人増えるか」をスライダー操作で即座にプレビュー。</text>
+  <text x="48" y="600" fill="#0f172a" font-size="11" font-weight="700">④ 安全な段階的開示 (Progressive PII Disclosure)</text>
+  <text x="48" y="615" fill="#475569" font-size="10">通常時は仮名カードで軽快に比較し、「打診へ進む」ボタンを押した時のみ連絡先アンマスク確認モーダルを表示。</text>
+
+  <!-- Right Half: Plugin & Extension Architecture -->
+  <rect x="600" y="84" width="580" height="576" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+  <rect x="600" y="84" width="580" height="36" rx="10" fill="#7c3aed"/>
+  <text x="616" y="107" fill="#ffffff" font-size="13.5" font-weight="700">B. テナント別プラグイン / エクステンション拡張基盤 (Req 7)</text>
+
+  <text x="616" y="136" fill="#334155" font-size="11">コアソースコードをフォークせず、テナントごとの固有業務・業界特化ロジックを4つの拡張ポイントで提供:</text>
+
+  <!-- Extension Point 1: Wasm Component Model -->
+  <rect x="616" y="148" width="548" height="148" rx="8" fill="#f5f3ff" stroke="#a78bfa"/>
+  <text x="628" y="168" fill="#4c1d95" font-size="12" font-weight="700">拡張層① In-Process WebAssembly (Wasmtime + WIT Component Model) プラグイン</text>
+  <text x="628" y="186" fill="#334155" font-size="10.5">ミリ秒単位の高速実行が求められるマッチング内部ロジックを、Rust/Go/TS等で記述し `.wasm` として登録:</text>
+  <text x="628" y="204" fill="#1e293b" font-size="10" font-family="monospace">interface custom-scorer { score-pair: func(staff: staff-ctx, job: job-ctx) -&gt; result&lt;score-delta, err&gt;; }</text>
+  <text x="628" y="220" fill="#1e293b" font-size="10" font-family="monospace">interface custom-constraint { check-eligible: func(staff: staff-ctx, job: job-ctx) -&gt; eligibility; }</text>
+  <text x="628" y="238" fill="#475569" font-size="10">・**ユースケース例**: 医療・介護派遣テナント特有の「夜勤専従回数上限・病院別シフト間隔ルール」や、</text>
+  <text x="628" y="253" fill="#475569" font-size="10">  ITエンジニア派遣テナント特有の「GitHub/技術スタック相性スコアリング」をプラグインとして注入。</text>
+  <text x="628" y="270" fill="#be123c" font-size="10" font-weight="700">・**安全性保証**: ネットワーク・ファイルI/O・PII領域へのアクセス権ゼロ、CPU Fuel上限 (5ms) 超過時は自動中断。</text>
+
+  <!-- Extension Point 2: Custom Schema & JSONB Registry -->
+  <rect x="616" y="308" width="548" height="106" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="628" y="328" fill="#0c4a6e" font-size="12" font-weight="700">拡張層② テナント別カスタム属性レジストリ (HorizonDB JSONB + GIN Index + JSON Schema)</text>
+  <text x="628" y="346" fill="#334155" font-size="10.5">・`staff_profiles.custom_attributes` / `job_orders.custom_attributes` に対し、テナントごとに</text>
+  <text x="628" y="362" fill="#334155" font-size="10.5">  `tenant_extension_schemas` テーブルで JSON Schema と検索インデックス定義を登録。</text>
+  <text x="628" y="378" fill="#334155" font-size="10.5">・DB書き込み時にスキーマ検証を自動実行し、Headless UI と Fabric IQ へメタデータを自動公開。</text>
+  <text x="628" y="396" fill="#0369a1" font-size="10" font-weight="600">・例: 製造業派遣の「フォークリフト荷重区分・クリーンルーム等級」、コールセンター派遣の「タイピングWPM」</text>
+
+  <!-- Extension Point 3: Event-Driven Webhook / pg_durable Hooks -->
+  <rect x="616" y="426" width="548" height="106" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="628" y="446" fill="#065f46" font-size="12" font-weight="700">拡張層③ 非同期イベントフック &amp; 外部SaaSコネクタ (`pg_durable` + Azure Service Bus)</text>
+  <text x="628" y="464" fill="#334155" font-size="10.5">・ライフサイクルイベント (`proposal.approved`, `contract.signed`, `timesheet.confirmed`, `invoice.issued`) を</text>
+  <text x="628" y="480" fill="#334155" font-size="10.5">  Transactional Outbox 経由で発火し、テナント固有の外部ワークフローを呼び出し。</text>
+  <text x="628" y="496" fill="#334155" font-size="10.5">・電子契約 (DocuSign / CloudSign)、勤怠システム (KING OF TIME 等)、会計・請求ERP (freee / マネーフォワード / SAP)、</text>
+  <text x="628" y="512" fill="#334155" font-size="10.5">  LINE / SMS 打診通知アダプタをオプションプラグインとしてテナントごとにON/OFF可能。</text>
+
+  <!-- Extension Point 4: Feature Flags & Marketplace Catalog -->
+  <rect x="616" y="544" width="548" height="100" rx="8" fill="#fffbeb" stroke="#fbbf24"/>
+  <text x="628" y="564" fill="#78350f" font-size="12" font-weight="700">拡張層④ プラグイン署名検証・バージョニング・段階ロールアウト (`tenant_plugin_bindings`)</text>
+  <text x="628" y="582" fill="#334155" font-size="10.5">・すべてのWasmプラグインは Cosign / Sigstore 署名と SHA-256 ダイジェストを検証してからAzure Blobよりロード</text>
+  <text x="628" y="598" fill="#334155" font-size="10.5">・テナント単位・支店単位でバージョン固定 (`v1.2.0`) や Shadow 評価モード (本番順位を変えずにスコア比較) をサポート</text>
+  <text x="628" y="614" fill="#334155" font-size="10.5">・SaaS事業者が提供する「業界別オプションパック」と、テナント専用開発プラグインの双方を統一管理</text>
+</svg>

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>マルチエージェント実装プラン &amp; フェーズ別品質ゲート定義書 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Implementation Plan v2.0</span>
+        <span>Staff Matching SaaS — Multi-Agent Implementation &amp; Gate Portal</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html" class="active">00. 実装プラン統括</a>
+        <a href="01-architecture-review-and-delta.html">01. 設計レビュー &amp; 修正内容</a>
+        <a href="02-multi-agent-orchestration.html">02. マルチエージェント編成</a>
+        <a href="03-phases-and-quality-gates.html">03. Phase 0–6 &amp; Gate G0–G6</a>
+        <a href="04-lean4-and-coverage-testing.html">04. Lean 4 × カバレッジ戦略</a>
+        <a href="05-azd-bicep-and-saas-operations.html">05. Bicep/azd &amp; SaaS運用監視</a>
+        <a href="../architecture/index.html">← 設計書 (Architecture)</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">実装プラン目次 (Overview)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#arch-review-summary" class="current">0. 設計レビューと事前修正サマリ</a></li>
+        <li><a href="#multi-agent-topology">1. 9エージェント編成と疎結合プロトコル</a></li>
+        <li><a href="#phases-and-gates">2. 実装フェーズ (Phase 0–6) と品質ゲート</a></li>
+        <li><a href="#lean4-and-coverage">3. Lean 4 形式検証 × カバレッジテスト統合</a></li>
+        <li><a href="#azd-bicep-stacks">4. Bicep + azd と動的テナント管理の両立</a></li>
+        <li><a href="#saas-ops-monitoring">5. SaaS事業者運用・Azureポータル監視</a></li>
+      </ul>
+      <p class="sidebar-title">詳細実装プラン分冊 (5分冊)</p>
+      <ul class="sidebar-nav">
+        <li><a href="01-architecture-review-and-delta.html">Vol.1 実装前設計レビュー &amp; リポジトリ構成</a></li>
+        <li><a href="02-multi-agent-orchestration.html">Vol.2 マルチエージェント編成 &amp; 契約ロック</a></li>
+        <li><a href="03-phases-and-quality-gates.html">Vol.3 Phase 0〜6 詳細工程 &amp; Gateスクリプト</a></li>
+        <li><a href="04-lean4-and-coverage-testing.html">Vol.4 Lean 4 × カバレッジ・Differential QA</a></li>
+        <li><a href="05-azd-bicep-and-saas-operations.html">Vol.5 Bicep/azd・SaaS管理モック・監視KQL</a></li>
+      </ul>
+      <p class="sidebar-title">関連ドキュメント</p>
+      <ul class="sidebar-nav">
+        <li><a href="../architecture/index.html">→ アーキテクチャ設計書 (全7巻)</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Multi-Agent Engineering × Formal Proofs &amp; Empirical Coverage × Azure Bicep / azd / Deployment Stacks</div>
+        <h1>次世代人材派遣SaaSフレームワーク マルチエージェント実装プラン &amp; 品質ゲート定義書</h1>
+        <p>
+          <code>docs/architecture/</code> の設計案に対する実装前レビューを実施し、<strong>① Lean 4 形式検証とコード/RLSカバレッジテストの5層統合</strong>、<strong>② Bicep + <code>azd provision/deploy/up/down</code> による基盤管理と Azure Deployment Stacks による動的テナント追加・削除の両立</strong>、<strong>③ SaaS事業者によるテナントライフサイクル管理と Azureポータル（Workbooks / Grafana / Sentinel）監視統合</strong>を設計書へ反映した上で策定した実行計画書です。
+        </p>
+        <div class="hero-meta">
+          <div class="hero-pill"><strong>開発体制:</strong> 9 Specialized Agents (A0 Orchestrator + A1〜A7 実装 + A8 Gatekeeper)</div>
+          <div class="hero-pill"><strong>工程 &amp; ゲート:</strong> Phase 0〜6 (7 Waves) / Hard Quality Gates G0〜G6</div>
+          <div class="hero-pill"><strong>品質基準:</strong> Lean 4 sorry=0 + Differential 10k + Rust Line &ge;90% + pgTAP RLS 100%</div>
+          <div class="hero-pill"><strong>IaC &amp; 運用:</strong> azd up/down + Bicep Template Specs + Deployment Stacks + Azure Workbooks</div>
+        </div>
+      </section>
+
+      <!-- Volume Cards -->
+      <div class="grid-3" style="margin-bottom: 28px;">
+        <a class="volume-card" href="01-architecture-review-and-delta.html">
+          <div>
+            <span class="req-tag">Plan Vol. 01</span>
+            <h4>設計レビュー結果 &amp; モノレポ構造</h4>
+            <p>実装前に実施したアーキテクチャ設計（docs/architecture/）の3大ギャップ分析・修正内容と、エージェント別ディレクトリ境界定義。</p>
+          </div>
+          <span class="volume-link">詳細を読む →</span>
+        </a>
+        <a class="volume-card" href="02-multi-agent-orchestration.html">
+          <div>
+            <span class="req-tag indigo">Plan Vol. 02</span>
+            <h4>マルチエージェント編成 &amp; 協調プロトコル</h4>
+            <p>A0〜A8の9専門エージェント定義、Git Worktree分離、Contract-First不変インターフェースロック、CCR変更管理フロー。</p>
+          </div>
+          <span class="volume-link">詳細を読む →</span>
+        </a>
+        <a class="volume-card" href="03-phases-and-quality-gates.html">
+          <div>
+            <span class="req-tag emerald">Plan Vol. 03</span>
+            <h4>Phase 0〜6 実装計画 &amp; Gate G0〜G6</h4>
+            <p>全7フェーズの並列タスク割当、成果物、次フェーズ進行を判定する定量品質ゲート基準と自動検査スクリプト実装。</p>
+          </div>
+          <span class="volume-link">詳細を読む →</span>
+        </a>
+        <a class="volume-card" href="04-lean4-and-coverage-testing.html">
+          <div>
+            <span class="req-tag amber">Plan Vol. 04</span>
+            <h4>Lean 4 × カバレッジ・多層テスト仕様</h4>
+            <p>Lean 4実行オラクルとRust/PLpgSQLのDifferential Testing、cargo-llvm-cov、pgTAP RLS 100%検証、cargo-mutants変異テスト。</p>
+          </div>
+          <span class="volume-link">詳細を読む →</span>
+        </a>
+        <a class="volume-card" href="05-azd-bicep-and-saas-operations.html">
+          <div>
+            <span class="req-tag purple">Plan Vol. 05</span>
+            <h4>Bicep/azd 基盤管理 &amp; SaaS事業者監視</h4>
+            <p>azure.yaml完全定義、Deployment Stacksによるテナント動的追加/削除、SaaS管理コンソール実機モック、Azure Monitor/Sentinel KQL。</p>
+          </div>
+          <span class="volume-link">詳細を読む →</span>
+        </a>
+        <a class="volume-card" href="../architecture/index.html">
+          <div>
+            <span class="req-tag rose">Architecture v2.0</span>
+            <h4>アーキテクチャ設計書ポータル (更新済)</h4>
+            <p>レビュー結果を反映済みの全体設計書（Vol.1〜Vol.6＋図版9枚）へ戻って参照します。</p>
+          </div>
+          <span class="volume-link">設計書を開く →</span>
+        </a>
+      </div>
+
+      <!-- Section 0: Architecture Review Summary -->
+      <section id="arch-review-summary" class="section-card">
+        <div class="section-header">
+          <h2>0. 実装プラン策定前のアーキテクチャレビューと設計修正サマリ</h2>
+          <span class="req-tag">Pre-Implementation Architecture Review</span>
+        </div>
+        <p>
+          実装プランの作成に先立ち、初期設計案（<code>docs/architecture/</code>）を「品質保証の網羅性」「IaCライフサイクル（<code>azd</code>）と動的テナント運用の整合性」「SaaS事業者によるテナント管理・性能/セキュリティ監視の実効性」の3軸で再レビューし、以下の通り設計を拡張・修正しました（詳細は <a href="01-architecture-review-and-delta.html"><strong>Vol.1 設計レビュー &amp; 修正内容</strong></a> を参照）。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>レビュー観点</th>
+                <th>初期設計案における課題・不足点</th>
+                <th>実施した設計修正・拡張内容 (`docs/architecture/` 反映済)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① Lean 4 と実装テストのギャップ</strong><br/><span class="badge badge-amber">Quality Assurance</span></td>
+                <td>
+                  Lean 4 は純粋関数モデルの不変条件（<code>sorry = 0</code>）を証明するが、実際の Rust コードや HorizonDB の SQL バインド、テーブルへの <code>FORCE RLS</code> 付与漏れ、JSON/Wasm 境界、UI 操作の不具合は Lean 4 単体では検出できない。
+                </td>
+                <td>
+                  <code>docs/architecture/02-tenancy-security-and-lean4.html</code> に <strong>5層品質保証ピラミッド</strong> を追加。Lean 4 からテストベクタを出力する <strong>Differential Testing (<code>lake exe oracle-gen</code> ⇄ Rust ⇄ PL/pgSQL)</strong> と、<code>cargo-llvm-cov</code>（行90%/分岐85%以上、Security 95%以上）、<code>pgTAP</code>（全テーブルRLS 100%）、<code>cargo-mutants</code>、<code>Playwright</code> を必須ゲート化。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>② <code>azd</code> 一括管理と動的テナント追加・削除の競合</strong><br/><span class="badge badge-blue">Bicep &amp; azd IaC</span></td>
+                <td>
+                  <code>azd up / provision / down</code> で <code>infra/main.bicep</code> を管理する際、稼働後に SaaS事業者が追加したテナント（特に専用リソースを持つ <code>deployment_stamp</code>）が <code>azd</code> の管理外となると、再デプロイ時のドリフトや <code>azd down</code> 時の削除失敗（孤児リソース残存）を招く。
+                </td>
+                <td>
+                  <code>docs/architecture/06-data-models-and-master-data.html</code> および図9に <strong>2層 Bicep + Azure Deployment Stacks 設計</strong> を追加。<code>azd provision</code> は Control/Shared 基盤と <strong>Bicep Template Specs (<code>ts-tenant-rls</code> / <code>ts-tenant-stamp</code>)</strong> を配備し、個別テナントの追加・削除は <code>Microsoft.Resources/deploymentStacks</code> で独立管理。<code>hooks/predown.sh</code> で子Stackを安全回収する設計に刷新。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>③ SaaS事業者によるテナント運用と監視ツール</strong><br/><span class="badge badge-green">SaaS Provider Ops</span></td>
+                <td>
+                  SaaS事業者は Zero-Trust 原則によりテナントの PII にアクセスできないため、何を使ってテナントの追加・削除・移行を行い、どうやって性能劣化（Noisy Neighbor）や PII 大量窃取の兆候を検知・遮断するかの具体ツール設計が不足していた。
+                </td>
+                <td>
+                  <strong>SaaS Control Plane Admin Portal (<code>apps/saas-admin</code>)</strong> と、Bicep で自動配備される <strong>Azure Monitor Workbooks (3種) / Azure Managed Grafana / Microsoft Sentinel SOAR Playbook</strong> のハイブリッド運用基盤を追加。PIIの中身を見ずにメタデータとエラーコード（<code>54000</code>/<code>42501</code>）で即時検知・自動隔離する仕組みを確立。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 1: Multi-Agent Topology -->
+      <section id="multi-agent-topology" class="section-card">
+        <div class="section-header">
+          <h2>1. マルチエージェント実装体制（9 Specialized Agents）と疎結合プロトコル</h2>
+          <span class="req-tag indigo">Multi-Agent Architecture</span>
+        </div>
+        <p>
+          大規模かつ厳密な検証を要する本フレームワークを最短かつ高品質に実装するため、役割と所有ディレクトリ（Git Worktree）を厳格に分離した <strong>9つの専門エージェント（A0〜A8）</strong> を編成します。実装エージェント（A1〜A7）と検収エージェント（<strong>A8: Independent Gatekeeper</strong>）の権限を分離し、実装者自身の自己申告ではなく独立した自動テスト・カバレッジ計測によるゲート突破を強制します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/01-multi-agent-topology.svg" alt="Multi-Agent Topology Diagram" />
+          <div class="diagram-caption">
+            <span>図1: 9専門エージェント編成、Contract-First 不変インターフェースバス、および Git Worktree 隔離プロトコル</span>
+            <a href="02-multi-agent-orchestration.html">Vol.2 で各エージェントのプロンプト契約・所有パス・CCRプロトコルを見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Phases & Quality Gates -->
+      <section id="phases-and-gates" class="section-card">
+        <div class="section-header">
+          <h2>2. 実装フェーズ（Phase 0〜6）と各フェーズの品質ゲート（Gate G0〜G6）</h2>
+          <span class="req-tag emerald">Phased Delivery &amp; Hard Quality Gates</span>
+        </div>
+        <p>
+          実装工程を <strong>Phase 0（契約凍結・形式仕様）から Phase 6（大規模負荷・4-Way PITR演習・本番リリース判定）までの7フェーズ（Wave 0〜6）</strong> に分割します。各フェーズの完了時には、<strong>A8 Gatekeeper エージェントが実行するハードゲート（Gate G0〜G6）</strong> を設け、すべての定量基準（Lean 4証明、Differential Test、コードカバレッジ、RLS網羅率、PSRule、性能SLO）をクリアしない限り次フェーズのブランチ統合をブロックします。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/02-phase-roadmap-and-gates.svg" alt="Phase Roadmap and Quality Gates Diagram" />
+          <div class="diagram-caption">
+            <span>図2: Phase 0〜6 の並列エージェント割当・主要成果物・Gate G0〜G6 必須合格基準</span>
+            <a href="03-phases-and-quality-gates.html">Vol.3 で全フェーズの詳細タスクとゲート自動検証スクリプトを見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Lean 4 + Coverage Pyramid -->
+      <section id="lean4-and-coverage" class="section-card">
+        <div class="section-header">
+          <h2>3. Lean 4 形式検証 × カバレッジテスト・Differential Testing 統合戦略</h2>
+          <span class="req-tag amber">Formal Verification + Code Coverage</span>
+        </div>
+        <p>
+          「Lean 4 で証明した仕様モデル」と「実際に本番で動く Rust / HorizonDB SQL / Web UI / Bicep」の間の隙間（Refinement Gap）を埋めるため、<strong>Lean 4 をテストオラクルとして直接駆動する Differential Testing</strong> と、<strong>モジュール別の厳格なカバレッジ基準（<code>cargo-llvm-cov</code> / <code>pgTAP</code> / <code>Vitest</code> / <code>cargo-mutants</code>）</strong> を組み合わせます。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/03-verification-and-coverage-pyramid.svg" alt="Verification and Coverage Pyramid Diagram" />
+          <div class="diagram-caption">
+            <span>図3: 5層検証ピラミッドとモジュール別必須カバレッジ基準 (CI Hard Gate)</span>
+            <a href="04-lean4-and-coverage-testing.html">Vol.4 で Differential Testing 実装コードとカバレッジ強制設定を見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: Bicep + azd + Deployment Stacks -->
+      <section id="azd-bicep-stacks" class="section-card">
+        <div class="section-header">
+          <h2>4. Bicep + <code>azd</code> (<code>provision/deploy/up/down</code>) と動的テナント管理の両立</h2>
+          <span class="req-tag purple">IaC &amp; Tenant Lifecycle Automation</span>
+        </div>
+        <p>
+          プラットフォーム開発者・SRE は <code>azd provision</code> / <code>azd deploy</code> / <code>azd up</code> / <code>azd down</code> で基盤全体をシンプルに操作でき、一方で稼働中の各テナント（<code>shared_rls</code> / <code>deployment_stamp</code>）の追加・削除は Control Plane が <strong>Bicep Template Specs + Azure Deployment Stacks</strong> を用いて非同期かつ原子的に実行します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/04-azd-bicep-deployment-stacks.svg" alt="azd Bicep and Deployment Stacks Diagram" />
+          <div class="diagram-caption">
+            <span>図4: azure.yaml / Bicep 2階層構成と Azure Deployment Stacks によるステート競合なきテナント追加・削除</span>
+            <a href="05-azd-bicep-and-saas-operations.html#azd-bicep-spec">Vol.5 で azure.yaml・Bicep・Deployment Stack 制御コードを見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5: SaaS Provider Operations & Monitoring -->
+      <section id="saas-ops-monitoring" class="section-card">
+        <div class="section-header">
+          <h2>5. SaaS事業者によるテナント管理と Azureポータル / 性能・セキュリティ監視</h2>
+          <span class="req-tag rose">SaaS Provider Portal &amp; Azure Native Observability</span>
+        </div>
+        <p>
+          SaaS事業者は、プラットフォームが提供する <strong>SaaS Control Plane Admin Portal（Webコンソール &amp; CLI）</strong> からテナントの追加・削除・無停止Stamp昇格・クォータ制御を行い、同時に Bicep で自動配備される <strong>Azure Monitor Workbooks・Azure Managed Grafana・Microsoft Sentinel</strong> を通じて性能ボトルネックや PII 大量窃取の試行をリアルタイムに監視・自動遮断します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/05-saas-provider-ops-and-monitoring.svg" alt="SaaS Provider Operations and Monitoring Diagram" />
+          <div class="diagram-caption">
+            <span>図5: SaaS Control Plane Admin Portal と Azure Portal (Workbooks / Grafana / Sentinel) の統合運用アーキテクチャ</span>
+            <a href="05-azd-bicep-and-saas-operations.html#saas-admin-mockup">Vol.5 でインタラクティブ SaaS管理コンソール実機モックと監視 KQL を操作する →</a>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p>Staff Matching SaaS Framework — Multi-Agent Implementation Plan Suite | Stored in <code>docs/implementation-plan/</code> | <a href="../architecture/index.html">Architecture Docs →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "staff-matching-web-portal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Responsive Headless BFF Web Portal for Multi-Tenant Staffing Agency SaaS Framework",
+  "scripts": {
+    "test:ui": "node verify-ui-contract.mjs"
+  }
+}

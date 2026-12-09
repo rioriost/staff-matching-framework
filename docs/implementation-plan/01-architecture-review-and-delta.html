@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.1 実装前設計レビュー・修正仕様・モノレポ構造 | Staff Matching Implementation Plan</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Plan Vol. 01</span>
+        <span>Architecture Review, Design Delta &amp; Monorepo Blueprint</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 実装プラン統括</a>
+        <a href="01-architecture-review-and-delta.html" class="active">01. 設計レビュー &amp; 修正内容</a>
+        <a href="02-multi-agent-orchestration.html">02. マルチエージェント編成</a>
+        <a href="03-phases-and-quality-gates.html">03. Phase 0–6 &amp; Gate G0–G6</a>
+        <a href="04-lean4-and-coverage-testing.html">04. Lean 4 × カバレッジ戦略</a>
+        <a href="05-azd-bicep-and-saas-operations.html">05. Bicep/azd &amp; SaaS運用監視</a>
+        <a href="../architecture/index.html">← 設計書 (Architecture)</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.1 目次</p>
+      <ul class="sidebar-nav">
+        <li><a href="#review-overview" class="current">1. 実装前設計レビューの結論</a></li>
+        <li><a href="#delta-1-lean4-coverage">2. 修正①: Lean 4 と実装カバレッジの統合</a></li>
+        <li><a href="#delta-2-azd-bicep-stacks">3. 修正②: azd/Bicep と動的テナント管理</a></li>
+        <li><a href="#delta-3-saas-ops-monitoring">4. 修正③: SaaS事業者運用とAzure監視</a></li>
+        <li><a href="#monorepo-structure">5. ターゲット・モノレポ構造と所有境界</a></li>
+      </ul>
+      <p class="sidebar-title">他の実装プラン分冊へ</p>
+      <ul class="sidebar-nav">
+        <li><a href="index.html">← 00. 実装プラン統括へ戻る</a></li>
+        <li><a href="02-multi-agent-orchestration.html">→ 02. マルチエージェント編成</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Architecture Review &amp; Refinement Before Implementation</div>
+        <h1>Vol.1: 実装前アーキテクチャ設計レビュー結果、設計書（<code>docs/architecture/</code>）への修正内容、およびモノレポ境界定義</h1>
+        <p>
+          マルチエージェントによる実装を開始する前に、初期設計案（<code>docs/architecture/</code>）を「形式検証とテストカバレッジの補完性」「<code>azd</code> + Bicep による基盤管理とテナント動的プロビジョニングの両立」「SaaS事業者によるテナントライフサイクル・性能・セキュリティ監視」の観点から厳密にレビューし、設計書をアップデートしました。
+        </p>
+      </section>
+
+      <!-- 1. Overview of Architecture Review -->
+      <section id="review-overview" class="section-card">
+        <div class="section-header">
+          <h2>1. 実装前アーキテクチャレビューの結論と修正一覧</h2>
+          <span class="req-tag">Review Summary</span>
+        </div>
+        <p>
+          初期設計案は、HorizonDB の中核活用、Lean 4 定理証明、Shared RLS / Deployment Stamps の選択、Fabric IQ 連携、オペレーター評価学習、Headless UI、同梱マスタデータの各要件を網羅していましたが、<strong>「マルチエージェントが迷わず実装・検収し、SaaS事業者が本番で <code>azd</code> と Azureポータルを用いて継続運用する」</strong>ために、以下の3点の設計精緻化が必要であると判断し、<code>docs/architecture/</code> 側の該当巻を直接更新しました。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>修正ID</th>
+                <th>対象領域</th>
+                <th>特定された設計ギャップ (Why Review Flagged It)</th>
+                <th>更新した設計書ファイル (`docs/architecture/`)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>DELTA-01</strong></td>
+                <td><strong>Lean 4 形式検証とカバレッジテストの接続</strong></td>
+                <td>
+                  Lean 4 は抽象化された純粋関数の定理を証明するが、実装された Rust コードや PL/pgSQL 関数が「Lean 4 の仕様通りに実装されているか（Refinement）」、および「全テーブルに <code>FORCE RLS</code> が漏れなく設定されているか」はカバレッジテストと Differential Testing なしには保証できない。
+                </td>
+                <td>
+                  ・<a href="../architecture/02-tenancy-security-and-lean4.html#coverage-and-multi-layer-qa"><code>02-tenancy-security-and-lean4.html</code> (Sec.6 追加)</a><br/>
+                  ・<a href="../architecture/index.html#req9-framework-essentials"><code>index.html</code> (Req 9.8 追加)</a>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>DELTA-02</strong></td>
+                <td><strong>Bicep + <code>azd</code> 操作と動的テナント追加・削除の分離統合</strong></td>
+                <td>
+                  プラットフォーム全体を <code>azd provision/deploy/up/down</code> で管理する一方、稼働後に SaaS事業者がテナント（特に専用 RG/DB を持つ <code>deployment_stamp</code>）を動的に追加・削除する場合、単一の <code>main.bicep</code> だけではステートドリフトが生じるか、<code>azd down</code> 時に孤児リソースが残存する。
+                </td>
+                <td>
+                  ・<a href="../architecture/06-data-models-and-master-data.html#azd-bicep-deployment-stacks"><code>06-data-models-and-master-data.html</code> (Sec.7 追加)</a><br/>
+                  ・<a href="../architecture/diagrams/09-azd-bicep-and-saas-ops.svg"><code>diagrams/09-azd-bicep-and-saas-ops.svg</code> (新規作成)</a>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>DELTA-03</strong></td>
+                <td><strong>SaaS事業者用管理ツールと Azureポータル監視・SOAR連携</strong></td>
+                <td>
+                  SaaS事業者が Zero-Trust（テナントPII非保持）を守りながら、日常のテナント追加・削除・移行や、性能劣化（Noisy Neighbor）・PII大量窃取アラートを「どの画面・どのメトリクス・どのAzure機能」で監視・制御するかの具体的な運用動線が必要。
+                </td>
+                <td>
+                  ・<a href="../architecture/06-data-models-and-master-data.html#saas-ops-and-azure-portal"><code>06-data-models-and-master-data.html</code> (Sec.8 追加)</a><br/>
+                  ・<a href="../architecture/index.html#req9-framework-essentials"><code>index.html</code> (Req 9.7–9.8 &amp; 図9 追加)</a>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>DELTA-04</strong></td>
+                <td><strong>オペレーター主導の求人検索 → 案件選択 → 案件別マッチング人材表示・比較・紹介/配置フローの完全実装</strong></td>
+                <td>
+                  先行の <code>github.com/rioriost/staff-matching</code> が備えていた「求人案件を検索・絞り込み → 案件を選択して勤務条件・就業先・法規制約を確認 → その案件に対するマッチング人材（推薦・適格・条件不適合理由）を表示 → 最大3名の5軸レーダー比較・公開通勤経路マップ・職歴/根拠資料(Evidence)確認 → オペレーター所見と個人重み $\boldsymbol{w}_u$ 学習・ピン留め・紹介/配置ライフサイクル進行」という人材派遣オペレーターの実務導線を、Headless API と Web UI の双方で完全に備える必要がある。
+                </td>
+                <td>
+                  ・<a href="../architecture/05-ui-ux-and-extensibility.html#operator-core-workflow"><code>05-ui-ux-and-extensibility.html</code> (Sec.1.5 追加)</a><br/>
+                  ・<code>contracts/openapi.yaml</code> / <code>crates/api-bff</code> / <code>apps/web-portal</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. Detailed Review of DELTA-01 -->
+      <section id="delta-1-lean4-coverage" class="section-card">
+        <div class="section-header">
+          <h2>2. 設計修正① (DELTA-01): Lean 4 形式検証とカバレッジテストの役割分担</h2>
+          <span class="req-tag amber">Formal Proof vs. Empirical Coverage</span>
+        </div>
+        <div class="grid-2">
+          <div class="info-box warning">
+            <h4>Lean 4 が保証できること・できないこと</h4>
+            <ul>
+              <li><strong>保証できること:</strong> ドメインルール（例：<code>securityAdmin</code> ロールは PII を復号できない、ハード制約違反候補のスコアは常に0、評価加点に対してスコアは単調増加する）に論理矛盾がないこと（全入力空間に対する数学的証明）。</li>
+              <li><strong>保証できないこと:</strong>
+                <ol>
+                  <li>Rust の SQL クエリ文字列やバインドパラメータの順番ミス</li>
+                  <li>HorizonDB マイグレーション SQL における <code>ALTER TABLE ... FORCE ROW LEVEL SECURITY</code> の書き忘れ</li>
+                  <li>Wasm プラグインのホスト関数呼び出し時のメモリ境界・Fuel 枯渇時のエラーハンドリング</li>
+                  <li>GraphQL / REST API のシリアライゼーションや Web UI コンポーネントの表示崩れ</li>
+                </ol>
+              </li>
+            </ul>
+          </div>
+          <div class="info-box success">
+            <h4>解決策: Lean 4 オラクル駆動の5層検証</h4>
+            <ul>
+              <li><strong>Lean 4 Executable Oracle (<code>lake exe oracle-gen</code>):</strong> Lean 4 の仕様関数をそのまま実行バイナリとしてコンパイルし、10,000件の境界値テストベクタ（JSON）を生成。</li>
+              <li><strong>Differential Conformance Test:</strong> 生成された 10,000件の入力を Rust 実装と HorizonDB PL/pgSQL 関数の双方に流し込み、出力が Lean 4 と 100% 一致することを検証。</li>
+              <li><strong>ハードカバレッジゲート:</strong> <code>cargo-llvm-cov</code>（全体 Line &ge; 90%, Security &ge; 95%）、<code>pgTAP</code>（全テーブル RLS 100% 検証）、<code>cargo-mutants</code>（変異テスト撃墜率 &ge; 90%）を各フェーズゲート（G1〜G6）の必須通過条件に設定。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Detailed Review of DELTA-02 -->
+      <section id="delta-2-azd-bicep-stacks" class="section-card">
+        <div class="section-header">
+          <h2>3. 設計修正② (DELTA-02): Bicep + <code>azd</code> と動的テナントライフサイクルの2層分離</h2>
+          <span class="req-tag indigo">azd Platform Lifecycle × Azure Deployment Stacks</span>
+        </div>
+        <p>
+          マルチテナント SaaS において「プラットフォーム全体の IaC 管理（<code>azd up/down</code>）」と「稼働中の個別テナントの追加・削除」を両立するため、Azure の最新ネイティブ機能である <strong>Bicep Template Specs (<code>Microsoft.Resources/templateSpecs</code>)</strong> と <strong>Azure Deployment Stacks (<code>Microsoft.Resources/deploymentStacks</code>)</strong> を組み合わせた2層アーキテクチャへと設計を高度化しました。
+        </p>
+        <div class="callout">
+          <strong>設計のポイント:</strong>
+          <code>azd provision</code> は「プラットフォーム共通基盤」と「テナント作成用の型紙（Template Spec）」だけをデプロイします。SaaS事業者が管理画面からテナントを追加すると、Control Plane がその型紙を使ってテナント専用の <strong>Deployment Stack (<code>stack-rls-{slug}</code> または <code>stack-stamp-{slug}</code>)</strong> を作成します。これにより、後から何度 <code>azd provision</code> や <code>azd deploy</code> を実行しても既存テナントのリソースと一切干渉せず、またテナント削除時は Deployment Stack を削除するだけで関連リソースが孤児ゼロで完全回収されます。
+        </div>
+      </section>
+
+      <!-- 4. Detailed Review of DELTA-03 -->
+      <section id="delta-3-saas-ops-monitoring" class="section-card">
+        <div class="section-header">
+          <h2>4. 設計修正③ (DELTA-03): SaaS事業者による運用・監視（SaaS管理画面 × Azureポータル）</h2>
+          <span class="req-tag emerald">Dual Control Plane &amp; Observability</span>
+        </div>
+        <p>
+          SaaS事業者の運用業務を「プラットフォーム独自の論理操作」と「Azureインフラレベルの監視・セキュリティ統制」に整理し、両者を Deep Link と共通相関ID（<code>tenant_id</code>, <code>placement_generation</code>, <code>traceparent</code>）でシームレスに結合しました。
+        </p>
+        <ul>
+          <li><strong>テナントの追加・削除・移行:</strong> プラットフォーム同梱の <code>apps/saas-admin</code>（SaaS Control Plane Admin Portal）または <code>staffctl</code> CLI からワンクリック実行。裏側で Deployment Stack が駆動され、Azureポータルの「Deployment Stacks」ブレードからリソース構成とロック状態（<code>denyDelete</code>）を直接確認可能。</li>
+          <li><strong>性能問題の監視:</strong> Bicep で自動配備される <strong>Azure Monitor Workbook「HorizonDB &amp; Solver Telemetry」</strong> および <strong>Azure Managed Grafana</strong> により、テナント別の DiskANN 検索遅延、Rust ソルバ計算時間、DB CPU/IO 使用率を可視化。Noisy Neighbor 検知時は管理画面から即座にテナント別クォータ制限または Stamp への無停止昇格を実行可能。</li>
+          <li><strong>セキュリティ問題の監視:</strong> Bicep で自動配備される <strong>Microsoft Sentinel Analytics Rules</strong> と <strong>Azure Monitor Workbook「PII Vault &amp; Zero-Trust Audit」</strong> により、PII トークンバケット上限到達（<code>ERRCODE 54000</code>）や RLS 越境試行（<code>ERRCODE 42501</code>）を即時検知し、Logic Apps Playbook が3秒以内に該当オペレーターのセッションを自動遮断。</li>
+        </ul>
+      </section>
+
+      <!-- 5. Target Monorepo Structure -->
+      <section id="monorepo-structure" class="section-card">
+        <div class="section-header">
+          <h2>5. マルチエージェント開発に向けたターゲット・モノレポ構造と所有境界</h2>
+          <span class="req-tag purple">Repository Layout &amp; Agent Ownership</span>
+        </div>
+        <p>
+          9つのエージェントがファイル競合（Merge Conflict）を起こさずに並列実装できるよう、リポジトリのディレクトリ構造と各エージェントの書き込み権限境界を以下の通り定義します。
+        </p>
+
+        <pre><code>staff-matching-framework/
+├── azure.yaml                          # [Owner: A2] azd サービス・フック定義 (provision/deploy/up/down)
+├── Cargo.toml                          # [Owner: A0] Rust Workspace 定義
+├── package.json                        # [Owner: A0] pnpm Workspace 定義 (Web Apps / OpenAPI SDK)
+│
+├── contracts/                          # [Owner: A0 (Freeze Gate)] 全エージェント共有の不変インターフェース契約
+│   ├── openapi/v2-headless-api.yaml    # Headless REST API 3.1 契約
+│   ├── graphql/schema.graphql          # Multi-device BFF GraphQL スキーマ
+│   ├── proto/solver_v2.proto           # BFF ⇄ Rust Solver Connect-RPC / gRPC 契約
+│   └── wit/matching-plugin.wit         # Wasm Component Model プラグイン WIT 契約
+│
+├── spec/                               # [Owner: A1 (Formal Spec Agent)]
+│   ├── lean/                           # Lean 4 定理証明プロジェクト (lakefile.lean)
+│   │   ├── StaffMatchingCore/
+│   │   │   ├── Isolation.lean          # INV-T01/T02: テナント分離 &amp; 世代フェンシング証明
+│   │   │   ├── PiiVault.lean           # INV-P01/P02: 職務分掌 &amp; Token Bucket 上限証明
+│   │   │   ├── LaborLawGate.lean       # INV-M01/M02: 派遣法抵触日・日雇例外ハード制約証明
+│   │   │   └── OperatorLearning.lean   # INV-F01/F02: オペレーター評価学習の有界性・単調性証明
+│   │   └── OracleMain.lean             # Differential Test 用 JSON テストベクタ生成器
+│   └── tla/                            # TLA+ (Apalache) 状態遷移モデル検査
+│       ├── DurableMatchingWorkflow.tla
+│       └── FourWayPitrReconcile.tla
+│
+├── infra/                              # [Owner: A2 (Cloud Infra, Bicep &amp; azd Agent)]
+│   ├── main.bicep                      # Subscription-scope プラットフォーム配備エントリ
+│   ├── main.parameters.json
+│   ├── modules/
+│   │   ├── control-plane/              # Control HorizonDB, ACA Env, Key Vault, ACR
+│   │   ├── shared-pool/                # Shared HorizonDB, Storage, AI Search, Redis, Service Bus
+│   │   └── monitoring-soc/             # Azure Monitor Workbooks (3種), Managed Grafana, Sentinel Rules, SOAR
+│   └── template-specs/                 # 動的テナント Deployment Stack 用 Bicep 型紙
+│       ├── tenant-shared-rls.bicep     # ts-tenant-shared-rls
+│       └── tenant-stamp.bicep          # ts-tenant-deployment-stamp
+│
+├── hooks/                              # [Owner: A2] azd ライフサイクルフック
+│   ├── preprovision.sh                 # Lean 4 build + bicep lint + PSRule 静的検証
+│   ├── postprovision.sh                # HorizonDB DDL マイグレーション + 業界共通初期シード投入
+│   └── predown.sh                      # 動的テナント Deployment Stacks 一括回収 + Key Vault パージ
+│
+├── db/                                 # [Owner: A3 (HorizonDB, DDL &amp; Master Seed Agent)]
+│   ├── migrations/                     # 5大スキーマ DDL (saas_control, industry_master, pii_vault, matching_core, contract_finance)
+│   ├── seeds/industry_master/          # 同梱初期データ (JIS地理・駅・職種・労基法/派遣法・3者契約・債権債務仕訳)
+│   └── tests/pgtap/                    # pgTAP による全テーブル FORCE RLS &amp; PL/pgSQL 100% カバレッジテスト
+│
+├── crates/                             # [Owner: A4, A5, A7 (Rust Backend Workspace)]
+│   ├── domain-types/                   # [A0/A4] 共通型定義
+│   ├── security-guard/                 # [A5] TenantPlacementRouter, Key Vault CMK/DEK, PII Token Bucket
+│   ├── wasm-plugin-host/               # [A5] Wasmtime Component Model ホスト &amp; Fuel ガバナンス
+│   ├── matching-solver/                # [A4] 連結成分分解 + Rayon 並列 MCMF ソルバ + Δw_u 評価学習
+│   ├── control-plane-operator/         # [A2/A5] Azure Deployment Stacks 動的プロビジョナ &amp; 4-Way PITR
+│   └── api-bff/                        # [A7] Axum Headless API / GraphQL BFF / AI Operator Copilot
+│
+├── apps/                               # [Owner: A7 (Frontend &amp; SaaS Admin Portal Agent)]
+│   ├── web-operator/                   # 人材派遣オペレーター向け 3モード Web アプリ (PC/Tablet/Mobile)
+│   └── saas-admin/                     # SaaS事業者向け Control Plane 管理コンソール (テナントCRUD・監視連携)
+│
+├── fabric/                             # [Owner: A6 (Fabric IQ &amp; Copilot Agent)]
+│   ├── mirroring/                      # HorizonDB Open Mirroring 設定 (pii_vault 除外)
+│   ├── ontology/                       # Fabric IQ Ontology YAML &amp; Semantic Model (Direct Lake)
+│   └── causal-analytics/               # オペレータA/B 定着率因果推論 SQL / DAX / k-匿名化ビュー
+│
+└── scripts/gates/                      # [Owner: A8 (Independent QA &amp; Gatekeeper Agent)]
+    ├── verify-gate-g0.sh               # Gate G0〜G6 自動検収スクリプト群
+    └── differential-runner.sh          # Lean 4 ⇄ Rust ⇄ HorizonDB 三者突合ランナー</code></pre>
+      </section>
+
+      <footer class="footer">
+        <p><a href="index.html">← 00. 実装プラン統括へ戻る</a> | <a href="02-multi-agent-orchestration.html">次へ: Vol.2 マルチエージェント編成 &amp; 協調プロトコル →</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

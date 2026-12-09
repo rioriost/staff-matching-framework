@@ -1,0 +1,14 @@
+[package]
+name = "staff-matching-solver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+staff-matching-domain = { path = "../domain" }
+staff-matching-feedback-learning = { path = "../feedback-learning" }
+staff-matching-wasm-plugins = { path = "../wasm-plugins" }
+serde.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

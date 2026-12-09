@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.6 同梱データモデル・人材派遣初期マスタ・運用設計 | Staff Matching SaaS Framework</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Vol. 06</span>
+        <span>Data Models, Bundled Industry Master Data &amp; Framework Operations</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html" class="active">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.6 目次 (Req 9 &amp; Req 10)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#schema-architecture" class="current">1. 5大論理スキーマ全体図</a></li>
+        <li><a href="#ddl-control-plane">2. Control Plane (テナント管理) DDL</a></li>
+        <li><a href="#ddl-industry-master">3. 同梱初期マスタ (地理/職種/労基/派遣法)</a></li>
+        <li><a href="#ddl-contracts-finance">4. 3者間契約・抵触日・債権債務 DDL</a></li>
+        <li><a href="#seed-data-catalog">5. 標準同梱初期データ・シード一覧</a></li>
+        <li><a href="#pitr-and-operations">6. 4-Way PITR 復旧 &amp; 必須運用基盤</a></li>
+        <li><a href="#azd-bicep-deployment-stacks">7. Bicep + azd &amp; 動的テナント管理</a></li>
+        <li><a href="#saas-ops-and-azure-portal">8. SaaS事業者運用 &amp; Azureポータル監視</a></li>
+      </ul>
+      <p class="sidebar-title">他の設計分冊へ移動</p>
+      <ul class="sidebar-nav">
+        <li><a href="05-ui-ux-and-extensibility.html">← 05. UI/UXモック &amp; プラグイン</a></li>
+        <li><a href="index.html">→ 00. 全体統括ポータルへ戻る</a></li>
+        <li><a href="../implementation-plan/index.html">→ 実装プラン &amp; フェーズゲート</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Requirement 10 &amp; Essential Operations Deep-Dive</div>
+        <h1>Vol.6: SaaS テナント管理・業務データモデル・人材派遣業共通初期データ（地理・職種・労働法・契約・債権債務）完全仕様</h1>
+        <p>
+          SaaS事業者がフレームワークをデプロイした初日から人材派遣業務を稼働できるよう、標準同梱する5つのデータベーススキーマ（DDL）と、日本の労働基準法・労働者派遣法・3者間契約・売掛/買掛（未払給与）管理の初期データを定義します。
+        </p>
+      </section>
+
+      <!-- 1. Schema ERD -->
+      <section id="schema-architecture" class="section-card">
+        <div class="section-header">
+          <h2>1. 5大論理スキーマ境界とエンティティ関連図</h2>
+          <span class="req-tag rose">Requirement 10 — Comprehensive Data Architecture</span>
+        </div>
+        <div class="diagram-frame">
+          <img src="diagrams/08-data-model-erd.svg" alt="Full Data Model ERD" />
+          <div class="diagram-caption">
+            <span>図8: `saas_control`, `industry_master`, `pii_vault`, `matching_core`, `contract_finance` の5大スキーマ構成</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Control Plane DDL -->
+      <section id="ddl-control-plane" class="section-card">
+        <div class="section-header">
+          <h2>2. SaaS テナント管理用データモデル (`saas_control` スキーマ)</h2>
+          <span class="req-tag indigo">SaaS Provider Control Plane</span>
+        </div>
+        <pre><code>-- ============================================================================
+-- 1. SaaS事業者用 Control Plane スキーマ (saas_control)
+-- ============================================================================
+CREATE SCHEMA IF NOT EXISTS saas_control;
+
+CREATE TABLE saas_control.tenants (
+    tenant_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_slug             TEXT NOT NULL UNIQUE,
+    company_legal_name      TEXT NOT NULL,
+    -- 労働者派遣事業許可番号 (例: 派13-300001)
+    dispatch_license_no     TEXT NOT NULL,
+    license_valid_until     DATE NOT NULL,
+    plan_tier               TEXT NOT NULL CHECK (plan_tier IN ('standard', 'enterprise_stamp')),
+    status                  TEXT NOT NULL CHECK (status IN ('provisioning', 'active', 'migrating', 'suspended')),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Shared RLS と Deployment Stamps を切り替え・フェンシングする配置カタログ
+CREATE TABLE saas_control.tenant_placements (
+    tenant_id               UUID PRIMARY KEY REFERENCES saas_control.tenants(tenant_id),
+    isolation_mode          TEXT NOT NULL CHECK (isolation_mode IN ('shared_rls', 'deployment_stamp')),
+    -- マイグレーション時に単調増加し、古いワーカーからの書き込みを遮断する Fencing Token
+    placement_generation    BIGINT NOT NULL DEFAULT 1 CHECK (placement_generation &gt;= 1),
+    horizondb_writer_host   TEXT NOT NULL,
+    horizondb_reader_host   TEXT NOT NULL,
+    horizondb_database_name TEXT NOT NULL,
+    blob_account_url        TEXT NOT NULL,
+    blob_container_prefix   TEXT NOT NULL,
+    servicebus_namespace    TEXT NOT NULL,
+    keyvault_key_uri        TEXT NOT NULL,
+    entra_uami_client_id    UUID NOT NULL,
+    fabric_workspace_id     UUID,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- テナント内ロール・支店スコープ・PII開示予算管理テーブル
+CREATE TABLE saas_control.tenant_user_roles (
+    tenant_id               UUID NOT NULL REFERENCES saas_control.tenants(tenant_id),
+    user_id                 UUID NOT NULL,
+    entra_object_id         UUID NOT NULL,
+    role_code               TEXT NOT NULL CHECK (role_code IN (
+                                'tenant_operator',        -- マッチング担当者
+                                'tenant_branch_manager',  -- 支店責任者
+                                'tenant_security_admin',  -- セキュリティ管理者 (PII復号不可)
+                                'tenant_finance',         -- 契約・債権債務担当
+                                'tenant_analyst'          -- BI/Copilot分析担当 (統計のみ)
+                            )),
+    assigned_branch_ids     UUID[] NOT NULL DEFAULT '{}',
+    pii_quota_per_15m       INT NOT NULL DEFAULT 15,
+    pii_quota_per_24h       INT NOT NULL DEFAULT 60,
+    is_active               BOOLEAN NOT NULL DEFAULT TRUE,
+    PRIMARY KEY (tenant_id, user_id)
+);</code></pre>
+      </section>
+
+      <!-- 3. Bundled Master Data DDL -->
+      <section id="ddl-industry-master" class="section-card">
+        <div class="section-header">
+          <h2>3. 人材派遣業で共通に必要な初期マスタデータ (`industry_master` スキーマ)</h2>
+          <span class="req-tag emerald">Bundled Industry Master Data</span>
+        </div>
+        <pre><code>-- ============================================================================
+-- 2. 人材派遣業界 共通初期データスキーマ (industry_master : 全テナント共有Read-Only)
+-- ============================================================================
+CREATE SCHEMA IF NOT EXISTS industry_master;
+
+-- (A) 地理・住所・地域別最低賃金マスタ (JIS X 0401 / 0402 準拠)
+CREATE TABLE industry_master.m_jis_prefectures (
+    pref_cd                 CHAR(2) PRIMARY KEY, -- '01'(北海道) .. '47'(沖縄)
+    pref_name               TEXT NOT NULL,
+    region_block            TEXT NOT NULL,
+    current_min_hourly_wage INT NOT NULL,        -- 地域別最低賃金 (円)
+    min_wage_effective_date DATE NOT NULL
+);
+
+CREATE TABLE industry_master.m_jis_municipalities (
+    municipality_cd         CHAR(5) PRIMARY KEY, -- JIS 5桁市区町村コード
+    pref_cd                 CHAR(2) NOT NULL REFERENCES industry_master.m_jis_prefectures(pref_cd),
+    municipality_name       TEXT NOT NULL,
+    centroid_geom           geometry(Point, 4326) NOT NULL
+);
+
+-- (B) 全国鉄道駅・路線・駅間所要時間マトリクス (Pythonインメモリ経路探索を置き換える核)
+CREATE TABLE industry_master.m_rail_stations (
+    station_cd              TEXT PRIMARY KEY,
+    station_name            TEXT NOT NULL,
+    line_name               TEXT NOT NULL,
+    operator_name           TEXT NOT NULL,
+    municipality_cd         CHAR(5) NOT NULL REFERENCES industry_master.m_jis_municipalities(municipality_cd),
+    station_geom            geometry(Point, 4326) NOT NULL
+);
+CREATE INDEX idx_rail_stations_geom ON industry_master.m_rail_stations USING GIST (station_geom);
+
+CREATE TABLE industry_master.m_station_travel_matrix (
+    from_station_cd         TEXT NOT NULL REFERENCES industry_master.m_rail_stations(station_cd),
+    to_station_cd           TEXT NOT NULL REFERENCES industry_master.m_rail_stations(station_cd),
+    travel_minutes          SMALLINT NOT NULL,
+    transfer_count          SMALLINT NOT NULL,
+    estimated_monthly_pass  INT NOT NULL,
+    PRIMARY KEY (from_station_cd, to_station_cd)
+);
+
+-- (C) 厚生労働省編職業分類 &amp; 労働者派遣事業報告区分・禁止業務マスタ
+CREATE TABLE industry_master.m_mhlw_occupations (
+    occupation_cd           TEXT PRIMARY KEY,    -- 例: 'C-25-01' (一般事務・経理事務)
+    major_category_name     TEXT NOT NULL,
+    middle_category_name    TEXT NOT NULL,
+    minor_category_name     TEXT NOT NULL,
+    -- 労働者派遣法第4条 禁止業務フラグ (港湾運送・建設・警備・医療一部)
+    is_dispatch_prohibited  BOOLEAN NOT NULL DEFAULT FALSE,
+    -- 日雇派遣 (30日以内) 例外許容19業務該当フラグ (政令第4条第1項: ソフトウェア開発、機械設計、事務用機器操作、通訳翻訳等)
+    is_day_dispatch_exempt  BOOLEAN NOT NULL DEFAULT FALSE,
+    -- 労使協定方式 (同種の業務に従事する一般労働者の平均的な賃金) 基準時給
+    agreement_std_hourly_yen INT NOT NULL
+);
+
+-- (D) 労働基準法・労働者派遣法 ルールパラメータマスタ
+CREATE TABLE industry_master.m_labor_law_rules (
+    rule_code               TEXT PRIMARY KEY,
+    law_category            TEXT NOT NULL CHECK (law_category IN ('labor_standards_act', 'worker_dispatching_act')),
+    rule_title              TEXT NOT NULL,
+    rule_params_json        JSONB NOT NULL,
+    effective_from          DATE NOT NULL,
+    description             TEXT NOT NULL
+);</code></pre>
+      </section>
+
+      <!-- 4. 3-Party Contracts & AR/AP Finance DDL -->
+      <section id="ddl-contracts-finance" class="section-card">
+        <div class="section-header">
+          <h2>4. 3者間契約（基本・個別・雇用）・抵触日管理・債権債務（売掛/買掛/未払給与）DDL</h2>
+          <span class="req-tag rose">Contracts, Conflict Dates &amp; AR/AP Ledger</span>
+        </div>
+        <p>
+          人材派遣業務では、<strong>「派遣元（テナント）↔ 派遣先企業」の労働者派遣契約（基本契約＋個別契約）</strong>と、<strong>「派遣元（テナント）↔ 派遣スタッフ」の雇用契約（就業条件明示書）</strong>という<strong>3者間関係</strong>が法的に厳密に定められています。また、勤怠承認に伴って派遣先に対する<strong>売掛債権（Accounts Receivable）</strong>と、スタッフに対する<strong>未払給与債務・預り源泉税・社会保険料債務（Accounts Payable / Accrued Payroll）</strong>が同時発生します。
+        </p>
+
+        <pre><code>-- ============================================================================
+-- 3. 3者間契約・抵触日・債権債務スキーマ (contract_finance)
+-- ============================================================================
+CREATE SCHEMA IF NOT EXISTS contract_finance;
+
+-- (1) 派遣先企業 &amp; 事業所単位抵触日管理
+CREATE TABLE contract_finance.client_workplaces (
+    tenant_id               UUID NOT NULL,
+    workplace_id            UUID NOT NULL DEFAULT gen_random_uuid(),
+    client_company_id       UUID NOT NULL,
+    workplace_name          TEXT NOT NULL,
+    municipality_cd         CHAR(5) NOT NULL,
+    -- 派遣法第40条の2: 事業所単位の期間制限 (原則3年) の抵触日
+    office_conflict_date    DATE NOT NULL,
+    union_opinion_heard_at  DATE, -- 過半数労働組合等の意見聴取による延長日
+    credit_limit_yen        BIGINT NOT NULL DEFAULT 10000000,
+    closing_day             SMALLINT NOT NULL DEFAULT 31, -- 31=月末締
+    payment_month_offset    SMALLINT NOT NULL DEFAULT 1,  -- 1=翌月
+    payment_day             SMALLINT NOT NULL DEFAULT 31, -- 31=末日払
+    PRIMARY KEY (tenant_id, workplace_id)
+);
+
+-- (2) 個人単位（同一組織単位：課・グループ）の3年抵触日管理台帳
+CREATE TABLE contract_finance.staff_org_unit_tenures (
+    tenant_id                   UUID NOT NULL,
+    staff_id                    UUID NOT NULL,
+    workplace_id                UUID NOT NULL,
+    org_unit_id                 UUID NOT NULL, -- 「〇〇部〇〇課」単位
+    org_unit_name               TEXT NOT NULL,
+    first_dispatch_start_date   DATE NOT NULL,
+    -- 派遣法第40条の3: 同一組織単位における個人単位期間制限 (3年) の抵触日
+    individual_conflict_date    DATE NOT NULL,
+    cooling_period_reset_date   DATE,          -- 3ヶ月超の空白期間によるリセット判定用
+    is_indefinite_employment    BOOLEAN NOT NULL DEFAULT FALSE, -- 無期雇用派遣スタッフは期間制限対象外
+    PRIMARY KEY (tenant_id, staff_id, org_unit_id)
+);
+
+-- (3) 労働者派遣個別契約書 (派遣法第26条 法定16項目完全準拠)
+CREATE TABLE contract_finance.individual_dispatch_contracts (
+    tenant_id                   UUID NOT NULL,
+    contract_id                 UUID NOT NULL DEFAULT gen_random_uuid(),
+    workplace_id                UUID NOT NULL,
+    org_unit_id                 UUID NOT NULL,
+    order_id                    UUID NOT NULL,
+    -- 法定項目: 業務内容、組織単位、就業場所、指揮命令者、派遣元責任者、派遣先責任者、苦情処理申出先、
+    -- 派遣期間、就業日・時間・休憩、安全衛生、時間外上限、福利厚生施設利用、派遣終了時の措置等
+    statutory_16_items_json     JSONB NOT NULL,
+    start_date                  DATE NOT NULL,
+    end_date                    DATE NOT NULL,
+    hourly_bill_rate_yen        INT NOT NULL,      -- 派遣料金単価 (税抜)
+    overtime_bill_rate_yen      INT NOT NULL,      -- 時間外割増請求単価
+    contract_status             TEXT NOT NULL CHECK (contract_status IN ('draft', 'active', 'completed', 'terminated')),
+    signed_document_blob_uri    TEXT,
+    PRIMARY KEY (tenant_id, contract_id),
+    CONSTRAINT chk_valid_dispatch_period CHECK (end_date &gt;= start_date)
+);
+
+-- (4) 派遣スタッフ雇用契約 &amp; 就業条件明示書 (派遣法第34条 / 労基法第15条)
+CREATE TABLE contract_finance.employment_contracts (
+    tenant_id                   UUID NOT NULL,
+    employment_contract_id      UUID NOT NULL DEFAULT gen_random_uuid(),
+    dispatch_contract_id        UUID NOT NULL,
+    staff_id                    UUID NOT NULL,
+    employment_type             TEXT NOT NULL CHECK (employment_type IN ('fixed_term_dispatch', 'indefinite_dispatch')),
+    hourly_pay_rate_yen         INT NOT NULL,      -- 基本時給
+    overtime_pay_rate_yen       INT NOT NULL,      -- 法定時間外割増時給 (>= 1.25倍)
+    late_night_pay_rate_yen     INT NOT NULL,      -- 深夜割増時給 (>= 1.25倍)
+    holiday_pay_rate_yen        INT NOT NULL,      -- 法定休日割増時給 (>= 1.35倍)
+    commute_allowance_daily_yen INT NOT NULL DEFAULT 0,
+    working_conditions_json     JSONB NOT NULL,
+    PRIMARY KEY (tenant_id, employment_contract_id)
+);
+
+-- (5) 債権台帳 (Accounts Receivable: 派遣先への請求・売掛金消込)
+CREATE TABLE contract_finance.ar_receivable_ledger (
+    tenant_id                   UUID NOT NULL,
+    receivable_id               UUID NOT NULL DEFAULT gen_random_uuid(),
+    workplace_id                UUID NOT NULL,
+    billing_year_month          CHAR(7) NOT NULL,  -- '2026-04'
+    qualified_invoice_no        TEXT NOT NULL,     -- 適格請求書発行事業者登録番号 (T+13桁)
+    subtotal_excl_tax_yen       BIGINT NOT NULL,
+    consumption_tax_10pct_yen   BIGINT NOT NULL,
+    total_billed_yen            BIGINT NOT NULL,
+    paid_reconciled_yen         BIGINT NOT NULL DEFAULT 0,
+    due_date                    DATE NOT NULL,
+    status                      TEXT NOT NULL CHECK (status IN ('invoiced', 'partially_paid', 'paid', 'overdue')),
+    PRIMARY KEY (tenant_id, receivable_id),
+    CONSTRAINT chk_ar_math CHECK (total_billed_yen = subtotal_excl_tax_yen + consumption_tax_10pct_yen)
+);
+
+-- (6) 債務台帳 (Accounts Payable: スタッフ給与債務・前払消込・源泉税・社会保険料)
+CREATE TABLE contract_finance.ap_payroll_obligations (
+    tenant_id                   UUID NOT NULL,
+    obligation_id               UUID NOT NULL DEFAULT gen_random_uuid(),
+    staff_id                    UUID NOT NULL,
+    work_year_month             CHAR(7) NOT NULL,
+    gross_wage_yen              BIGINT NOT NULL,   -- 総支給額 (基本給+残業+交通費+有給)
+    advance_payout_deducted_yen BIGINT NOT NULL DEFAULT 0, -- 週払い/前払い既払控除額
+    withholding_income_tax_yen  BIGINT NOT NULL,   -- 預り源泉所得税
+    resident_tax_yen            BIGINT NOT NULL DEFAULT 0, -- 預り住民税
+    social_insurance_staff_yen  BIGINT NOT NULL,   -- 社会保険料・雇用保険料 本人負担分
+    social_insurance_employer_yen BIGINT NOT NULL, -- 法定福利費 (事業主負担債務)
+    net_payable_to_staff_yen    BIGINT NOT NULL,   -- 差引振込債務額
+    pay_due_date                DATE NOT NULL,
+    status                      TEXT NOT NULL CHECK (status IN ('accrued', 'scheduled', 'paid')),
+    PRIMARY KEY (tenant_id, obligation_id),
+    CONSTRAINT chk_ap_net_balance CHECK (
+        net_payable_to_staff_yen = gross_wage_yen
+            - advance_payout_deducted_yen
+            - withholding_income_tax_yen
+            - resident_tax_yen
+            - social_insurance_staff_yen
+    )
+);</code></pre>
+      </section>
+
+      <!-- 5. Seed Data Catalog -->
+      <section id="seed-data-catalog" class="section-card">
+        <div class="section-header">
+          <h2>5. フレームワーク標準同梱シードデータ一覧 (`db/seeds/industry_master/`)</h2>
+          <span class="req-tag emerald">Ready-to-Use Seed Packages</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>シードファイル名</th>
+                <th>同梱レコード内容</th>
+                <th>件数規模・更新サイクル</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>01_jis_geography_and_min_wages.sql</code></td>
+                <td>全国47都道府県・約1,900市区町村コード・PostGIS代表座標・都道府県別最低賃金（毎年10月改定履歴対応）</td>
+                <td>約 1,950 行 (年1回改定パッチ同梱)</td>
+              </tr>
+              <tr>
+                <td><code>02_rail_stations_and_travel_matrix.sql</code></td>
+                <td>全国鉄道駅・路線マスタ、および主要都市圏（首都圏・関西圏・中京圏・福岡・札幌・仙台・広島）駅間所要時間・乗換回数マトリクス</td>
+                <td>駅 約 9,500 行 / 到達ペア 約 450,000 行</td>
+              </tr>
+              <tr>
+                <td><code>03_mhlw_occupations_and_skills.sql</code></td>
+                <td>厚生労働省編職業分類、派遣事業報告区分、禁止業務フラグ、日雇派遣例外19業務フラグ、標準スキル・国家資格辞書、Apache AGE スキル包含エッジ</td>
+                <td>職種 420 区分 / スキル・資格 3,200 語</td>
+              </tr>
+              <tr>
+                <td><code>04_labor_and_dispatch_law_rules.sql</code></td>
+                <td>労基法第32条（法定労働時間）、第34条（休憩）、第36条（時間外上限月45h/年360h）、第37条（割増率25%/50%/35%）、派遣法第35条の4（日雇派遣原則禁止・例外要件）、第40条の2/3（事業所・個人単位3年抵触日）、第40条の9（離職後1年以内元の勤務先派遣禁止）</td>
+                <td>法定ルール 48 定義 (Lean 4 仕様と1対1対応)</td>
+              </tr>
+              <tr>
+                <td><code>05_contracts_and_chart_of_accounts.sql</code></td>
+                <td>労働者派遣基本契約・個別契約（法定16項目）・就業条件明示書・派遣先通知書・派遣元管理台帳テンプレート、人材派遣業向け標準勘定科目表・仕訳ルール・支払サイト定義</td>
+                <td>契約テンプレート 12 種 / 勘定科目・仕訳パターン 65 種</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 6. 4-Way PITR & Operations -->
+      <section id="pitr-and-operations" class="section-card">
+        <div class="section-header">
+          <h2>6. 4-Way PITR 災害復旧と本番運用ガバナンス</h2>
+          <span class="req-tag">Operational Excellence</span>
+        </div>
+        <p>
+          <code>rioriost/edi-sample</code> の運用設計を継承し、HorizonDB の Point-in-Time Recovery (PITR) 実行時には、単一DBのロールバックだけで終わらせず、<strong>① Control Plane (`tenant_placements`)、② HorizonDB (`matching_core` / `contract_finance` / `pg_durable`)、③ Azure Blob Storage (`signed_document_blob_uri`)、④ Microsoft Fabric OneLake Mirror</strong> の4者間でリコンシリエーションジョブを走らせます。万一 PITR 境界の前後で契約書PDFとDB行にズレが生じた場合は、自動的に <code>reconciliation_quarantine</code> キューへ隔離し、オペレーターおよびテナント管理者に再確認を促す安全設計とします。
+        </p>
+      </section>
+
+      <!-- 7. Bicep + azd and Azure Deployment Stacks for Dynamic Tenant Lifecycle -->
+      <section id="azd-bicep-deployment-stacks" class="section-card">
+        <div class="section-header">
+          <h2>7. Bicep + <code>azd</code> (<code>provision/deploy/up/down</code>) と動的テナント追加・削除の両立設計</h2>
+          <span class="req-tag indigo">Architecture Revision — 2-Tier Bicep &amp; Azure Deployment Stacks</span>
+        </div>
+        <p>
+          SaaSフレームワーク全体を <code>azure.yaml</code> と Bicep によって <code>azd provision</code> / <code>azd deploy</code> / <code>azd up</code> / <code>azd down</code> の単一コマンド体系で管理可能にしつつ、稼働後に SaaS事業者が各テナント（<code>shared_rls</code> / <code>deployment_stamp</code>）を CI/CD パイプライン外から動的に追加・削除しても<strong>ステートドリフトや孤児リソース（Orphaned Resources）が発生しない「2層 Bicep + Azure Deployment Stacks アーキテクチャ」</strong>を採用します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/09-azd-bicep-and-saas-ops.svg" alt="azd Bicep and SaaS Provider Operations Architecture" />
+          <div class="diagram-caption">
+            <span>図9: Bicep + azd によるプラットフォーム管理と Azure Deployment Stacks による動的テナント追加・削除・監視</span>
+            <a href="../implementation-plan/05-azd-bicep-and-saas-operations.html">実装プラン Vol.5 で完全な azure.yaml / Bicep モジュール定義を見る →</a>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="info-box primary">
+            <h4>Tier 1: プラットフォーム基盤層 (<code>azd</code> 直接管理)</h4>
+            <ul>
+              <li><strong>対象:</strong> Control Plane RG (<code>rg-staffmatch-control-{env}</code>)、Shared Pool RG (<code>rg-staffmatch-shared-{env}</code>)、監視基盤（Log Analytics / Managed Grafana / Workbooks / Sentinel）、Container Apps Environment。</li>
+              <li><strong>Template Specs 登録:</strong> <code>azd provision</code> 時に、個別テナント配備用の Bicep をコンパイルした <code>Microsoft.Resources/templateSpecs</code>（<code>ts-tenant-shared-rls</code> および <code>ts-tenant-deployment-stamp</code>）を Control Plane RG に自動登録します。</li>
+              <li><strong>クリーンな <code>azd down</code>:</strong> <code>azure.yaml</code> の <code>predown</code> フックが全テナントの Deployment Stack (<code>stack-rls-*</code> / <code>stack-stamp-*</code>) を逆順回収・Key Vault 論理削除パージした後に基盤RGを削除するため、<code>azd down --force --purge</code> が常に1回で成功します。</li>
+            </ul>
+          </div>
+          <div class="info-box purple">
+            <h4>Tier 2: 動的テナント層 (<code>Deployment Stacks</code> 管理)</h4>
+            <ul>
+              <li><strong>テナント追加 (Onboarding):</strong> SaaS Control Plane の <code>pg_durable</code> ワークフローが ARM API を呼び出し、Template Spec を参照する <code>Microsoft.Resources/deploymentStacks</code> をテナント単位で作成します。</li>
+              <li><strong>誤削除防止ロック (<code>denySettings</code>):</strong> 稼働中テナントの Deployment Stack には <code>denySettings.mode = 'denyDelete'</code> を設定し、Azureポータル上でのオペミスによる個別リソース削除を防止します。</li>
+              <li><strong>テナント削除 (Offboarding):</strong> 解約・法定保存期間満了時は、Control Plane から Deployment Stack 自体を <code>actionOnUnmanage: deleteAll</code> で削除することで、専用RG・HorizonDB・Private Endpoint・Key Vault 鍵まで漏れなく原子的に回収します。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. SaaS Provider Operations & Azure Portal / Sentinel Monitoring -->
+      <section id="saas-ops-and-azure-portal" class="section-card">
+        <div class="section-header">
+          <h2>8. SaaS事業者によるテナントライフサイクル管理と Azureポータル / プラットフォーム監視</h2>
+          <span class="req-tag emerald">Architecture Revision — SaaS Admin Portal &amp; Azure Native Observability</span>
+        </div>
+        <p>
+          SaaS事業者は「テナント内の個人情報（PII）には一切アクセスできない（Zero-Trust）」という原則を維持したまま、<strong>① プラットフォーム同梱の SaaS Control Plane Admin Portal（Web UI / CLI）</strong> と <strong>② Azureポータル標準機能（Azure Monitor Workbooks / Managed Grafana / Microsoft Sentinel / Deployment Stacks ブレード）</strong> の双方から、テナントの追加・削除、性能ボトルネック、セキュリティインシデントを一元監視・制御できます。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>運用カテゴリ</th>
+                <th>SaaS Control Plane Admin Portal (プラットフォーム提供ツール)</th>
+                <th>Azureポータル / Azure Native 監視ツール (Bicep自動配備)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① テナントの追加・削除・分離方式移行</strong></td>
+                <td>
+                  ・テナント追加ウィザード（<code>shared_rls</code> / <code>deployment_stamp</code> 選択、リージョン、初期クォータ、有効Wasmプラグイン指定）<br/>
+                  ・無停止テナント昇格ボタン（RLS → Stamp への論理レプリケーション同期＋<code>placement_generation</code> アトミック切替）<br/>
+                  ・緊急隔離（Quarantine）および解約時の Crypto-Shredding 実行・削除証明書発行
+                </td>
+                <td>
+                  ・Azure Portal の <strong>Deployment Stacks ブレード</strong> で全テナントのプロビジョニング状態・管理対象リソース一覧・ロック状態を直接確認<br/>
+                  ・<strong>Azure Resource Graph</strong> クエリ（<code>tags['saas:tenantId']</code>）による全サブスクリプション横断のテナントリソース棚卸し
+                </td>
+              </tr>
+              <tr>
+                <td><strong>② 性能監視 &amp; Noisy Neighbor 対策</strong></td>
+                <td>
+                  ・テナント別のリクエストレート・Solver並列度上限（Fair-Share Quota）のリアルタイムスライダー調整<br/>
+                  ・高負荷テナントに対する「Deployment Stamp への分離推奨アラート」表示
+                </td>
+                <td>
+                  ・<strong>Azure Monitor Workbook「HorizonDB &amp; Solver Performance」</strong>: DiskANN ベクトル検索 p95/p99、連結成分サイズ別 MCMF 求解時間、<code>pg_durable</code> キュー滞留、Read Replica レプリケーション遅延を可視化<br/>
+                  ・<strong>Azure Managed Grafana</strong> による OpenTelemetry 分散トレース（BFF → Rust Solver → Wasm Fuel → HorizonDB）のドリルダウン分析
+                </td>
+              </tr>
+              <tr>
+                <td><strong>③ セキュリティ監視 &amp; PII大量窃取阻止</strong></td>
+                <td>
+                  ・テナント別の PII Token Bucket 消費ヒートマップ（個人名は非表示、オペレーターIDと件数のみ）<br/>
+                  ・不審なアクセスパターンを示したオペレーターIDの即時セッション強制失効（Freeze）操作
+                </td>
+                <td>
+                  ・<strong>Azure Monitor Workbook「PII Vault &amp; RLS Security SOC」</strong>: <code>ERRCODE 54000</code>（Token Bucket上限遮断）および <code>ERRCODE 42501</code>（RLS/職務分掌違反試行）のリアルタイム検知<br/>
+                  ・<strong>Microsoft Sentinel Analytics Rules &amp; Logic Apps SOAR</strong>: 15分15件超過や他支店・他テナントへの不正プローブ検知時に自動で High Incident を起票し、3秒以内に Entra ID リフレッシュトークン取消＋隔離テーブル登録を自動実行
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p><a href="05-ui-ux-and-extensibility.html">← Vol.5 マルチデバイスUI実機モック &amp; Wasmプラグイン</a> | <a href="index.html">↑ 00. 全体統括ポータルへ戻る</a> | <a href="../implementation-plan/index.html">→ マルチエージェント実装プランへ進む</a></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

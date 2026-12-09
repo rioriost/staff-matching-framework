@@ -1,0 +1,25 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## Staff Matching SaaS Control Plane — Azure HorizonDB & Multi-Tenant Operations\nMonitors Shared Pool (FORCE RLS) vs Dedicated Deployment Stamp tenants, DiskANN vector recall latency, MCMF global matching throughput, and PII velocity guard."
+      },
+      "name": "header-section"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "ContainerAppConsoleLogs_CL\n| where TimeGenerated > ago(24h)\n| extend Parsed = parse_json(Log_s)\n| where isnotnull(Parsed.metric_type)\n| summarize P95_Latency_Ms = percentile(todouble(Parsed.elapsed_ms), 95), Requests = count() by tostring(Parsed.tenant_id), tostring(Parsed.isolation_mode), tostring(Parsed.metric_type)",
+        "size": 0,
+        "title": "Tenant Latency P95 by Isolation Mode (SharedPoolRls vs DeploymentStamp)",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "tenant-latency-kql"
+    }
+  ],
+  "isLocked": false
+}

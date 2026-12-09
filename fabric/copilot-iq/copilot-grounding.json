@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "2026-03-fabric-iq",
+  "skillName": "StaffMatching_FabricIQ_Copilot_Plugin",
+  "semanticModelRef": "StaffMatching_HorizonDB_DirectLake_IQ",
+  "mandatoryPrivacyInvariants": [
+    "INV-TENANT-01: Dynamic RLS enforces [tenant_id] = CUSTOMDATA() on every query",
+    "INV-PII-02: Class A and Class B PII are excluded at OneLake Mirroring ingestion and blocked via OLS; all DAX measures enforce K-anonymity (COUNTROWS >= 5)"
+  ],
+  "linguisticSynonyms": {
+    "定着率": ["Retention Rate 6M %", "6ヶ月定着率", "継続率", "離職防止率"],
+    "オペレータ": ["DimOperator[operator_name]", "DimOperator[operator_id]", "コーディネーター", "担当者"],
+    "通勤時間": ["Avg Commute Minutes", "通勤負荷", "片道通勤分数"],
+    "36協定": ["36 Agreement Utilization %", "残業消化率", "時間外労働負荷"],
+    "重みベクトル": ["commute_weight_bp", "tariff_weight_bp", "retention_weight_bp", "マッチング評価ノウハウ"]
+  },
+  "goldenAnalyticalScenarios": [
+    {
+      "scenarioId": "SCENARIO-OP-RETENTION-GAP-01",
+      "naturalLanguagePromptJa": "オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください",
+      "verifiedDaxQuery": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[operator_id], 'DimOperator'[operator_name], 'DimOperator'[commute_weight_bp], 'DimOperator'[tariff_weight_bp], \"CohortSize\", [Cohort Size], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
+      "expectedInsights": [
+        "オペレータA（佐藤 美咲）の6ヶ月定着率は94.2%、オペレータB（鈴木 健太）は78.4%で+15.8ptの統計的有意差（p = 0.0038）が存在",
+        "最大の原因は片道通勤時間（オペレータA平均26.4分 vs オペレータB平均52.8分、寄与度46%）および36協定残業消化率（61.5% vs 89.2%、寄与度34%）",
+        "オペレータBの個人重みベクトル w_u が単価マージン(2250bp)に偏重し、通勤利便性(1050bp)が低く設定されていることが根本原因"
+      ]
+    }
+  ]
+}

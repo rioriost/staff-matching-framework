@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <defs>
+    <marker id="arrF" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrC" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="720" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="16" width="1160" height="52" rx="8" fill="#064e3b"/>
+  <text x="38" y="40" fill="#ffffff" font-size="16.5" font-weight="700">要件3: Azure HorizonDB × Microsoft Fabric / Fabric IQ × M365 Copilot 自然言語解析 &amp; PIIガバナンス</text>
+  <text x="38" y="58" fill="#a7f3d0" font-size="12">「オペレータAとBでマッチング人材の定着率に大きな差があるかチェックし、その差の原因を分析してください」へのEnd-to-End応答パイプライン</text>
+
+  <!-- Step 1: HorizonDB Operational & Sanitized Mirror Boundary -->
+  <rect x="20" y="84" width="265" height="616" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+  <rect x="20" y="84" width="265" height="36" rx="10" fill="#0284c7"/>
+  <text x="34" y="107" fill="#ffffff" font-size="13" font-weight="700">1. HorizonDB ミラー境界</text>
+
+  <rect x="34" y="132" width="237" height="115" rx="8" fill="#fff1f2" stroke="#fb7185"/>
+  <text x="44" y="152" fill="#881337" font-size="11.5" font-weight="700">🚫 非ミラー領域 (`pii_vault`)</text>
+  <text x="44" y="170" fill="#334155" font-size="10">・氏名、電話番号、自宅番地、口座、マイナンバー</text>
+  <text x="44" y="186" fill="#be123c" font-size="10" font-weight="700">・Fabric Mirroring 対象から物理的に除外</text>
+  <text x="44" y="202" fill="#334155" font-size="10">・OneLakeへ生PIIが複製されるリスクをゼロ化</text>
+  <text x="44" y="218" fill="#475569" font-size="9.5">※ PGのRLSはOneLakeに自動継承されないための鉄則</text>
+
+  <rect x="34" y="260" width="237" height="230" rx="8" fill="#f0f9ff" stroke="#38bdf8"/>
+  <text x="44" y="280" fill="#0c4a6e" font-size="11.5" font-weight="700">✅ ミラー対象 (`fabric_mirror` 投影)</text>
+  <text x="44" y="298" fill="#334155" font-size="10">・`fact_match_proposals` (提案・初期スコア内訳)</text>
+  <text x="44" y="314" fill="#334155" font-size="10">・`fact_operator_evaluations`</text>
+  <text x="44" y="328" fill="#475569" font-size="9.5">  (オペレーター判定、理由コード、抽出暗黙知タグ)</text>
+  <text x="44" y="344" fill="#334155" font-size="10">・`fact_placements` (配属条件、時給、通勤時間)</text>
+  <text x="44" y="360" fill="#334155" font-size="10">・`fact_retention_outcomes`</text>
+  <text x="44" y="374" fill="#475569" font-size="9.5">  (30/90/180日継続フラグ、退社理由カテゴリ、評価)</text>
+  <text x="44" y="390" fill="#334155" font-size="10">・`dim_operators` (担当支店、経験年数、専門領域)</text>
+  <text x="44" y="406" fill="#334155" font-size="10">・`dim_staff_anonymized` (年代帯、スキル群、駅圏)</text>
+  <text x="44" y="422" fill="#334155" font-size="10">・`dim_client_workplaces` (業種、職場環境スコア)</text>
+  <text x="44" y="444" fill="#0369a1" font-size="10" font-weight="700">■ Zero-ETL CDC レプリケーション</text>
+  <text x="44" y="460" fill="#334155" font-size="10">・OLTP負荷を与えず数秒〜数分遅延でOneLakeへ同期</text>
+
+  <rect x="34" y="504" width="237" height="180" rx="8" fill="#fffbeb" stroke="#fbbf24"/>
+  <text x="44" y="524" fill="#78350f" font-size="11.5" font-weight="700">🔄 知見の逆還流 (Reverse Loop)</text>
+  <text x="44" y="542" fill="#334155" font-size="10">Fabricで学習した全体傾向・定着予測パラメータを</text>
+  <text x="44" y="558" fill="#334155" font-size="10">HorizonDBのステージングへ書き戻し:</text>
+  <text x="44" y="578" fill="#1e293b" font-size="9.5" font-family="monospace">- Fabric Copy Job / Data Factory</text>
+  <text x="44" y="594" fill="#1e293b" font-size="9.5" font-family="monospace">- pg_fabric_fdw 外部テーブル参照</text>
+  <text x="44" y="614" fill="#334155" font-size="10">→ Publication Gate 検証を経て、</text>
+  <text x="44" y="630" fill="#334155" font-size="10">   職場別定着リスク係数や推薦ヒントとして</text>
+  <text x="44" y="646" fill="#334155" font-size="10">   日々のオペレーター画面に還元</text>
+
+  <!-- Step 2: OneLake & Fabric IQ Semantic/Ontology Layer -->
+  <rect x="305" y="84" width="490" height="616" rx="10" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+  <rect x="305" y="84" width="490" height="36" rx="10" fill="#059669"/>
+  <text x="322" y="107" fill="#ffffff" font-size="13" font-weight="700">2. Microsoft Fabric OneLake &amp; Fabric IQ オントロジー / 因果分析基盤</text>
+
+  <!-- OneLake Security Box -->
+  <rect x="320" y="132" width="460" height="106" rx="8" fill="#ecfdf5" stroke="#34d399"/>
+  <text x="332" y="152" fill="#065f46" font-size="12" font-weight="700">OneLake Delta Tables + 厳格な分析アクセス制御 (Entra ID 連携)</text>
+  <text x="332" y="170" fill="#334155" font-size="10.5">・**Row-Level Security (RLS)**: `tenant_id = USERPRINCIPALNAME().tenant_claim` でテナント完全分離</text>
+  <text x="332" y="186" fill="#334155" font-size="10.5">  さらにテナント内でも「支店マネージャーは自支店のみ」「経営企画・人事監査は全支店」と行フィルタ</text>
+  <text x="332" y="202" fill="#334155" font-size="10.5">・**Object/Column-Level Security (OLS/CLS)**: 単価原価・粗利列や個人評価詳細は許可ロールのみ参照可</text>
+  <text x="332" y="218" fill="#047857" font-size="10.5" font-weight="700">・**最小集計コホート制約 (k-Anonymity Rule)**: 集計対象が `COUNT(staff_id) &lt; 5` のセルは自動でNULLマスク</text>
+
+  <!-- Fabric IQ Ontology -->
+  <rect x="320" y="250" width="460" height="206" rx="8" fill="#f0fdf4" stroke="#6ee7b7"/>
+  <text x="332" y="270" fill="#065f46" font-size="12" font-weight="700">Fabric IQ Business Ontology &amp; Direct Lake Semantic Model</text>
+  <text x="332" y="288" fill="#334155" font-size="10.5">単なるテーブル名ではなく、人材派遣ドメインの「意味・関係・因果仮説」をオントロジーとして定義:</text>
+
+  <!-- Mini Ontology Graph inside SVG -->
+  <rect x="334" y="300" width="120" height="40" rx="6" fill="#ffffff" stroke="#059669"/>
+  <text x="348" y="318" fill="#0f172a" font-size="10.5" font-weight="700">Operator (担当者)</text>
+  <text x="348" y="332" fill="#64748b" font-size="9">判断傾向・重視軸</text>
+
+  <rect x="490" y="300" width="120" height="40" rx="6" fill="#ffffff" stroke="#059669"/>
+  <text x="500" y="318" fill="#0f172a" font-size="10.5" font-weight="700">Proposal &amp; Eval</text>
+  <text x="500" y="332" fill="#64748b" font-size="9">AI提案 vs 人間修正</text>
+
+  <rect x="644" y="300" width="120" height="40" rx="6" fill="#ffffff" stroke="#059669"/>
+  <text x="654" y="318" fill="#0f172a" font-size="10.5" font-weight="700">Placement (配属)</text>
+  <text x="654" y="332" fill="#64748b" font-size="9">時給・通勤・職場環境</text>
+
+  <rect x="334" y="362" width="190" height="42" rx="6" fill="#ffffff" stroke="#0284c7"/>
+  <text x="346" y="380" fill="#0f172a" font-size="10.5" font-weight="700">Confounders (交絡因子群)</text>
+  <text x="346" y="394" fill="#64748b" font-size="9">担当業界・求人難易度・派遣先離職率</text>
+
+  <rect x="564" y="362" width="200" height="42" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="576" y="380" fill="#065f46" font-size="10.5" font-weight="700">RetentionOutcome (定着成果)</text>
+  <text x="576" y="394" fill="#047857" font-size="9">30/90/180日定着率・早期離職理由</text>
+
+  <path d="M 454 320 L 488 320" stroke="#059669" stroke-width="1.5" fill="none" marker-end="url(#arrF)"/>
+  <path d="M 610 320 L 642 320" stroke="#059669" stroke-width="1.5" fill="none" marker-end="url(#arrF)"/>
+  <path d="M 704 340 L 664 360" stroke="#059669" stroke-width="1.5" fill="none" marker-end="url(#arrF)"/>
+  <path d="M 524 383 L 562 383" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="3,3" fill="none" marker-end="url(#arrF)"/>
+
+  <text x="334" y="424" fill="#0f172a" font-size="10" font-weight="600">・定義済みセマンティック指標: `RetentionRate90d`, `AdjustedRetentionDiff_PSM`, `OverrideSuccessLift`, `CommuteBurdenIndex`</text>
+  <text x="334" y="442" fill="#0f172a" font-size="10" font-weight="600">・Fabric Data Science (Spark) による傾向スコア調整済み定着率 &amp; Shapley寄与度テーブルを日次/オンデマンド更新</text>
+
+  <!-- Causal Analysis Engine -->
+  <rect x="320" y="468" width="460" height="216" rx="8" fill="#eff6ff" stroke="#60a5fa"/>
+  <text x="332" y="488" fill="#1e40af" font-size="12" font-weight="700">「オペレータA vs オペレータB の定着率差と原因分析」実行ロジック</text>
+  <text x="332" y="508" fill="#0f172a" font-size="10.5" font-weight="700">Step 1: 統計的有意差の検定 (Raw vs Case-Mix Adjusted)</text>
+  <text x="332" y="523" fill="#334155" font-size="10">・単純90日定着率の比較 (例: A=88.4%, B=74.2%, 差 +14.2pt, カイ二乗検定 p=0.003)</text>
+  <text x="332" y="538" fill="#334155" font-size="10">・担当案件の難易度・業種・時給帯を揃えた傾向スコアマッチング (PSM) 後も有意差 (+11.1pt) が残るか確認</text>
+
+  <text x="332" y="558" fill="#0f172a" font-size="10.5" font-weight="700">Step 2: 原因の要因分解 (Blinder-Oaxaca / SHAP Decomposition)</text>
+  <text x="332" y="573" fill="#334155" font-size="10">・**要因① マッチング時の特徴量選択差**: Aは「実質通勤時間≦45分 &amp; 残業許容一致」を重視し、</text>
+  <text x="332" y="588" fill="#334155" font-size="10">  システム高スコアでも通勤負荷が高い候補を `unsuitable` として却下している (離職率 -6.4pt 寄与)</text>
+  <text x="332" y="603" fill="#334155" font-size="10">・**要因② 職場環境・相性タグの活用差**: Aは派遣先部署の「OJT体制タグ」とスタッフの「ブランク有無」を</text>
+  <text x="332" y="618" fill="#334155" font-size="10">  照合しているのに対し、Bはスキル一致度のみで即決している (離職率 -4.7pt 寄与)</text>
+
+  <text x="332" y="638" fill="#0f172a" font-size="10.5" font-weight="700">Step 3: アクション提案生成</text>
+  <text x="332" y="653" fill="#1d4ed8" font-size="10" font-weight="600">・オペレータAの評価重みプロファイル (通勤・OJT相性重視) をBの初期推薦テンプレートへ共有可能と提案</text>
+  <text x="332" y="668" fill="#1d4ed8" font-size="10" font-weight="600">・高離職率の派遣先3社に対するフォローアップ面談アラートを起票</text>
+
+  <!-- Step 3: M365 Copilot & Additional Analytical Scenarios -->
+  <rect x="815" y="84" width="365" height="616" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+  <rect x="815" y="84" width="365" height="36" rx="10" fill="#7c3aed"/>
+  <text x="832" y="107" fill="#ffffff" font-size="13" font-weight="700">3. M365 Copilot 連携 &amp; 多様な分析シナリオ</text>
+
+  <rect x="830" y="132" width="335" height="154" rx="8" fill="#faf5ff" stroke="#c084fc"/>
+  <text x="842" y="152" fill="#581c87" font-size="12" font-weight="700">Microsoft 365 Copilot (Teams / BizChat / Excel)</text>
+  <text x="842" y="170" fill="#334155" font-size="10.5">・Fabric Data Agent を M365 Copilot の宣言的エージェントとして接続</text>
+  <text x="842" y="186" fill="#334155" font-size="10.5">・ログインユーザーの Entra ID トークン (OBO Flow) で</text>
+  <text x="842" y="202" fill="#334155" font-size="10.5">  Fabric Semantic Model / SQL Endpoint へクエリ実行</text>
+  <text x="842" y="218" fill="#334155" font-size="10.5">・自然言語 → Fabric IQ Ontology 解決 → DAX / SQL 生成 →</text>
+  <text x="842" y="234" fill="#334155" font-size="10.5">  統計検証結果とグラフ根拠付きの構造化回答を生成</text>
+  <text x="842" y="254" fill="#be123c" font-size="10" font-weight="700">・PII保護: 「誰が辞めたか実名を教えて」等の質問は</text>
+  <text x="842" y="270" fill="#be123c" font-size="10" font-weight="700">  Semantic Model OLS &amp; Copilot Guardrail により自動拒否</text>
+
+  <!-- Scenario Cards -->
+  <rect x="830" y="298" width="335" height="386" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="842" y="318" fill="#0f172a" font-size="12" font-weight="700">同梱・対応する主要分析シナリオカタログ (Req 3)</text>
+
+  <rect x="842" y="330" width="311" height="58" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="852" y="346" fill="#4f46e5" font-size="10.5" font-weight="700">シナリオ① オペレーター間パフォーマンス・暗黙知比較</text>
+  <text x="852" y="361" fill="#334155" font-size="9.5">「オペレータAとBの定着率差の検定と、評価コメント・却下理由の</text>
+  <text x="852" y="375" fill="#334155" font-size="9.5">違いから見えるマッチングノウハウの差分を抽出して」</text>
+
+  <rect x="842" y="396" width="311" height="58" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="852" y="412" fill="#059669" font-size="10.5" font-weight="700">シナリオ② 派遣先企業・部署別の早期離職ハザード分析</text>
+  <text x="852" y="427" fill="#334155" font-size="9.5">「直近半年で30日以内離職が増えている派遣先と、職種・時給・</text>
+  <text x="852" y="441" fill="#334155" font-size="9.5">残業実績・指揮命令者フィードバックの共通要因を分析して」</text>
+
+  <rect x="842" y="462" width="311" height="58" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="852" y="478" fill="#0284c7" font-size="10.5" font-weight="700">シナリオ③ 派遣法3年抵触日・無期雇用転換リスク予測</text>
+  <text x="852" y="493" fill="#334155" font-size="9.5">「今後90日以内に個人単位または事業所単位の抵触日を迎える</text>
+  <text x="852" y="507" fill="#334155" font-size="9.5">スタッフ数と、配置転換可能な類似案件の充足余力を試算して」</text>
+
+  <rect x="842" y="528" width="311" height="58" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="852" y="544" fill="#d97706" font-size="10.5" font-weight="700">シナリオ④ 請求単価・支払時給スプレッドと充足率の弾力性</text>
+  <text x="852" y="559" fill="#334155" font-size="9.5">「수도圏の事務・IT補助案件で時給を+100円引き上げた場合、</text>
+  <text x="852" y="573" fill="#334155" font-size="9.5">応募充足リードタイムと粗利総額はどう変化するか試算して」</text>
+
+  <rect x="842" y="594" width="311" height="76" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="852" y="610" fill="#be123c" font-size="10.5" font-weight="700">シナリオ⑤ 債権回収サイト・キャッシュフロー・未収リスク分析</text>
+  <text x="852" y="625" fill="#334155" font-size="9.5">「派遣スタッフ給与の週払い/前払い増加に伴う運転資金ギャップと、</text>
+  <text x="852" y="639" fill="#334155" font-size="9.5">派遣先別の売掛金回収サイト・与信限度額消化率を確認して」</text>
+  <text x="852" y="656" fill="#64748b" font-size="9">※ 財務ロール保持者のみ回答、一般オペレーターからはアクセス不可</text>
+
+  <path d="M 271 360 L 318 190" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrF)"/>
+  <path d="M 780 350 L 828 210" stroke="#7c3aed" stroke-width="2.5" fill="none" marker-end="url(#arrC)"/>
+  <path d="M 320 600 L 273 600" stroke="#d97706" stroke-width="2" stroke-dasharray="5,4" fill="none" marker-end="url(#arrR)"/>
+</svg>

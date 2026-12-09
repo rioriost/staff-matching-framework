@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>次世代人材派遣SaaSフレームワーク 初期設計書 (Azure HorizonDB GA対応版)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Architecture v2.0</span>
+        <span>Staff Matching SaaS Framework — Design Portal</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html" class="active">00. 全体統括・初期設計案</a>
+        <a href="01-horizondb-and-scalability.html">01. HorizonDB核 &amp; 性能基盤</a>
+        <a href="02-tenancy-security-and-lean4.html">02. Lean 4検証・分離・PII保護</a>
+        <a href="03-fabric-iq-and-bi.html">03. Fabric IQ &amp; M365 Copilot</a>
+        <a href="04-operator-learning-and-ai-assist.html">04. 評価学習 &amp; AIオペレータ支援</a>
+        <a href="05-ui-ux-and-extensibility.html">05. UI/UXモック &amp; プラグイン</a>
+        <a href="06-data-models-and-master-data.html">06. 同梱データモデル &amp; 運用設計</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">目次 (Index Sections)</p>
+      <ul class="sidebar-nav">
+        <li><a href="#roles-and-vision" class="current">0. ロール定義と再設計の背景</a></li>
+        <li><a href="#req1-horizondb">1. HorizonDBを核とした新基盤</a></li>
+        <li><a href="#req2-lean4-security">2. Lean 4形式検証・テナント分離・PII保護</a></li>
+        <li><a href="#req3-fabric-iq">3. Fabric IQ &amp; M365 Copilot解析</a></li>
+        <li><a href="#req4-feedback-learning">4. オペレーター評価フィードバック学習</a></li>
+        <li><a href="#req5-scalability">5. 大規模性能劣化を防ぐ言語・基盤</a></li>
+        <li><a href="#req6-headless-ui">6. UI/バックエンド分離 &amp; マルチデバイスUX</a></li>
+        <li><a href="#req7-extensibility">7. プラグイン・エクステンション拡張</a></li>
+        <li><a href="#req8-ai-assistance">8. AIによるオペレーター業務支援</a></li>
+        <li><a href="#req9-framework-essentials">9. フレームワーク必須検討項目 (追加提案)</a></li>
+        <li><a href="#req10-data-models">10. テナント管理・業務・業界共通初期データ</a></li>
+      </ul>
+      <p class="sidebar-title">詳細設計ドキュメント (6分冊)</p>
+      <ul class="sidebar-nav">
+        <li><a href="01-horizondb-and-scalability.html">Vol.1 HorizonDB核 &amp; Rust高並列基盤</a></li>
+        <li><a href="02-tenancy-security-and-lean4.html">Vol.2 Lean 4・Stamp/RLS・PII大量窃取防止</a></li>
+        <li><a href="03-fabric-iq-and-bi.html">Vol.3 Fabric IQ・M365 Copilot・因果分析</a></li>
+        <li><a href="04-operator-learning-and-ai-assist.html">Vol.4 オペレーター暗黙知学習 &amp; AI支援</a></li>
+        <li><a href="05-ui-ux-and-extensibility.html">Vol.5 マルチデバイスUI実機モック &amp; Wasm</a></li>
+        <li><a href="06-data-models-and-master-data.html">Vol.6 初期同梱マスタ・債権債務・PITR運用</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Azure HorizonDB GA × Rust × Lean 4 × Microsoft Fabric IQ</div>
+        <h1>次世代 人材派遣SaaSフレームワーク 設計初期案</h1>
+        <p>
+          先行実装（<code>rioriost/staff-matching</code>）の課題を抜本的に刷新し、<code>docs/2026_latest_db_capabilities.md</code> における <strong>Azure HorizonDB をアーキテクチャの核（Architectural Core）に据える設計思想</strong> と、<code>rioriost/edi-sample</code> で実証した <strong>Rust + Lean 4 形式検証 + 選択可能なマルチテナント分離（Shared RLS / Deployment Stamps）</strong> を統合した次世代フレームワークの設計書です。
+        </p>
+        <div class="hero-meta">
+          <div class="hero-pill"><strong>核となるDB:</strong> Azure HorizonDB (PG 17+ / DiskANN / AGE / BM25 / pg_durable / azure_ai)</div>
+          <div class="hero-pill"><strong>実装言語 &amp; 検証:</strong> Rust (Axum/Tonic/Rayon/Wasmtime) + Lean 4 + TLA+</div>
+          <div class="hero-pill"><strong>分析 &amp; AI対話:</strong> Microsoft Fabric Mirroring + Fabric IQ Ontology + M365 Copilot</div>
+          <div class="hero-pill"><strong>UI &amp; 拡張:</strong> Headless OpenAPI/GraphQL + PC/Tablet/Mobile Web + Wasm Plugins</div>
+        </div>
+      </section>
+
+      <!-- Deep-dive volume links -->
+      <div class="grid-3" style="margin-bottom: 28px;">
+        <a class="volume-card" href="01-horizondb-and-scalability.html">
+          <div>
+            <span class="req-tag">Vol. 01 (Req 1, 5)</span>
+            <h4>HorizonDB核 &amp; 大規模スケーラビリティ</h4>
+            <p>Eliminate/Consolidate/Retain/Govern原則、3つの整合性とPublication Gate、Rust連結成分分解＋並列ソルバ設計。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+        <a class="volume-card" href="02-tenancy-security-and-lean4.html">
+          <div>
+            <span class="req-tag indigo">Vol. 02 (Req 2)</span>
+            <h4>Lean 4 形式検証・テナント分離・PII保護</h4>
+            <p>Shared RLS vs Deployment Stamps の全Azureリソース適用、テナント内ロール分離、Token BucketによるPII大量窃取防止。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+        <a class="volume-card" href="03-fabric-iq-and-bi.html">
+          <div>
+            <span class="req-tag emerald">Vol. 03 (Req 3)</span>
+            <h4>Fabric IQ &amp; M365 Copilot 自然言語解析</h4>
+            <p>OneLake Mirroring、オントロジー設計、「オペレータAとBの定着率差と原因分析」の統計・因果推論フローとPII境界。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+        <a class="volume-card" href="04-operator-learning-and-ai-assist.html">
+          <div>
+            <span class="req-tag amber">Vol. 04 (Req 4, 8)</span>
+            <h4>オペレーター評価学習 &amp; AI業務支援</h4>
+            <p>妥当/不適切評価を次回採点へ反映するContextual学習数理モデル、Fail-Open型AIオペレーターアシスタント機能群。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+        <a class="volume-card" href="05-ui-ux-and-extensibility.html">
+          <div>
+            <span class="req-tag purple">Vol. 05 (Req 6, 7)</span>
+            <h4>マルチデバイスUI/UX &amp; プラグイン拡張</h4>
+            <p>PC/タブレット/スマホのインタラクティブUI実機モックアップ、Headless API契約、Wasm Component Model拡張。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+        <a class="volume-card" href="06-data-models-and-master-data.html">
+          <div>
+            <span class="req-tag rose">Vol. 06 (Req 9, 10)</span>
+            <h4>同梱データモデル・初期マスタ・必須運用基盤</h4>
+            <p>地理/駅/職種/労基法・派遣法/3者間契約/債権債務の完全DDLと初期データ、4-Way PITR復旧、公平性・監査設計。</p>
+          </div>
+          <span class="volume-link">詳細設計を読む →</span>
+        </a>
+      </div>
+
+      <!-- Section 0: Roles & Architecture Landscape -->
+      <section id="roles-and-vision" class="section-card">
+        <div class="section-header">
+          <h2>0. システムに関わるロール定義と先行実装からの刷新ポイント</h2>
+          <span class="req-tag">System Context &amp; Role Taxonomy</span>
+        </div>
+        <p>
+          本フレームワークでは、従来の「SaaS管理者とテナント」という粗い2層モデルではなく、<strong>SaaS事業者・人材派遣企業（テナント）・オペレーター</strong>の3階層に加え、個人情報保護および内部不正防止の観点から<strong>テナント内ロール（オペレーター / 支店責任者 / セキュリティ管理者 / 財務担当 / 派遣スタッフ本人）の厳格な職務分掌（Separation of Duties）</strong>を定義します。
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ロール区分</th>
+                <th>アクター / サブロール</th>
+                <th>主な責務とシステム操作</th>
+                <th>データアクセス境界 &amp; PII権限 (Zero-Trust原則)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① SaaS事業者</strong><br/><span class="badge badge-slate">Control Plane</span></td>
+                <td><strong>SaaS Platform Operator</strong><br/>(インフラ・SRE・配信管理)</td>
+                <td>
+                  ・Azure上へのフレームワークデプロイ、Stamp/RLSプロビジョニング<br/>
+                  ・全国共通マスタ（駅・法規・職種）およびWasmプラグインの署名・配信<br/>
+                  ・死活監視、4-Way PITR復旧、カナリアロールアウト管理
+                </td>
+                <td>
+                  <span class="badge badge-red">テナント業務データ・PIIアクセス完全不可</span><br/>
+                  テナントのCMK/DEK復号鍵を持たず、Control Planeの配置メタデータとテレメトリのみ参照可能。
+                </td>
+              </tr>
+              <tr>
+                <td rowspan="3"><strong>② 人材派遣企業</strong><br/><span class="badge badge-blue">Tenant Admin &amp; Mgmt</span></td>
+                <td><strong>テナント・セキュリティ管理者</strong><br/>(<code>tenant_security_admin</code>)</td>
+                <td>
+                  ・テナント内のロール割当、支店スコープ設定、Key Vault CMK鍵管理<br/>
+                  ・PII開示レート上限（Token Bucket予算）の設定、監査ログ・アラート点検
+                </td>
+                <td>
+                  <span class="badge badge-amber">設定・監査ログのみ（業務PIIの復号・閲覧不可）</span><br/>
+                  特権管理者による名簿持ち出しを防ぐため、セキュリティ管理者は <code>pii_vault</code> の復号権限を持たない。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>支店責任者 / 経営企画</strong><br/>(<code>tenant_manager</code>)</td>
+                <td>
+                  ・M365 Copilot / Fabric IQ を用いた定着率・充足率・粗利率の自然言語分析<br/>
+                  ・オペレーター間のノウハウ比較、抵触日リスク管理、単価改定判断
+                </td>
+                <td>
+                  <span class="badge badge-green">仮名化データ &amp; k-匿名化統計のみ (k ≥ 5)</span><br/>
+                  Fabric OneLake / Semantic Model 上で自テナント（または担当支社群）の統計のみ参照。個人特定情報は非保持。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>契約・債権債務担当</strong><br/>(<code>tenant_finance</code>)</td>
+                <td>
+                  ・基本契約・個別契約書発行、勤怠確定、請求書（インボイス）発行<br/>
+                  ・売掛金消込、スタッフ給与・前払債務・源泉/社会保険料の計上
+                </td>
+                <td>
+                  <span class="badge badge-purple">契約・口座・請求情報のみ目的限定アクセス</span><br/>
+                  マッチング評価やスキル詳細は不要。給与振込・契約書発行に必要な最小スコープのみ監査付きで参照。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>③ オペレーター</strong><br/><span class="badge badge-green">Core User</span></td>
+                <td><strong>マッチング担当者 / コーディネーター</strong><br/>(<code>tenant_operator</code>)</td>
+                <td>
+                  ・募集（求人票）と人材の全体最適マッチング実行、条件調整<br/>
+                  ・<strong>システム提案の妥当性評価（妥当/不適切とその理由入力）</strong><br/>
+                  ・候補者への案件打診、面談調整、フォローアップ記録
+                </td>
+                <td>
+                  <span class="badge badge-blue">通常時は仮名化表示 + 打診時のみ1件単位PII開示</span><br/>
+                  担当支店のデータのみRLS/ABACで参照。氏名・連絡先は打診確定時にToken Bucket予算内で1件ずつ復号（大量取得は遮断）。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/01-system-landscape.svg" alt="全体システムランドスケープとロール境界図" />
+          <div class="diagram-caption">
+            <span>図1: 次世代人材派遣SaaSフレームワーク 全体アーキテクチャ &amp; ロール境界図</span>
+            <a href="diagrams/01-system-landscape.svg" target="_blank">SVGを別タブで拡大表示 ↗</a>
+          </div>
+        </div>
+
+        <h3>先行サンプル (<code>rioriost/staff-matching</code>) の課題と本設計での解決策</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>領域</th>
+                <th>先行実装 (<code>rioriost/staff-matching</code>) の構造的課題</th>
+                <th>新フレームワーク (<code>staff-matching-framework</code>) の設計解</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>DBとAIの位置づけ</strong></td>
+                <td>PostgreSQLを単なるCRUDストアとして扱い、ベクトルはSHA-256ハッシュの32次元擬似配列で意味的類似性を持たない。</td>
+                <td><strong>Azure HorizonDB をアーキテクチャの核</strong>に据え、<code>pg_diskann</code> + <code>pg_textsearch</code> (BM25) + <code>Apache AGE</code> + <code>azure_ai</code> Pipelines + <code>pg_durable</code> をDB内に統合。</td>
+              </tr>
+              <tr>
+                <td><strong>経路探索とスケーラビリティ</strong></td>
+                <td>Pythonワーカーが毎回 <code>network.json.gz</code> をメモリ展開し、最大80,000ペアに対しPythonループでDijkstraを実行。テナントあたり同時1ジョブに制限。</td>
+                <td>HorizonDB上の <strong>PostGIS + 事前計算駅間到達行列 (<code>station_travel_matrix</code>)</strong> でミリ秒フィルタ後、<strong>Rust 連結成分分解 + 並列ソルバ</strong>で10万人規模でも劣化ゼロ。</td>
+              </tr>
+              <tr>
+                <td><strong>テナント分離と品質保証</strong></td>
+                <td>単一DBの <code>app.current_tenant_id</code> のみ。Storage等の周辺リソース分離や形式検証がなく、PIIも同一テーブルに平文格納。</td>
+                <td><strong>Lean 4 + TLA+ による形式証明</strong>を導入。<strong>Shared RLS と Deployment Stamps の選択制</strong>をDB・Blob・Service Bus・Key Vaultへ一貫適用し、PII Vault分離とToken Bucketで大量窃取を阻止。</td>
+              </tr>
+              <tr>
+                <td><strong>オペレーター評価の扱い</strong></td>
+                <td><code>candidate_feedback</code> テーブルにコメントを保存するだけで、UI上にも「記録は点数や適格性に反映されません」と明記されていた。</td>
+                <td>オペレーターの妥当/不適切評価と理由を <strong>個人別・文脈別重み残差 $\Delta w_u$ と DiskANN 事例メモリ</strong>へ即時学習し、次回マッチングの順位と全体最適目的関数へ直接反映。</td>
+              </tr>
+              <tr>
+                <td><strong>BI・自然言語分析</strong></td>
+                <td>集計APIが数個あるのみで、複数オペレーター間の定着率比較や原因分析、M365連携が存在しない。</td>
+                <td><strong>HorizonDB Mirroring → OneLake → Fabric IQ Ontology → M365 Copilot</strong> を接続し、自然言語による統計検定・傾向スコア調整済み原因分析を実現。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Requirement 1 -->
+      <section id="req1-horizondb" class="section-card">
+        <div class="section-header">
+          <h2>要件1: Azure HorizonDB を新しいアーキテクチャの核に据える設計</h2>
+          <span class="req-tag">Requirement 01 — HorizonDB Core</span>
+        </div>
+        <p>
+          <code>docs/2026_latest_db_capabilities.md</code> が示す通り、Azure HorizonDB は単なるリレーショナルデータの保存先ではなく、<strong>マルチモデル検索（Vector / Full-Text BM25 / Spatial / Graph）・宣言的AI処理（AI Pipelines）・永続ワークフロー実行（<code>pg_durable</code>）を単一のACID境界・ガバナンス境界に統合する「アーキテクチャの核」</strong>として機能します。
+        </p>
+
+        <div class="grid-4">
+          <div class="info-box rose">
+            <h4>1. Eliminate (排除)</h4>
+            <ul>
+              <li>外付けベクトルDBの排除</li>
+              <li>外付け全文検索クラスタの排除</li>
+              <li>外付けグラフDBの排除</li>
+              <li>軽量ワークフロー用外部Queue/Stateストアの排除</li>
+              <li>同期用CDCグルーコードの排除</li>
+            </ul>
+          </div>
+          <div class="info-box primary">
+            <h4>2. Consolidate (集約)</h4>
+            <ul>
+              <li><code>pgvector</code> + <code>pg_diskann</code></li>
+              <li><code>pg_textsearch</code> (BM25) + RRF</li>
+              <li>PostGIS + 駅間到達時間行列</li>
+              <li>Apache AGE (スキル・職場グラフ)</li>
+              <li><code>pg_durable</code> 永続状態機械</li>
+            </ul>
+          </div>
+          <div class="info-box indigo">
+            <h4>3. Retain (意図的分離)</h4>
+            <ul>
+              <li>大規模N:N組合せ最適化計算は <strong>Rust Solver Pool</strong> に分離</li>
+              <li>長期BI・因果分析は <strong>Microsoft Fabric</strong> に分離</li>
+              <li>履歴書・契約書原本PDFは <strong>Azure Blob Storage</strong> に分離</li>
+              <li>テナント拡張コードは <strong>Wasm Sandbox</strong> に分離</li>
+            </ul>
+          </div>
+          <div class="info-box emerald">
+            <h4>4. Govern (3つの整合性統制)</h4>
+            <ul>
+              <li>トランザクション整合性 (ACID)</li>
+              <li>派生データ整合性 (<code>revision</code> 追跡)</li>
+              <li>意味的整合性 (AI抽出の根拠検証)</li>
+              <li><strong>Publication Gate</strong> 通過後のみ業務利用を許可</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/02-horizondb-core.svg" alt="HorizonDB Core Architecture" />
+          <div class="diagram-caption">
+            <span>図2: Azure HorizonDB マルチモデル・宣言的AI Pipeline・pg_durable・Publication Gate 統合設計</span>
+            <a href="01-horizondb-and-scalability.html">Vol.1 でSQL実装・パイプライン定義の詳細を見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 2 -->
+      <section id="req2-lean4-security" class="section-card">
+        <div class="section-header">
+          <h2>要件2: Lean 4 形式検証・選択可能なテナント分離・テナント内PII保護と大量窃取防止</h2>
+          <span class="req-tag indigo">Requirement 02 — Lean 4 &amp; Zero-Trust Security</span>
+        </div>
+        <p>
+          <code>rioriost/edi-sample</code> のアーキテクチャを発展させ、テナントごとの契約ティアやコンプライアンス要件に応じて <strong>① Shared RLS 方式</strong> と <strong>② Deployment Stamps（Database-per-Tenant / Resource-per-Tenant）方式</strong> を選択・無停止移行可能とします。この分離は HorizonDB だけでなく、<strong>Azure Blob Storage、Azure Service Bus、Azure Key Vault、Entra Managed Identity (UAMI)</strong> のすべてに一貫して適用されます。
+        </p>
+        <p>
+          さらに重要な点として、<strong>「テナントが分離されていても、テナント内部の悪意あるオペレーターや特権管理者による個人情報の大量窃取（名簿持ち出し）は防げない」</strong>という課題に対し、スキーマ分離・ロール分離・エンベロープ暗号化・Token Bucket クエリ予算を組み合わせた多層防御を実装します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/03-tenancy-and-pii-security.svg" alt="Tenancy Isolation and Intra-Tenant PII Protection" />
+          <div class="diagram-caption">
+            <span>図3: Shared RLS / Deployment Stamps の全リソース適用とテナント内PII保護・大量窃取防止アーキテクチャ</span>
+            <a href="02-tenancy-security-and-lean4.html">Vol.2 でLean 4証明コードとPII保護SQLの詳細を見る →</a>
+          </div>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/04-lean4-formal-verification.svg" alt="Lean 4 Formal Verification Pipeline" />
+          <div class="diagram-caption">
+            <span>図4: Lean 4 定理証明支援系 + TLA+ モデル検査 + Rust/HorizonDB トレース等価性検証パイプライン</span>
+            <a href="02-tenancy-security-and-lean4.html">Vol.2 で不変条件 INV-T01〜INV-G02 の詳細を見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 3 -->
+      <section id="req3-fabric-iq" class="section-card">
+        <div class="section-header">
+          <h2>要件3: Microsoft Fabric / Fabric IQ 接続と M365 Copilot 自然言語データ解析</h2>
+          <span class="req-tag emerald">Requirement 03 — Fabric IQ &amp; M365 Copilot</span>
+        </div>
+        <p>
+          HorizonDB の分析投影スキーマ（<code>fabric_mirror</code>：個人特定情報を物理除外し仮名化したテーブル群）を <strong>Microsoft Fabric Database Mirroring</strong> によって OneLake へ Zero-ETL 同期します。その上に <strong>Direct Lake Semantic Model</strong> と <strong>Fabric IQ Business Ontology</strong> を構築し、<strong>Fabric Data Agent</strong> を介して <strong>Microsoft 365 Copilot</strong> から自然言語での高度な分析・因果推論を可能にします。
+        </p>
+
+        <div class="info-box emerald">
+          <h4>代表クエリ例：「オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」</h4>
+          <ol>
+            <li><strong>権限・コホート検証:</strong> M365 Copilot が実行ユーザーの Entra ID クレームを Fabric Semantic Model へ引き継ぎ、対象テナント・対象支店の分析権限と最小サンプル数（$n \ge 5$）を検証。</li>
+            <li><strong>統計的有意差検定と交絡調整:</strong> 単純90日定着率の差（例: オペレータA 88.4% vs B 74.2%, $p = 0.003$）だけでなく、「Aが簡単な案件ばかり担当していないか？」を検証するため、案件難易度・時給帯・職種・派遣先離職率を揃えた <strong>傾向スコアマッチング（PSM）後の調整済み定着率差（+11.1pt, $p = 0.008$）</strong> を算出。</li>
+            <li><strong>原因の要因分解（Evaluation &amp; Feature Attribution）:</strong> <code>fact_operator_evaluations</code> と配属条件を比較し、<strong>① Aは「バス乗継を含む通勤50分超」や「繁忙期残業ギャップ」がある高スコア候補を事前審査で <code>unsuitable</code> として却下している（離職率低減への寄与 58%）</strong>、<strong>② Aはスタッフのブランク期間と派遣先部署のOJT体制タグの適合を重視している（寄与 42%）</strong>という具体的要因を特定し、Bへの重みテンプレート共有を提案。</li>
+          </ol>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/05-fabric-iq-copilot.svg" alt="Fabric IQ and M365 Copilot Architecture" />
+          <div class="diagram-caption">
+            <span>図5: HorizonDB Mirroring × OneLake × Fabric IQ Ontology × M365 Copilot 自然言語解析パイプライン</span>
+            <a href="03-fabric-iq-and-bi.html">Vol.3 でオントロジー定義・DAX・追加分析シナリオ10選を見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 4 -->
+      <section id="req4-feedback-learning" class="section-card">
+        <div class="section-header">
+          <h2>要件4: オペレーターの評価・暗黙知を次回マッチング採点へ反映する適応学習機構</h2>
+          <span class="req-tag amber">Requirement 04 — Operator Know-How Learning</span>
+        </div>
+        <p>
+          熟練オペレーターが持つ「求人票の行間を読む力」や「スタッフの継続しやすさを見抜くノウハウ」をシステムに取り込むため、オペレーターが行った <strong>妥当性評価（妥当 / 条件付妥当 / 不適切）と理由（構造化タグ＋自由記述）</strong> をリアルタイムに学習し、<strong>同一オペレーターによる次回マッチングにおいて、妥当と評価した特性を持つ候補はより上位に、不適切と評価した特性を持つ候補はより下位に採点</strong> します。
+        </p>
+
+        <div class="formula-box">
+          S_total(s, o | u, c) = HardGate(s, o) × clip( S_base(s, o) + ⟨ Δw_u(c), f(s, o) ⟩ + α · Σ_{i ∈ DiskANN_k(u)} y_i · e^{-γ Δt_i} · sim(e(s,o), e_i),  0.0,  1.0 )
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/06-operator-feedback-loop.svg" alt="Operator Feedback Loop Architecture" />
+          <div class="diagram-caption">
+            <span>図6: オペレーター評価フィードバックループと2層適応スコアリング（重み残差 Δw_u + DiskANN 事例メモリ）</span>
+            <a href="04-operator-learning-and-ai-assist.html">Vol.4 で学習アルゴリズム・SQL更新式・ガードレールの詳細を見る →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 5 -->
+      <section id="req5-scalability" class="section-card">
+        <div class="section-header">
+          <h2>要件5: 大規模化時の性能劣化を防止するアプリケーション基盤とプログラミング言語</h2>
+          <span class="req-tag">Requirement 05 — High Scalability &amp; Rust Platform</span>
+        </div>
+        <p>
+          先行の <code>staff-matching</code>（Python単一プロセスでのインメモリグラフ探索・単一CP-SAT呼び出し・テナントあたり1実行ロック）では、登録スタッフ数万人×求人案件数千件の規模でメモリ枯渇とタイムアウトが発生します。本フレームワークでは <code>rioriost/edi-sample</code> と同様に <strong>Rust (2024 Edition)</strong> をコア言語として採用し、以下の5段階パイプラインにより<strong>大規模化しても計算量が非線形爆発しないアーキテクチャ</strong>を実現します。
+        </p>
+
+        <div class="grid-2">
+          <div class="info-box primary">
+            <h4>なぜ Rust + Azure Container Apps / AKS + HorizonDB か？</h4>
+            <ul>
+              <li><strong>GCポーズ皆無・低メモリフットプリント:</strong> 数百万エッジの2部グラフをコンパクトなCSR（Compressed Sparse Row）配列としてスタック/連続ヒープに保持し、Python比でメモリ消費を 1/15 以下に圧縮。</li>
+              <li><strong>Rayon + Tokio によるマルチコア飽和並列処理:</strong> ネットワークI/O（Tokio）とCPUバウンドな組合せ最適化（Rayonスレッドプール）を明確に分離。</li>
+              <li><strong>Lean 4 形式仕様との強い型対応:</strong> <code>TenantScopedTx</code> や <code>VerifiedGeneration</code> をコンパイル時にゼロコスト抽象化で強制。</li>
+            </ul>
+          </div>
+          <div class="info-box emerald">
+            <h4>大規模でも性能劣化しない5段階ファネル &amp; グラフ分解アルゴリズム</h4>
+            <ol>
+              <li><strong>Stage 1 (In-DB 空間・ハード制約枝刈り):</strong> HorizonDB 上で PostGIS / <code>station_travel_matrix</code> と必須資格・抵触日インデックスを用い、$O(N \times M)$ を $O(M \times K_{\text{cand}})$ ($K \le 50$) へミリ秒で絞り込み。</li>
+              <li><strong>Stage 2 (In-DB DiskANN + BM25 ハイブリッド検索):</strong> HorizonDB Read Replica 群で並列に上位候補と特徴量を抽出。</li>
+              <li><strong>Stage 3 (Rust 連結成分分解 Connected Components):</strong> 競合するスタッフを共有する求人群だけを Union-Find で独立な部分グラフ $G_1, G_2, \dots, G_p$ に分解。</li>
+              <li><strong>Stage 4 (適応型ソルバ選択 Min-Cost Flow + CP-SAT):</strong> 単純容量制約成分は $O(E \log V)$ の最小費用流（Primal-Dual Network Simplex）で超高速解決し、複雑制約成分のみ並列 CP-SAT で求解。</li>
+              <li><strong>Stage 5 (差分インクリメンタル再最適化):</strong> オペレーターが1名を固定/却下した際は、影響を受ける連結成分 $G_i$ のみを100ms未満で局所再計算。</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 6 & 7 -->
+      <section id="req6-headless-ui" class="section-card">
+        <div class="section-header">
+          <h2>要件6 &amp; 7: フロントエンド/バックエンド分離・現代的UI/UX・プラグイン拡張設計</h2>
+          <span class="req-tag purple">Requirements 06 &amp; 07 — Headless UI &amp; Extensibility</span>
+        </div>
+        <p>
+          フロントエンドとバックエンドは <strong>OpenAPI 3.1 / GraphQL / Connect-RPC + Server-Driven UI Metadata</strong> によって完全に分離（Headless化）します。これにより、標準同梱のモダンWebアプリ（PC・タブレット・スマホ完全対応）をそのまま使うことも、人材派遣企業が独自のモバイルアプリや営業支援画面に差し替えることも容易です。また、テナント固有のロジックは <strong>WebAssembly (Wasmtime Component Model / WIT)</strong> と <strong>イベントフック</strong> により、コアを汚さず安全にプラグイン拡張できます。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/07-plugin-and-headless-ui.svg" alt="Headless UI and Wasm Plugin Architecture" />
+          <div class="diagram-caption">
+            <span>図7: Headless API/BFF によるマルチデバイスUI分離と Wasm Component Model プラグイン拡張基盤</span>
+            <a href="05-ui-ux-and-extensibility.html">Vol.5 でPC/タブレット/スマホのインタラクティブUI実機モックを操作する →</a>
+          </div>
+        </div>
+
+        <div id="req7-extensibility" class="grid-2">
+          <div class="info-box primary">
+            <h4>要件6: Headless マルチデバイス UI/UX 設計</h4>
+            <ul>
+              <li><strong>完全分離契約:</strong> OpenAPI 3.1 + GraphQL BFF + Connect-RPC + Server-Driven UI Schema により、Webアプリ以外の専用モバイルアプリや社内ツールへフロントエンドのみ差し替え可能。</li>
+              <li><strong>直感的3モードUI:</strong> PC（3ペイン全体最適ワークベンチ）、タブレット（営業・面談2ペイン）、スマホ（現場即応1カラム評価）を標準Webアプリで提供。</li>
+            </ul>
+          </div>
+          <div class="info-box purple">
+            <h4>要件7: マルチテナント・プラグイン拡張設計</h4>
+            <ul>
+              <li><strong>Wasm Component Model (WIT):</strong> テナント固有の採点ロジックや業界特化制約（医療夜勤ルール等）を Fuel/メモリ上限付きサンドボックスでミリ秒実行。</li>
+              <li><strong>カスタムJSONBレジストリ &amp; イベントフック:</strong> テナント拡張属性のJSON Schema検証と、<code>pg_durable</code> + Service Bus による外部ERP/電子契約連携を提供。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 8 -->
+      <section id="req8-ai-assistance" class="section-card">
+        <div class="section-header">
+          <h2>要件8: AIによるオペレーター支援（システム操作支援・マッチング業務負荷低減）</h2>
+          <span class="req-tag amber">Requirement 08 — AI Operator Copilot</span>
+        </div>
+        <p>
+          オペレーターの認知負荷・事務負荷を抜本的に下げるため、単なるチャットボットではなく、<strong>HorizonDB のハイブリッド検索・グラフ・<code>pg_durable</code> と直結した7つの業務組み込みAI支援機能</strong>を提供します。すべてのAI提案は <strong>Publication Gate と Human-in-the-Loop（人間による最終承認）</strong> を必須とし、AI障害時もコア業務が止まらない <strong>Fail-Open 設計</strong> を徹底します。
+        </p>
+
+        <div class="grid-3">
+          <div class="info-box primary">
+            <h4>① 自然言語コマンド &amp; 操作ナビ (`Cmd+K`)</h4>
+            <p>「来週から新宿近辺で週4日・経理補助できる人を探して」「抵触日が近いスタッフ一覧を出して」と入力するだけで、フィルタ条件・画面遷移・What-Ifシミュレーションを自動設定。新人オペレーターでも初日から迷わず操作可能。</p>
+          </div>
+          <div class="info-box emerald">
+            <h4>② 求人票・面談音声からの構造化自動起票</h4>
+            <p>派遣先からのメール・PDF・ヒアリング音声から、業務内容・必須/歓迎スキル・職場環境タグ・法定個別契約16項目の不足チェックを <code>ai.extract_step</code> で自動構造化し、入力時間を80%削減。</p>
+          </div>
+          <div class="info-box indigo">
+            <h4>③ 提案理由の言語化 &amp; 推薦状/打診文ドラフト</h4>
+            <p>「なぜこのスタッフがこの求人に合うのか」の推薦コメント（派遣先向けスキルシート添え状）と、スタッフ本人の希望軸に合わせたLINE/メール打診文面をワンクリック生成。</p>
+          </div>
+          <div class="info-box amber">
+            <h4>④ 評価理由のワンタップ補助 &amp; 暗黙知言語化</h4>
+            <p>オペレーターが候補者を却下・入替した際、差分特徴量から「通勤バス乗継が懸念ですか？」「残業上限ギャップですか？」と理由タグ候補を自動サジェストし、1タップでノウハウ記録を完了。</p>
+          </div>
+          <div class="info-box purple">
+            <h4>⑤ 条件緩和 What-If アドバイザー</h4>
+            <p>充足困難な求人に対し、Apache AGE グラフと近傍探索を用いて「時給を+80円するか、通勤上限を50分→60分に広げると、適格候補が2名→9名に増えます」と具体的な条件交渉案を提示。</p>
+          </div>
+          <div class="info-box rose">
+            <h4>⑥ 配属後フォローアップ・離職予兆アラート</h4>
+            <p>勤怠の遅刻/残業急増やパルスサーベイ回答、過去類似事例の離職ハザードに基づき、入社14日・45日目の最適なタイミングでオペレーターへ面談実施と声かけトピックをリマインド。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 9 (Additional Essential Considerations) -->
+      <section id="req9-framework-essentials" class="section-card">
+        <div class="section-header">
+          <h2>要件9 (設計観点からの必須追加検討項目): 信頼性・法規ガバナンス・可観測性・FinOps</h2>
+          <span class="req-tag rose">Essential Framework Pillars (Proposed)</span>
+        </div>
+        <p>
+          エンタープライズ人材派遣SaaSフレームワークとして本番運用に耐えるため、明示要件1〜8・10に加えて以下の<strong>6つの必須アーキテクチャ項目</strong>を定義し組み込みます。
+        </p>
+
+        <div class="grid-2">
+          <div class="info-box">
+            <h4>1. アルゴリズム公平性・職業安定法/労働法ガバナンス</h4>
+            <ul>
+              <li><strong>保護属性の物理遮断:</strong> 性別・年齢・国籍・信条・障がい有無（法定雇用枠を除く）をスコアリング特徴量および学習ベクトルから構造的に除外。</li>
+              <li><strong>职业安定法・派遣法コンプライアンス:</strong> 第5条の3（労働条件等の明示）、日雇派遣原則禁止と例外要件チェック、離職後1年以内の元勤務先派遣禁止、事業所/個人単位3年抵触日をハードゲートとして自動強制。</li>
+              <li><strong>説明責任と監査可能性:</strong> すべてのマッチング実行（<code>matching_runs</code>）において、使用したモデルバージョン・重みベクトル・除外理由コードを不変スナップショットとして保存。</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h4>2. 4-Way PITR 災害復旧 &amp; 状態リコンシリエーション</h4>
+            <ul>
+              <li><code>rioriost/edi-sample</code> の知見を適用し、障害時の Point-in-Time Recovery (PITR) では ① Control Plane 配置カタログ、② HorizonDB データ/<code>pg_durable</code>、③ Azure Blob 契約・履歴書証憑、④ Fabric OneLake ミラーの <strong>4者間整合性検査（4-Way Reconciliation）</strong> を自動実行。</li>
+              <li>孤児Blobや未完了ワークフローを検知した場合は自動的に補償または <code>quarantined</code> 隔離状態へ遷移し、二重契約や請求漏れを防止。</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h4>3. 無停止テナントマイグレーション (Shared RLS ⇄ Stamp)</h4>
+            <ul>
+              <li>ビジネス拡大に伴い Shared RLS から専用 Deployment Stamp へ移行する際、論理レプリケーションで差分同期しつつ、Control Plane の <code>placement_generation</code> をインクリメント。</li>
+              <li>旧世代ワーカーからの遅延書き込みは DB トリガと Rust ルータで100%フェンシングされ、データロス・ダウンタイムゼロで専用環境へ昇格可能。</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h4>4. 派遣スタッフ本人ポータル &amp; 同意ライフサイクル管理 (APPI/GDPR)</h4>
+            <ul>
+              <li>個人情報保護法（APPI）に基づく利用目的通知、第三者提供（派遣先へのスキルシート提示）同意、退職後の法定保存期間（労働者名簿・賃金台帳・派遣元管理台帳の3年〜5年保存義務）経過後の自動暗号消去（Crypto-Shredding）を標準装備。</li>
+              <li>派遣先が「紹介予定派遣」以外で事前面接（特定行為）を行えないよう、紹介段階では氏名・顔写真・詳細住所をマスクしたスキルシートのみを生成。</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h4>5. マルチテナント FinOps・クォータ・ノイジーネイバー制御</h4>
+            <ul>
+              <li>テナントごとの HorizonDB RU/CPU消費、Azure OpenAI トークン消費、Rust ソルバ計算秒数、Fabric CU 消費を OpenTelemetry メトリクスでリアルタイム計測。</li>
+              <li>特定テナントの大量バッチが他テナントの対話レスポンスを阻害しないよう、テナント別 Priority Queue と Fair-Share スケジューラを実装。</li>
+            </ul>
+          </div>
+          <div class="info-box">
+            <h4>6. Safe Rollout / Canary Deployment &amp; Shadow Scoring</h4>
+            <ul>
+              <li>新しいマッチングアルゴリズムやWasmプラグインをいきなり本番適用せず、既存アルゴリズムと並行して裏側で採点比較する <strong>Shadow Evaluation モード</strong> を同梱。</li>
+              <li>Ring 0（合成カナリアテナント）→ Ring 1（パイロット支店）→ Ring 2（全テナント）の段階的展開と即時ロールバックを提供。</li>
+            </ul>
+          </div>
+          <div class="info-box primary">
+            <h4>7. Bicep + <code>azd</code> 一括管理と Deployment Stacks 動的テナント管理</h4>
+            <ul>
+              <li>プラットフォーム基盤（Control Plane / Shared Pool / 監視基盤）は <code>azure.yaml</code> と <code>infra/main.bicep</code> により <code>azd provision / deploy / up / down</code> で一括ライフサイクル管理。</li>
+              <li>稼働中のテナント追加・削除は <strong>Bicep Template Specs + Azure Deployment Stacks (<code>Microsoft.Resources/deploymentStacks</code>)</strong> で独立管理し、ステートドリフトや削除漏れ（孤児リソース）を構造的にゼロ化。</li>
+            </ul>
+          </div>
+          <div class="info-box emerald">
+            <h4>8. SaaS事業者向け管理コンソール &amp; Azureポータル統合監視 + 多層テスト</h4>
+            <ul>
+              <li>SaaS事業者は <strong>SaaS Control Plane Admin Portal</strong> および Bicep で自動配備される <strong>Azure Monitor Workbooks / Managed Grafana / Microsoft Sentinel</strong> から、テナント追加・削除・性能監視・PII窃取アラート対応を実施。</li>
+              <li>品質保証は Lean 4 定理証明に加え、Differential Testing、<code>cargo-llvm-cov</code>、<code>pgTAP</code>（RLS 100%網羅）、<code>Playwright</code> の5層テストピラミッドで担保。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/09-azd-bicep-and-saas-ops.svg" alt="azd Bicep and SaaS Provider Operations Diagram" />
+          <div class="diagram-caption">
+            <span>図9: Bicep + azd プラットフォーム管理と Azure Deployment Stacks による動的テナント追加・削除・Azureポータル監視統合</span>
+            <a href="../implementation-plan/index.html">マルチエージェント実装プラン &amp; フェーズ別品質ゲート定義書 (docs/implementation-plan/) を開く →</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Requirement 10 -->
+      <section id="req10-data-models" class="section-card">
+        <div class="section-header">
+          <h2>要件10: SaaS管理・テナント業務データモデルと人材派遣業共通初期データの同梱</h2>
+          <span class="req-tag rose">Requirement 10 — Data Models &amp; Bundled Industry Master Data</span>
+        </div>
+        <p>
+          SaaS事業者がデプロイ直後から実用的な人材派遣システムを立ち上げられるよう、<strong>5つの論理スキーマ（<code>saas_control</code>, <code>industry_master</code>, <code>matching_core</code>, <code>pii_vault</code>, <code>contract_finance</code>）</strong> と、日本の人材派遣業で共通に必要となる<strong>初期マスタデータ・法規ルール・契約/会計テンプレート</strong>をフレームワークに標準同梱します。
+        </p>
+
+        <div class="diagram-frame">
+          <img src="diagrams/08-data-model-erd.svg" alt="Data Model and Bundled Master Data ERD" />
+          <div class="diagram-caption">
+            <span>図8: 5大スキーマ構成と人材派遣業共通初期マスタ・3者間契約・債権債務データモデル全体図</span>
+            <a href="06-data-models-and-master-data.html">Vol.6 で完全なSQL DDLと初期シードデータ定義を見る →</a>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>同梱データカテゴリ</th>
+                <th>具体的な同梱テーブル・シードデータ内容</th>
+                <th>マッチング・業務での活用方法</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① 地理・住所・鉄道・空間メッシュ</strong></td>
+                <td>
+                  ・JIS X 0401/0402 全国47都道府県・約1,900市区町村・町丁字・郵便番号マスタ<br/>
+                  ・全国鉄道駅（約9,500駅）・路線・乗換接続グラフ・PostGIS座標<br/>
+                  ・主要駅間の標準所要時間・乗換回数・概算定期代マトリクス (<code>m_station_travel_matrix</code>)<br/>
+                  ・JIS X 0410 地域メッシュ（1km/500m）と都道府県別最低賃金履歴マスタ
+                </td>
+                <td>
+                  スタッフの自宅番地（PII）を使わずに「最寄駅コード＋徒歩分」または「1kmメッシュ」だけで通勤時間・交通費上限・地域別最低賃金チェックを高速実行。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>② 職種・スキル・資格オントロジー</strong></td>
+                <td>
+                  ・厚生労働省編職業分類（大・中・小・細分類）および労働者派遣事業報告書（6月1日報告）用職種区分<br/>
+                  ・オフィス事務、ITエンジニア、製造・軽作業、物流、医療・介護・保育、販売・コールセンターの標準スキル辞書（約3,200語）<br/>
+                  ・国家資格・業務独占資格・有効期限ルールマスタ + Apache AGE スキル包含関係グラフ
+                </td>
+                <td>
+                  求人票と職務経歴書のBM25キーワード一致＋ベクトル類似度＋グラフ推論（上位資格による下位要件充足）を初期状態から高精度に提供。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>③ 労働基準法・労働者派遣法ルール</strong></td>
+                <td>
+                  ・法定労働時間（1日8h/週40h）、休憩時間（6h超45分/8h超60分）、36協定上限（月45h/年360h・特別条項）、割増賃金率（時間外25%/60h超50%/深夜25%/法定休日35%）<br/>
+                  ・派遣禁止業務（港湾運送、建設、警備、医療一部）判定コード<br/>
+                  ・<strong>事業所単位3年抵触日 / 個人単位（同一組織単位）3年抵触日</strong>・クーリング期間（3ヶ月超）計算ルール<br/>
+                  ・<strong>日雇派遣（30日以内）原則禁止と例外19業務・例外対象者（60歳以上/昼間学生/副業500万以上/主たる生計者以外500万以上）</strong>判定ルール<br/>
+                  ・<strong>離職後1年以内の元の雇用主への派遣禁止</strong>チェックルール、労使協定方式の職種別一般賃金テーブル
+                </td>
+                <td>
+                  法令違反となるマッチングを「ソフトスコアの減点」ではなく、Lean 4 で証明された<strong>絶対ハード制約（HardGate = 0）</strong>として事前に100%ブロック。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>④ 3者間契約（基本・個別・雇用）</strong></td>
+                <td>
+                  ・労働者派遣基本契約書、<strong>労働者派遣個別契約書（派遣法第26条の法定16項目完全準拠）</strong><br/>
+                  ・派遣労働者への就業条件明示書（第34条）、派遣先への通知書（第35条）、派遣元管理台帳（第37条）テンプレート
+                </td>
+                <td>
+                  マッチング承認後、<code>pg_durable</code> ワークフローから法定必須項目の欠落ゼロを検証した上で契約書・明示書を自動生成。
+                </td>
+              </tr>
+              <tr>
+                <td><strong>⑤ 債権・債務（売掛・買掛・未払給与）</strong></td>
+                <td>
+                  ・人材派遣業標準勘定科目表（売掛金、派遣売上高、未払給与、前渡金/週払立替金、預り源泉所得税、預り住民税、預り社会保険料、法定福利費、仮受/仮払消費税）<br/>
+                  ・締日・支払サイトパターン（月末締翌月末払、20日締翌月25日払、週払い、日払い）とインボイス制度（適格請求書）税計算ロジック
+                </td>
+                <td>
+                  承認済み勤怠から「派遣先への請求債権（AR）」と「スタッフへの給与債務・社保債務（AP）」を同時計上し、与信限度額管理と資金繰り予測に直結。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p>Staff Matching SaaS Framework — Initial Architecture Design Suite | Stored in <code>docs/architecture/</code></p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

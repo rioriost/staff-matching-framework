@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 760" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Meiryo', sans-serif">
+  <defs>
+    <linearGradient id="bgAzd" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f0f9ff"/>
+    </linearGradient>
+    <filter id="shAzd" x="-3%" y="-3%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <rect width="1240" height="760" rx="16" fill="url(#bgAzd)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <rect x="24" y="20" width="1192" height="58" rx="12" fill="#0f172a"/>
+  <text x="48" y="46" fill="#ffffff" font-size="18" font-weight="700">図4: Bicep モジュール階層・azd コマンドパイプラインと Azure Deployment Stacks 動的テナント分離</text>
+  <text x="48" y="66" fill="#94a3b8" font-size="12">プラットフォーム全体の azd up/down 一括管理と、稼働中のテナント追加・削除（RLS / Stamp）をステート競合ゼロで両立するアーキテクチャ</text>
+
+  <!-- Top Left: Bicep Module Tree -->
+  <g filter="url(#shAzd)">
+    <rect x="24" y="96" width="576" height="310" rx="12" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+    <rect x="24" y="96" width="576" height="36" rx="12" fill="#0284c7"/>
+    <text x="44" y="119" fill="#ffffff" font-size="13.5" font-weight="700">① リポジトリ内の Bicep &amp; azd 構成ツリー (infra/ &amp; azure.yaml)</text>
+
+    <rect x="42" y="146" width="260" height="244" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="54" y="168" fill="#0f172a" font-size="11.5" font-weight="700" font-family="monospace">staff-matching-framework/</text>
+    <text x="54" y="188" fill="#1d4ed8" font-size="11" font-family="monospace">├── azure.yaml</text>
+    <text x="54" y="206" fill="#047857" font-size="11" font-family="monospace">├── hooks/</text>
+    <text x="54" y="222" fill="#047857" font-size="10.5" font-family="monospace">│   ├── preprovision.sh (Lean4+PSRule)</text>
+    <text x="54" y="238" fill="#047857" font-size="10.5" font-family="monospace">│   ├── postprovision.sh (DDL+Seed)</text>
+    <text x="54" y="254" fill="#b91c1c" font-size="10.5" font-family="monospace">│   └── predown.sh (Stack安全回収)</text>
+    <text x="54" y="272" fill="#4338ca" font-size="11" font-family="monospace">└── infra/</text>
+    <text x="54" y="288" fill="#4338ca" font-size="10.5" font-family="monospace">    ├── main.bicep (targetScope='sub')</text>
+    <text x="54" y="304" fill="#4338ca" font-size="10.5" font-family="monospace">    ├── main.parameters.json</text>
+    <text x="54" y="320" fill="#4338ca" font-size="10.5" font-family="monospace">    ├── modules/control-plane/</text>
+    <text x="54" y="336" fill="#4338ca" font-size="10.5" font-family="monospace">    ├── modules/shared-pool/</text>
+    <text x="54" y="352" fill="#4338ca" font-size="10.5" font-family="monospace">    ├── modules/monitoring-soc/</text>
+    <text x="54" y="368" fill="#7c3aed" font-size="10.5" font-weight="700" font-family="monospace">    └── template-specs/ (Stamp/RLS型紙)</text>
+
+    <rect x="316" y="146" width="268" height="244" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+    <text x="330" y="168" fill="#1e3a8a" font-size="12" font-weight="700">2階層スコープ分離の設計原則</text>
+    <text x="330" y="190" fill="#1e293b" font-size="11">• <tspan font-weight="700">main.bicep (Subscription Scope):</tspan></text>
+    <text x="338" y="206" fill="#334155" font-size="10.5">Control Plane RG・Shared Pool RG・監視基盤RG</text>
+    <text x="338" y="222" fill="#334155" font-size="10.5">のみを直接デプロイ。個別テナントは含めない。</text>
+    <text x="330" y="246" fill="#1e293b" font-size="11">• <tspan font-weight="700">template-specs/ (Versioned Bicep):</tspan></text>
+    <text x="338" y="262" fill="#334155" font-size="10.5">テナント追加時に使う Bicep テンプレートを</text>
+    <text x="338" y="278" fill="#334155" font-size="10.5">Azure Template Spec リソースとして登録。</text>
+    <text x="330" y="302" fill="#1e293b" font-size="11">• <tspan font-weight="700">効果:</tspan> `azd provision` を何度再実行しても</text>
+    <text x="338" y="318" fill="#047857" font-size="10.5" font-weight="600">稼働中の数百テナントの Stamp/RLS リソースと</text>
+    <text x="338" y="334" fill="#047857" font-size="10.5" font-weight="600">一切競合せず、3分以内で高速に基盤更新が完了。</text>
+    <rect x="328" y="348" width="244" height="30" rx="6" fill="#dbeafe"/>
+    <text x="338" y="367" fill="#1e40af" font-size="10.5" font-weight="700">State Drift = 0 / Orphaned Resource = 0</text>
+  </g>
+
+  <!-- Top Right: azd Command Execution Flow -->
+  <g filter="url(#shAzd)">
+    <rect x="620" y="96" width="596" height="310" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+    <rect x="620" y="96" width="596" height="36" rx="12" fill="#2563eb"/>
+    <text x="640" y="119" fill="#ffffff" font-size="13.5" font-weight="700">② azd コマンドパイプライン (provision / deploy / up / down) の厳密動作</text>
+
+    <!-- azd provision -->
+    <rect x="638" y="146" width="560" height="54" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+    <text x="652" y="166" fill="#0369a1" font-size="12" font-weight="700">1. azd provision</text>
+    <text x="775" y="166" fill="#334155" font-size="11">[preprovision] Lean 4 `lake build` + `bicep lint` + `PSRule` 検査</text>
+    <text x="652" y="186" fill="#0c4a6e" font-size="11">→ Control/Shared RG + Template Specs 配備 → [postprovision] HorizonDB 5スキーマ DDL + 派遣業初期マスタ投入</text>
+
+    <!-- azd deploy -->
+    <rect x="638" y="208" width="560" height="46" rx="8" fill="#eef2ff" stroke="#a5b4fc"/>
+    <text x="652" y="228" fill="#3730a3" font-size="12" font-weight="700">2. azd deploy</text>
+    <text x="775" y="228" fill="#334155" font-size="11">4サービス (`api-bff`, `solver-worker`, `web-operator`, `saas-admin`) を ACR ビルド</text>
+    <text x="652" y="246" fill="#312e81" font-size="11">→ Azure Container Apps リビジョン更新 (ヘルスチェック通過後に Blue/Green トラフィック切替)</text>
+
+    <!-- azd up -->
+    <rect x="638" y="262" width="560" height="46" rx="8" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="652" y="282" fill="#065f46" font-size="12" font-weight="700">3. azd up</text>
+    <text x="775" y="282" fill="#334155" font-size="11">`azd provision` + `azd deploy` + カナリアテナント (`tenant-canary-00`) 自動疎通テストを一気通貫実行</text>
+    <text x="652" y="300" fill="#047857" font-size="11">→ 完了時に Operator Web URL / SaaS Admin Portal URL / Azure Monitor Workbook URL をコンソール出力</text>
+
+    <!-- azd down -->
+    <rect x="638" y="316" width="560" height="74" rx="8" fill="#fff1f2" stroke="#fda4af"/>
+    <text x="652" y="336" fill="#9f1239" font-size="12" font-weight="700">4. azd down (--force --purge)</text>
+    <text x="652" y="354" fill="#881337" font-size="11">• [predown.sh] サブスクリプション内の `stack-rls-*` / `stack-stamp-*` Deployment Stacks を列挙し、</text>
+    <text x="662" y="370" fill="#881337" font-size="11">`denySettings` 解除＋ `--action-on-unmanage deleteAll` で全動的テナントリソースを先行クリーンアップ</text>
+    <text x="652" y="384" fill="#881337" font-size="11">• その後 Control Plane RG / Shared Pool RG を削除し、Key Vault ソフトデリートも完全パージ</text>
+  </g>
+
+  <!-- Bottom Section: Dynamic Tenant Provisioning & Deletion via Deployment Stacks -->
+  <g filter="url(#shAzd)">
+    <rect x="24" y="424" width="1192" height="314" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+    <rect x="24" y="424" width="1192" height="38" rx="12" fill="#7c3aed"/>
+    <text x="44" y="448" fill="#ffffff" font-size="14" font-weight="700">③ SaaS事業者による稼働中のテナント動的追加・削除フロー (Azure Deployment Stacks 連携)</text>
+
+    <!-- Step 1: SaaS Admin Action -->
+    <rect x="44" y="480" width="250" height="236" rx="10" fill="#faf5ff" stroke="#c084fc" stroke-width="1.5"/>
+    <text x="58" y="504" fill="#581c87" font-size="12.5" font-weight="700">Step 1: SaaS事業者 操作</text>
+    <text x="58" y="524" fill="#6b21a8" font-size="11">(SaaS Admin Portal または CLI)</text>
+    <rect x="58" y="538" width="222" height="72" rx="6" fill="#ffffff" stroke="#d8b4fe"/>
+    <text x="68" y="556" fill="#3b0764" font-size="11" font-weight="700">テナント追加リクエスト:</text>
+    <text x="68" y="572" fill="#4c1d95" font-size="10.5">• tenant_slug: "abc-staffing"</text>
+    <text x="68" y="588" fill="#4c1d95" font-size="10.5">• mode: shared_rls | deployment_stamp</text>
+    <text x="68" y="602" fill="#4c1d95" font-size="10.5">• tier: enterprise / region: japaneast</text>
+
+    <rect x="58" y="622" width="222" height="78" rx="6" fill="#fff1f2" stroke="#fda4af"/>
+    <text x="68" y="640" fill="#9f1239" font-size="11" font-weight="700">テナント解約・削除リクエスト:</text>
+    <text x="68" y="656" fill="#881337" font-size="10.5">• 法定帳簿エクスポート完了確認</text>
+    <text x="68" y="672" fill="#881337" font-size="10.5">• Crypto-Shredding (CMK破棄)</text>
+    <text x="68" y="688" fill="#881337" font-size="10.5">• Stack 削除 (deleteAll) 実行</text>
+
+    <!-- Step 2: pg_durable Control Plane Orchestrator -->
+    <rect x="330" y="480" width="280" height="236" rx="10" fill="#eef2ff" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="346" y="504" fill="#312e81" font-size="12.5" font-weight="700">Step 2: Control Plane (pg_durable)</text>
+    <text x="346" y="526" fill="#3730a3" font-size="11">1. `saas_control.tenant_placements` に</text>
+    <text x="356" y="542" fill="#3730a3" font-size="11">レコード作成 (`generation = 1`)</text>
+    <text x="346" y="564" fill="#3730a3" font-size="11">2. Azure ARM REST API へ</text>
+    <text x="356" y="580" fill="#3730a3" font-size="11">`Microsoft.Resources/deploymentStacks`</text>
+    <text x="356" y="596" fill="#3730a3" font-size="11">PUT リクエストを送信 (冪等実行)</text>
+    <text x="346" y="618" fill="#3730a3" font-size="11">3. ProvisioningState == 'Succeeded'</text>
+    <text x="356" y="634" fill="#3730a3" font-size="11">を確認後、HorizonDB 初期設定を実行</text>
+    <text x="346" y="656" fill="#3730a3" font-size="11">4. `status = 'active'` へ昇格し、</text>
+    <text x="356" y="672" fill="#3730a3" font-size="11">TenantPlacementRouter キャッシュへ配信</text>
+    <rect x="346" y="682" width="248" height="24" rx="5" fill="#dbeafe"/>
+    <text x="356" y="698" fill="#1e40af" font-size="10.5" font-weight="700">途中失敗時は pg_durable が自動補償ロールバック</text>
+
+    <!-- Step 3: Azure Deployment Stacks Execution -->
+    <rect x="646" y="480" width="548" height="236" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+    <text x="664" y="504" fill="#0f172a" font-size="12.5" font-weight="700">Step 3: Azure Deployment Stacks によるリソース実体化と保護</text>
+
+    <!-- Option A: Shared RLS Stack -->
+    <rect x="664" y="520" width="252" height="180" rx="8" fill="#f0f9ff" stroke="#38bdf8"/>
+    <text x="676" y="542" fill="#0369a1" font-size="11.5" font-weight="700">パターンA: stack-rls-{slug}</text>
+    <text x="676" y="560" fill="#075985" font-size="10.5">TemplateSpec: ts-tenant-shared-rls</text>
+    <text x="676" y="580" fill="#0c4a6e" font-size="10.5">• Key Vault Key: `cmk-tenant-{id}`</text>
+    <text x="676" y="596" fill="#0c4a6e" font-size="10.5">• Storage Container: `tenant-{id}`</text>
+    <text x="676" y="612" fill="#0c4a6e" font-size="10.5">• Shared HorizonDB: RLS + DEK登録</text>
+    <text x="676" y="628" fill="#0c4a6e" font-size="10.5">• Monitor Alert Tag: `tenantId={id}`</text>
+    <text x="676" y="650" fill="#047857" font-size="10.5" font-weight="700">削除時: CMK破棄 + Container削除 +</text>
+    <text x="676" y="666" fill="#047857" font-size="10.5" font-weight="700">RLSパーティション DETACH &amp; DROP</text>
+
+    <!-- Option B: Stamp Stack -->
+    <rect x="928" y="520" width="252" height="180" rx="8" fill="#fffbeb" stroke="#f59e0b"/>
+    <text x="940" y="542" fill="#92400e" font-size="11.5" font-weight="700">パターンB: stack-stamp-{slug}</text>
+    <text x="940" y="560" fill="#b45309" font-size="10.5">TemplateSpec: ts-tenant-deployment-stamp</text>
+    <text x="940" y="580" fill="#78350f" font-size="10.5">• 専用 RG: `rg-stamp-{slug}-{env}`</text>
+    <text x="940" y="596" fill="#78350f" font-size="10.5">• 専用 HorizonDB Cluster + VNet/PE</text>
+    <text x="940" y="612" fill="#78350f" font-size="10.5">• 専用 Storage / AI Search / Key Vault</text>
+    <text x="940" y="628" fill="#78350f" font-size="10.5">• `denySettings: denyDelete` (誤削除防止)</text>
+    <text x="940" y="650" fill="#b91c1c" font-size="10.5" font-weight="700">削除時: Stack削除1回で RG・DB・VNet・</text>
+    <text x="940" y="666" fill="#b91c1c" font-size="10.5" font-weight="700">Private Endpoint を孤児ゼロで完全削除</text>
+
+    <!-- Arrows -->
+    <path d="M 294 590 L 326 590" fill="none" stroke="#7c3aed" stroke-width="2.5" marker-end="url(#arrP)"/>
+    <path d="M 610 590 L 642 590" fill="none" stroke="#0284c7" stroke-width="2.5" marker-end="url(#arrB)"/>
+  </g>
+</svg>

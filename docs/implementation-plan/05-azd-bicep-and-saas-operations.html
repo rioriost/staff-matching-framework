@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vol.5 Bicep + azd プラットフォーム管理と SaaS事業者によるテナント運用・Azureポータル監視実装 | Staff Matching Implementation Plan</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">Plan Vol. 05</span>
+        <span>Bicep + azd Lifecycle, Deployment Stacks &amp; SaaS Provider Operations</span>
+      </a>
+      <nav class="topnav">
+        <a href="index.html">00. 実装プラン統括</a>
+        <a href="01-architecture-review-and-delta.html">01. 設計レビュー &amp; 修正内容</a>
+        <a href="02-multi-agent-orchestration.html">02. マルチエージェント編成</a>
+        <a href="03-phases-and-quality-gates.html">03. Phase 0–6 &amp; Gate G0–G6</a>
+        <a href="04-lean4-and-coverage-testing.html">04. Lean 4 × カバレッジ戦略</a>
+        <a href="05-azd-bicep-and-saas-operations.html" class="active">05. Bicep/azd &amp; SaaS運用監視</a>
+        <a href="../architecture/index.html">← 設計書 (Architecture)</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout-container">
+    <aside class="sidebar">
+      <p class="sidebar-title">Vol.5 目次</p>
+      <ul class="sidebar-nav">
+        <li><a href="#azd-bicep-spec" class="current">1. azure.yaml &amp; azd コマンド完全定義</a></li>
+        <li><a href="#deployment-stacks-impl">2. Bicep Template Specs &amp; Deployment Stacks</a></li>
+        <li><a href="#saas-admin-mockup">3. SaaS事業者用 管理コンソール実機モック</a></li>
+        <li><a href="#azure-portal-kql">4. Azure Monitor Workbooks &amp; Sentinel KQL</a></li>
+      </ul>
+      <p class="sidebar-title">他の実装プラン分冊へ</p>
+      <ul class="sidebar-nav">
+        <li><a href="04-lean4-and-coverage-testing.html">← 04. Lean 4 × カバレッジ戦略</a></li>
+        <li><a href="index.html">→ 00. 実装プラン統括へ戻る</a></li>
+        <li><a href="../architecture/index.html">→ アーキテクチャ設計書へ</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section class="hero">
+        <div class="hero-eyebrow">Azure Developer CLI (azd) × Bicep Deployment Stacks × Azure Monitor / Sentinel</div>
+        <h1>Vol.5: Bicep + <code>azd</code> (<code>provision/deploy/up/down</code>) による基盤管理と、SaaS事業者によるテナント運用・Azureポータル監視の実装仕様</h1>
+        <p>
+          プラットフォーム全体のデプロイ・更新・破棄は <code>azd provision / deploy / up / down</code> で一括管理しつつ、稼働中の各テナントの追加・削除・移行および性能・セキュリティ監視は <strong>SaaS Control Plane Admin Portal</strong> と <strong>Azureポータル（Deployment Stacks / Azure Monitor Workbooks / Managed Grafana / Microsoft Sentinel）</strong> で行える実装コードとインタラクティブ管理画面モックアップを提供します。
+        </p>
+      </section>
+
+      <!-- 1. azure.yaml & azd Lifecycle Specification -->
+      <section id="azd-bicep-spec" class="section-card">
+        <div class="section-header">
+          <h2>1. <code>azure.yaml</code> と <code>azd provision / deploy / up / down</code> の実装仕様</h2>
+          <span class="req-tag">Azure Developer CLI (azd) Specification</span>
+        </div>
+
+        <div class="diagram-frame">
+          <img src="diagrams/04-azd-bicep-deployment-stacks.svg" alt="azd Bicep and Deployment Stacks" />
+          <div class="diagram-caption">
+            <span>図4: azure.yaml / Bicep モジュール構成と Azure Deployment Stacks によるテナント動的ライフサイクル</span>
+          </div>
+        </div>
+
+        <pre><code># azure.yaml — 次世代人材派遣SaaSフレームワーク プラットフォーム定義
+name: staff-matching-saas-framework
+metadata:
+  template: staff-matching-saas-framework@2.0.0
+
+infra:
+  provider: bicep
+  path: infra
+  module: main
+
+services:
+  # 1. オペレーター向け Headless API / GraphQL BFF (Rust / Axum)
+  api-bff:
+    project: ./crates/api-bff
+    language: rust
+    host: containerapp
+    docker:
+      path: ./Dockerfile.rust
+      target: api-bff
+
+  # 2. 大規模並列マッチングソルバ &amp; pg_durable ワーカー (Rust / Rayon)
+  solver-worker:
+    project: ./crates/matching-solver
+    language: rust
+    host: containerapp
+    docker:
+      path: ./Dockerfile.rust
+      target: solver-worker
+
+  # 3. 人材派遣オペレーター向け マルチデバイス Web アプリ (PC/Tablet/Mobile)
+  web-operator:
+    project: ./apps/web-operator
+    language: ts
+    host: containerapp
+    docker:
+      path: ./apps/web-operator/Dockerfile
+
+  # 4. SaaS事業者向け Control Plane 管理コンソール (テナント追加/削除/監視連携)
+  saas-admin:
+    project: ./apps/saas-admin
+    language: ts
+    host: containerapp
+    docker:
+      path: ./apps/saas-admin/Dockerfile
+
+hooks:
+  preprovision:
+    shell: sh
+    run: ./hooks/preprovision.sh
+    interactive: false
+  postprovision:
+    shell: sh
+    run: ./hooks/postprovision.sh
+    interactive: false
+  predown:
+    shell: sh
+    run: ./hooks/predown.sh
+    interactive: false</code></pre>
+
+        <h3><code>hooks/predown.sh</code> — 動的テナント Deployment Stacks の安全な先行回収スクリプト</h3>
+        <pre><code>#!/usr/bin/env bash
+# hooks/predown.sh
+# azd down 実行時に、動的に作成された全テナントの Azure Deployment Stacks (stack-rls-* / stack-stamp-*)
+# を孤児リソースゼロで先行削除し、Key Vault ソフトデリートもパージする
+set -euo pipefail
+
+ENV_NAME="${AZURE_ENV_NAME}"
+SUB_ID="${AZURE_SUBSCRIPTION_ID}"
+
+echo "[predown] Enumerating dynamic tenant Deployment Stacks for environment: ${ENV_NAME}..."
+STACKS=$(az stack sub list --subscription "${SUB_ID}" \
+  --query "[?starts_with(name, 'stack-rls-${ENV_NAME}-') || starts_with(name, 'stack-stamp-${ENV_NAME}-')].name" -o tsv)
+
+for stack in ${STACKS}; do
+  echo "[predown] Removing denySettings and deleting tenant Deployment Stack: ${stack}..."
+  az stack sub delete \
+    --name "${stack}" \
+    --subscription "${SUB_ID}" \
+    --action-on-unmanage deleteAll \
+    --bypass-stack-out-of-sync-error \
+    --yes
+done
+
+echo "[predown] All dynamic tenant stacks cleanly removed. Proceeding with platform azd down."</code></pre>
+      </section>
+
+      <!-- 2. Bicep Template Specs & Deployment Stacks -->
+      <section id="deployment-stacks-impl" class="section-card">
+        <div class="section-header">
+          <h2>2. Bicep Template Specs と Azure Deployment Stacks によるテナント動的追加・削除</h2>
+          <span class="req-tag indigo">Dynamic Tenant Lifecycle via ARM Deployment Stacks</span>
+        </div>
+        <p>
+          SaaS事業者が管理画面（または CLI）から新規テナントを追加すると、Control Plane の <code>crates/control-plane-operator</code> が Azure ARM API の <code>Microsoft.Resources/deploymentStacks</code> を呼び出します。これにより、CI/CD パイプラインを介さずに Bicep の型安全性と削除保証（<code>actionOnUnmanage: deleteAll</code>）を100%享受できます。
+        </p>
+
+        <pre><code>// infra/template-specs/tenant-stamp.bicep
+// Deployment Stamp 選択テナント用の専用リソース一式を定義する Bicep 型紙
+targetScope = 'subscription'
+
+@description('テナント識別子 (UUID)')
+param tenantId string
+
+@description('テナントスラッグ (例: abc-staffing)')
+param tenantSlug string
+
+@description('環境名 (例: prod)')
+param environmentName string
+
+@description('デプロイリージョン')
+param location string = 'japaneast'
+
+var rgName = 'rg-stamp-${tenantSlug}-${environmentName}'
+var commonTags = {
+  'saas:environment': environmentName
+  'saas:tenantId': tenantId
+  'saas:tenantSlug': tenantSlug
+  'saas:isolationMode': 'deployment_stamp'
+  'saas:managedBy': 'azure-deployment-stack'
+}
+
+resource stampRg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
+  name: rgName
+  location: location
+  tags: commonTags
+}
+
+module stampResources '../modules/stamp-tenant/stamp-core.bicep' = {
+  name: 'deploy-stamp-${tenantSlug}'
+  scope: stampRg
+  params: {
+    location: location
+    tenantId: tenantId
+    tenantSlug: tenantSlug
+    tags: commonTags
+    // 専用 HorizonDB Cluster + 専用 Key Vault (CMK) + 専用 Blob Storage + 専用 AI Search + VNet/Private Endpoints
+  }
+}
+
+output stampResourceGroupName string = stampRg.name
+output horizonDbEndpoint string = stampResources.outputs.horizonDbFqdn
+output keyVaultKeyUri string = stampResources.outputs.cmkKeyUri</code></pre>
+      </section>
+
+      <!-- 3. Interactive SaaS Provider Control Plane Admin Console Mockup -->
+      <section id="saas-admin-mockup" class="section-card">
+        <div class="section-header">
+          <h2>3. SaaS事業者向け Control Plane 管理コンソール（インタラクティブ実機モックアップ）</h2>
+          <span class="req-tag emerald">Interactive SaaS Provider Portal (`apps/saas-admin`)</span>
+        </div>
+        <p>
+          以下は、SaaS事業者が日常運用で使用する <strong>SaaS Control Plane Admin Portal</strong> のインタラクティブ・モックアップです。上部のタブを切り替えることで、<strong>① テナントの追加・削除・無停止Stamp昇格（Deployment Stacks連携）</strong>、<strong>② テナント別性能監視と Noisy Neighbor 制御</strong>、<strong>③ PII トークンバケット・セキュリティ監視（Zero-Trust SOC）</strong> の各画面と Azureポータル連携操作を確認できます。
+        </p>
+
+        <div class="mock-shell" id="saas-ops-mock">
+          <div class="mock-toolbar">
+            <div class="mock-toolbar-title">
+              <span>🛡️</span>
+              <span>SaaS Provider Control Plane — Platform Operations &amp; Azure Portal Bridge</span>
+              <span class="badge badge-green">Zero-Trust Mode (PII Blind)</span>
+            </div>
+            <div class="device-switcher" role="tablist">
+              <button type="button" class="device-btn active" onclick="switchOpsTab('tenants', this)">① テナント管理 (Add / Delete / Migrate)</button>
+              <button type="button" class="device-btn" onclick="switchOpsTab('perf', this)">② 性能・クォータ監視 (HorizonDB &amp; Solver)</button>
+              <button type="button" class="device-btn" onclick="switchOpsTab('sec', this)">③ セキュリティ・PII窃取防止 SOC</button>
+            </div>
+          </div>
+
+          <div class="mock-viewport">
+            <!-- TAB 1: Tenant Lifecycle Management -->
+            <div id="ops-tab-tenants" style="padding: 18px; background: #fff;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
+                <div>
+                  <h4 style="margin:0; color:#0f172a;">契約テナント一覧 &amp; Azure Deployment Stacks 状態</h4>
+                  <span style="font-size:0.8rem; color:#64748b;">全 48 テナント稼働中 (Shared RLS: 41社 / Dedicated Stamp: 7社) | <code>azd env: prod-japaneast</code></span>
+                </div>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="action-btn primary" onclick="toggleNewTenantModal()">＋ 新規テナント追加 (Deployment Stack 作成)</button>
+                </div>
+              </div>
+
+              <!-- Collapsible New Tenant Wizard -->
+              <div id="new-tenant-wizard" style="display:none; background:#eff6ff; border:1px solid #93c5fd; border-radius:10px; padding:16px; margin-bottom:16px;">
+                <h4 style="margin:0 0 8px 0; color:#1e3a8a;">新規テナント・オンボーディング (Bicep Template Spec 駆動)</h4>
+                <div class="grid-3" style="margin-bottom:12px;">
+                  <div style="background:#fff; padding:10px; border-radius:8px; border:1px solid #cbd5e1;">
+                    <div style="font-size:0.75rem; font-weight:700; color:#475569;">企業名 / テナントスラッグ</div>
+                    <div style="font-size:0.9rem; font-weight:700; color:#0f172a; margin-top:4px;">東都メディカルスタッフ (<code>toto-med</code>)</div>
+                  </div>
+                  <div style="background:#fff; padding:10px; border-radius:8px; border:1px solid #cbd5e1;">
+                    <div style="font-size:0.75rem; font-weight:700; color:#475569;">分離方式 (Isolation Mode)</div>
+                    <div style="font-size:0.85rem; font-weight:700; color:#4338ca; margin-top:4px;">● Deployment Stamp (専用RG/DB/KV)</div>
+                    <div style="font-size:0.74rem; color:#64748b;">○ Shared RLS (共有プール行分離・15秒配備)</div>
+                  </div>
+                  <div style="background:#fff; padding:10px; border-radius:8px; border:1px solid #cbd5e1;">
+                    <div style="font-size:0.75rem; font-weight:700; color:#475569;">初期同梱マスタ &amp; Wasmプラグイン</div>
+                    <div style="font-size:0.82rem; color:#0f172a; margin-top:4px;">✓ 全国駅/労働法/3者契約マスタ<br/>✓ <code>medical-nightshift-v2.wasm</code></div>
+                  </div>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <span style="font-size:0.78rem; color:#1e40af;">実行コマンド相当: <code>az stack sub create --name stack-stamp-prod-toto-med --template-spec ts-tenant-deployment-stamp --deny-settings-mode denyDelete</code></span>
+                  <button type="button" class="action-btn approve" onclick="toggleNewTenantModal()">Deployment Stack プロビジョニング開始</button>
+                </div>
+              </div>
+
+              <div class="table-wrap" style="margin:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>テナント名 / ID</th>
+                      <th>分離方式 (Isolation)</th>
+                      <th>Azure Deployment Stack / 世代</th>
+                      <th>規模 (Staff / Orders)</th>
+                      <th>Azure Portal 連携 &amp; ライフサイクル操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>株式会社アペックス・スタッフィング</strong><br/><code>tenant_slug: apex-staff</code></td>
+                      <td><span class="badge badge-amber">deployment_stamp</span><br/>専用RG + 専用HorizonDB</td>
+                      <td><code>stack-stamp-prod-apex</code><br/><span class="badge badge-green">Succeeded (Gen: 3)</span></td>
+                      <td>スタッフ: 84,200名<br/>求人案件: 14,500件</td>
+                      <td>
+                        <span class="badge badge-blue">Azure Portal: Stackブレード ↗</span>
+                        <span class="badge badge-slate">Workbook ↗</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><strong>メトロキャリア派遣株式会社</strong><br/><code>tenant_slug: metro-career</code></td>
+                      <td><span class="badge badge-indigo">shared_rls</span><br/>共有HorizonDB + FORCE RLS</td>
+                      <td><code>stack-rls-prod-metro</code><br/><span class="badge badge-green">Succeeded (Gen: 1)</span></td>
+                      <td>スタッフ: 46,800名<br/>求人案件: 6,100件</td>
+                      <td>
+                        <span class="badge badge-purple">⚡ 無停止 Stamp 昇格 (Live Migrate)</span>
+                        <span class="badge badge-blue">Azure Portal ↗</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><strong>サンライズ軽作業スタッフ (解約手続中)</strong><br/><code>tenant_slug: sunrise-work</code></td>
+                      <td><span class="badge badge-indigo">shared_rls</span><br/>法定帳簿エクスポート完了済</td>
+                      <td><code>stack-rls-prod-sunrise</code><br/><span class="badge badge-red">Decommissioning</span></td>
+                      <td>スタッフ: 3,100名<br/>求人案件: 0件</td>
+                      <td>
+                        <span class="badge badge-red">🗑️ CMK破棄 &amp; Stack完全削除 (deleteAll)</span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- TAB 2: Performance & Quota Monitoring -->
+            <div id="ops-tab-perf" style="display:none; padding: 18px; background: #fff;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                <div>
+                  <h4 style="margin:0; color:#0f172a;">HorizonDB &amp; Rust マッチングソルバ リアルタイム性能・SLO監視</h4>
+                  <span style="font-size:0.8rem; color:#64748b;">データソース: Azure Monitor Workspace / OpenTelemetry Collector / Azure Managed Grafana</span>
+                </div>
+                <span class="badge badge-blue">Azure Portal で「HorizonDB &amp; Solver Workbook」を開く ↗</span>
+              </div>
+
+              <div class="grid-3" style="margin-bottom:16px;">
+                <div class="info-box success" style="margin:0;">
+                  <h4>ハイブリッド候補検索 レイテンシ (SLO &lt; 120ms)</h4>
+                  <p style="font-size:1.4rem; font-weight:800; color:#065f46; margin:4px 0;">p95: 48 ms / p99: 89 ms</p>
+                  <p style="font-size:0.78rem; margin:0;">DiskANN + BM25 + PostGIS 統合クエリ (過去1時間: 142,800 クエリ)</p>
+                </div>
+                <div class="info-box primary" style="margin:0;">
+                  <h4>Rust 全体最適ソルバ 計算時間 (SLO &lt; 1.8s)</h4>
+                  <p style="font-size:1.4rem; font-weight:800; color:#1e40af; margin:4px 0;">p95: 0.74 s / 最大成分: 410ノード</p>
+                  <p style="font-size:0.78rem; margin:0;">Union-Find 連結成分分解数: 平均 38.4 成分 / Rayon 16並列</p>
+                </div>
+                <div class="info-box warning" style="margin:0;">
+                  <h4>Noisy Neighbor 検知 &amp; 共有プール負荷</h4>
+                  <p style="font-size:1.1rem; font-weight:800; color:#92400e; margin:4px 0;">⚠️ <code>metro-career</code> が共有IOPSの 44% を消費中</p>
+                  <p style="font-size:0.78rem; margin:0;">推奨アクション: バッチ並列度を8→4へ自動制限済。Stamp昇格を推奨。</p>
+                </div>
+              </div>
+
+              <div class="table-wrap" style="margin:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>監視メトリクス名 (OpenTelemetry / Azure Monitor)</th>
+                      <th>現在値</th>
+                      <th>アラート閾値</th>
+                      <th>自動制御 / スケールアクション</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><code>horizondb.diskann.search_latency_ms</code> (p95)</td>
+                      <td><strong>48 ms</strong></td>
+                      <td>&gt; 120 ms (5分間継続)</td>
+                      <td>HorizonDB Read Replica のオートスケール追加 (最大 6 Replicas)</td>
+                    </tr>
+                    <tr>
+                      <td><code>solver.mcmf.duration_ms</code> (10k×1k batch)</td>
+                      <td><strong>740 ms</strong></td>
+                      <td>&gt; 1,800 ms</td>
+                      <td>Container Apps <code>solver-worker</code> KEDA レプリカ数を即時スケールアウト</td>
+                    </tr>
+                    <tr>
+                      <td><code>wasm.plugin.fuel_exhausted_total</code></td>
+                      <td><strong>0 件</strong></td>
+                      <td>&gt; 3 件 / 分</td>
+                      <td>該当テナントのカスタム Wasm プラグインを自動バイパスし基本スコアへフォールバック</td>
+                    </tr>
+                    <tr>
+                      <td><code>fabric.mirroring.replication_lag_seconds</code></td>
+                      <td><strong>2.4 秒</strong></td>
+                      <td>&gt; 60 秒</td>
+                      <td>Azure Monitor アラート通知 + Mirroring ワーカー再接続</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- TAB 3: Security & PII Anti-Exfiltration SOC -->
+            <div id="ops-tab-sec" style="display:none; padding: 18px; background: #fff;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                <div>
+                  <h4 style="margin:0; color:#991b1b;">Zero-Trust セキュリティ監視 &amp; PII 大量窃取防止 SOC ダッシュボード</h4>
+                  <span style="font-size:0.8rem; color:#64748b;">※SaaS事業者はスタッフの個人情報を一切閲覧できません。トークンバケット消費率とDB拒否イベントのみが表示されます。</span>
+                </div>
+                <span class="badge badge-red">Microsoft Sentinel インシデントブレードを開く ↗</span>
+              </div>
+
+              <div class="info-box danger" style="margin-bottom:14px;">
+                <h4>🚨 自動封じ込め完了アラート (Sentinel Incident #SEN-2026-0891)</h4>
+                <p style="margin:4px 0; font-size:0.86rem;">
+                  <strong>検知内容:</strong> テナント <code>metro-career</code> のオペレーター <code>op_id: 8f92...3b1c</code> が 11分間に 15件のスタッフ連絡先を開示し、16件目の要求で HorizonDB が <code>ERRCODE 54000 (PII_RATE_LIMIT_EXCEEDED)</code> を送出しました。<br/>
+                  <strong>自動対応 (SOAR Playbook):</strong> 検知から <strong>1.8秒後</strong> に Entra ID リフレッシュトークンを強制失効させ、<code>saas_control.operator_quarantine</code> に登録完了。テナントの <code>tenant_security_admin</code> へ承認依頼を通知済みです。
+                </p>
+              </div>
+
+              <div class="table-wrap" style="margin:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>時刻 (JST)</th>
+                      <th>テナント / 分離モード</th>
+                      <th>イベント種別 / SQLSTATE</th>
+                      <th>発生主体 (匿名化ID)</th>
+                      <th>システム自動措置</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>10:31:14</td>
+                      <td><code>metro-career</code> (RLS)</td>
+                      <td><span class="badge badge-red">PII_RATE_LIMIT_EXCEEDED (54000)</span></td>
+                      <td><code>op_8f92...3b1c</code> (Role: operator)</td>
+                      <td><strong>DB即時遮断 + Entraセッション強制失効 + Sentinel起票</strong></td>
+                    </tr>
+                    <tr>
+                      <td>09:15:42</td>
+                      <td><code>apex-staff</code> (Stamp)</td>
+                      <td><span class="badge badge-amber">PII_ACCESS_DENIED (42501)</span></td>
+                      <td><code>adm_4c10...9a02</code> (Role: security_admin)</td>
+                      <td><strong>職務分掌ルールにより復号拒否 (監査台帳へ永久記録)</strong></td>
+                    </tr>
+                    <tr>
+                      <td>04:00:00</td>
+                      <td>全 48 テナント</td>
+                      <td><span class="badge badge-green">4-Way PITR Audit &amp; Hash Chain Verify</span></td>
+                      <td><code>system_cron_verifier</code></td>
+                      <td><strong>全テナントの監査ハッシュ鎖・Blob整合性 100% 正常確認</strong></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Azure Monitor Workbooks & Sentinel KQL Queries -->
+      <section id="azure-portal-kql" class="section-card">
+        <div class="section-header">
+          <h2>4. Azureポータル監視用の KQL クエリ実装 (`infra/modules/monitoring-soc/`)</h2>
+          <span class="req-tag rose">Azure Monitor &amp; Microsoft Sentinel KQL</span>
+        </div>
+        <p>
+          Bicep によって Log Analytics ワークスペースおよび Microsoft Sentinel に自動デプロイされる、性能監視および PII 大量窃取検知用の KQL（Kusto Query Language）クエリです。
+        </p>
+
+        <pre><code>// ============================================================================
+// KQL 1: Microsoft Sentinel High-Severity Rule — PII 大量窃取試行 &amp; 権限昇格プローブ検知
+// ============================================================================
+AzureDiagnostics
+| where ResourceProvider == "MICROSOFT.DBFORPOSTGRESQL"
+| where Category == "PostgreSQLLogs"
+| where errorLevel_s == "ERROR" or errorLevel_s == "FATAL"
+| where sqlerrcode_s in ("54000", "42501", "40001")
+| parse Message with * "tenant=" TenantId:string " operator=" OperatorId:string " reason=" DenyReason:string
+| summarize
+    AttemptCount = count(),
+    FirstAttempt = min(TimeGenerated),
+    LastAttempt = max(TimeGenerated),
+    ErrorCodes = make_set(sqlerrcode_s)
+    by TenantId, OperatorId, bin(TimeGenerated, 5m)
+| where AttemptCount &gt;= 1
+| extend AlertSeverity = iff(ErrorCodes has "54000", "High", "Medium")
+| project TimeGenerated = LastAttempt, TenantId, OperatorId, AttemptCount, ErrorCodes, AlertSeverity
+
+// ============================================================================
+// KQL 2: Azure Monitor Workbook — テナント別 HorizonDB &amp; マッチングソルバ SLO 監視
+// ============================================================================
+AppRequests
+| where AppRoleName in ("api-bff", "solver-worker")
+| extend TenantId = tostring(Properties["tenant_id"]),
+         IsolationMode = tostring(Properties["isolation_mode"]),
+         OperationType = tostring(Properties["matching_op"])
+| summarize
+    RequestCount = count(),
+    P50_Ms = percentile(DurationMs, 50),
+    P95_Ms = percentile(DurationMs, 95),
+    P99_Ms = percentile(DurationMs, 99),
+    SuccessRate = round(100.0 * countif(Success == true) / count(), 2)
+    by TenantId, IsolationMode, OperationType, bin(TimeGenerated, 15m)
+| extend SloBreached = iff(
+    (OperationType == "hybrid_candidate_search" and P95_Ms &gt; 120) or
+    (OperationType == "global_mcmf_solve" and P95_Ms &gt; 1800),
+    "SLO_WARNING", "HEALTHY")
+| order by P95_Ms desc</code></pre>
+      </section>
+
+      <footer class="footer">
+        <p><a href="04-lean4-and-coverage-testing.html">← Vol.4 Lean 4 × カバレッジ戦略</a> | <a href="index.html">↑ 00. 実装プラン統括ポータルへ戻る</a> | <a href="../architecture/index.html">← アーキテクチャ設計書へ戻る</a></p>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    function switchOpsTab(tab, btn) {
+      document.getElementById('ops-tab-tenants').style.display = (tab === 'tenants') ? 'block' : 'none';
+      document.getElementById('ops-tab-perf').style.display = (tab === 'perf') ? 'block' : 'none';
+      document.getElementById('ops-tab-sec').style.display = (tab === 'sec') ? 'block' : 'none';
+      var buttons = btn.parentElement.querySelectorAll('.device-btn');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].classList.remove('active');
+      }
+      btn.classList.add('active');
+    }
+    function toggleNewTenantModal() {
+      var el = document.getElementById('new-tenant-wizard');
+      el.style.display = (el.style.display === 'none') ? 'block' : 'none';
+    }
+  </script>
+</body>
+</html>

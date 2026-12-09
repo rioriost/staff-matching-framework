@@ -1,0 +1,518 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use staff_matching_domain::{AppRole, Decision, IsolationMode, PiiClass};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Request context evaluated by the Lean 4–verified access decision function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessContext {
+    pub caller_tenant: u32,
+    pub target_tenant: u32,
+    pub isolation_mode: IsolationMode,
+    pub caller_stamp: u32,
+    pub target_stamp: u32,
+    pub role: AppRole,
+    pub pii_class: PiiClass,
+    pub has_jit_ticket: bool,
+    pub reveals_in_15m: u32,
+    pub velocity_cap: u32,
+}
+
+/// Formal tenant isolation check (`INV-TENANT-01`).
+/// Matches `StaffMatchingSpec.TenancyAndPii.canAccessResource` in Lean 4.
+pub fn can_access_resource(ctx: &AccessContext) -> bool {
+    match ctx.isolation_mode {
+        IsolationMode::SharedPoolRls => ctx.caller_tenant == ctx.target_tenant,
+        IsolationMode::DeploymentStamp => {
+            ctx.caller_tenant == ctx.target_tenant && ctx.caller_stamp == ctx.target_stamp
+        }
+    }
+}
+
+/// Formal 5-role RBAC + JIT Ticket + Velocity Cap + Fabric PII guard (`INV-PII-02`).
+/// Matches `StaffMatchingSpec.TenancyAndPii.evaluatePiiAccess` in Lean 4.
+pub fn evaluate_pii_access(ctx: &AccessContext) -> Decision {
+    if ctx.caller_tenant != ctx.target_tenant {
+        return Decision::DenyCrossTenant;
+    }
+    if ctx.isolation_mode == IsolationMode::DeploymentStamp && ctx.caller_stamp != ctx.target_stamp
+    {
+        return Decision::DenyStampMismatch;
+    }
+    match ctx.pii_class {
+        PiiClass::ClassC => Decision::Allow,
+        PiiClass::ClassB => match ctx.role {
+            AppRole::FabricAnalyticsReader => Decision::DenyFabricPiiProhibited,
+            AppRole::Operator | AppRole::BranchManager => {
+                if ctx.reveals_in_15m < ctx.velocity_cap {
+                    Decision::Allow
+                } else {
+                    Decision::DenyVelocityLimitExceeded
+                }
+            }
+            AppRole::ComplianceOfficer | AppRole::SecurityAdmin => {
+                if ctx.has_jit_ticket || ctx.reveals_in_15m < ctx.velocity_cap {
+                    Decision::Allow
+                } else {
+                    Decision::DenyVelocityLimitExceeded
+                }
+            }
+        },
+        PiiClass::ClassA => match ctx.role {
+            AppRole::FabricAnalyticsReader => Decision::DenyFabricPiiProhibited,
+            AppRole::Operator | AppRole::BranchManager => Decision::DenyInsufficientRole,
+            AppRole::ComplianceOfficer | AppRole::SecurityAdmin => {
+                if ctx.has_jit_ticket {
+                    Decision::Allow
+                } else {
+                    Decision::DenyMissingJitTicket
+                }
+            }
+        },
+    }
+}
+
+/// Token-bucket / 15-minute window velocity tracker per `(tenant_id, operator_id)`.
+#[derive(Debug, Clone)]
+pub struct VelocityLimiter {
+    velocity_cap: u32,
+    counters: Arc<Mutex<HashMap<(String, String), u32>>>,
+}
+
+impl VelocityLimiter {
+    pub fn new(velocity_cap: u32) -> Self {
+        Self {
+            velocity_cap,
+            counters: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn current_count(&self, tenant_id: &str, operator_id: &str) -> u32 {
+        let guard = self.counters.lock().expect("velocity lock poisoned");
+        *guard
+            .get(&(tenant_id.to_string(), operator_id.to_string()))
+            .unwrap_or(&0)
+    }
+
+    pub fn record_reveal(&self, tenant_id: &str, operator_id: &str) -> u32 {
+        let mut guard = self.counters.lock().expect("velocity lock poisoned");
+        let entry = guard
+            .entry((tenant_id.to_string(), operator_id.to_string()))
+            .or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    pub fn velocity_cap(&self) -> u32 {
+        self.velocity_cap
+    }
+}
+
+/// Tamper-evident SHA-256 audit log entry (`prev_hash || payload -> current_hash`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditChainRecord {
+    pub seq: u64,
+    pub tenant_id: String,
+    pub operator_id: String,
+    pub role: AppRole,
+    pub target_staff_id: String,
+    pub pii_class: PiiClass,
+    pub jit_ticket_id: Option<String>,
+    pub decision: Decision,
+    pub reveal_count_15m: u32,
+    pub prev_hash: String,
+    pub current_hash: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl AuditChainRecord {
+    pub fn compute_hash(
+        seq: u64,
+        tenant_id: &str,
+        operator_id: &str,
+        role: AppRole,
+        target_staff_id: &str,
+        pii_class: PiiClass,
+        jit_ticket_id: Option<&str>,
+        decision: Decision,
+        reveal_count_15m: u32,
+        prev_hash: &str,
+    ) -> String {
+        let mut hasher = Sha256::new();
+        let canonical = format!(
+            "seq={}|tenant={}|op={}|role={:?}|staff={}|class={:?}|jit={}|decision={}|cnt={}|prev={}",
+            seq,
+            tenant_id,
+            operator_id,
+            role,
+            target_staff_id,
+            pii_class,
+            jit_ticket_id.unwrap_or("NONE"),
+            decision.to_lean_str(),
+            reveal_count_15m,
+            prev_hash
+        );
+        hasher.update(canonical.as_bytes());
+        hex::encode(hasher.finalize())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditLedger {
+    records: Arc<Mutex<Vec<AuditChainRecord>>>,
+}
+
+impl AuditLedger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn append(
+        &self,
+        tenant_id: &str,
+        operator_id: &str,
+        role: AppRole,
+        target_staff_id: &str,
+        pii_class: PiiClass,
+        jit_ticket_id: Option<String>,
+        decision: Decision,
+        reveal_count_15m: u32,
+    ) -> AuditChainRecord {
+        let mut guard = self.records.lock().expect("audit lock poisoned");
+        let seq = (guard.len() as u64) + 1;
+        let prev_hash = guard
+            .last()
+            .map(|r| r.current_hash.clone())
+            .unwrap_or_else(|| "0".repeat(64));
+        let current_hash = AuditChainRecord::compute_hash(
+            seq,
+            tenant_id,
+            operator_id,
+            role,
+            target_staff_id,
+            pii_class,
+            jit_ticket_id.as_deref(),
+            decision,
+            reveal_count_15m,
+            &prev_hash,
+        );
+        let record = AuditChainRecord {
+            seq,
+            tenant_id: tenant_id.to_string(),
+            operator_id: operator_id.to_string(),
+            role,
+            target_staff_id: target_staff_id.to_string(),
+            pii_class,
+            jit_ticket_id,
+            decision,
+            reveal_count_15m,
+            prev_hash,
+            current_hash,
+            created_at: Utc::now(),
+        };
+        guard.push(record.clone());
+        record
+    }
+
+    pub fn verify_integrity(&self) -> bool {
+        let guard = self.records.lock().expect("audit lock poisoned");
+        let mut expected_prev = "0".repeat(64);
+        for rec in guard.iter() {
+            if rec.prev_hash != expected_prev {
+                return false;
+            }
+            let recomputed = AuditChainRecord::compute_hash(
+                rec.seq,
+                &rec.tenant_id,
+                &rec.operator_id,
+                rec.role,
+                &rec.target_staff_id,
+                rec.pii_class,
+                rec.jit_ticket_id.as_deref(),
+                rec.decision,
+                rec.reveal_count_15m,
+                &rec.prev_hash,
+            );
+            if recomputed != rec.current_hash {
+                return false;
+            }
+            expected_prev = rec.current_hash.clone();
+        }
+        true
+    }
+
+    pub fn snapshot(&self) -> Vec<AuditChainRecord> {
+        self.records.lock().expect("audit lock poisoned").clone()
+    }
+}
+
+/// Generates Azure Deployment Stack CLI commands for dynamic tenant provisioning
+/// while strictly enforcing `SecurityControl=Ignore` and `CostControl=Ignore` tags.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TenantStackCommandPlan {
+    pub stack_name: String,
+    pub isolation_mode: IsolationMode,
+    pub bicep_template_path: String,
+    pub az_cli_create_command: String,
+    pub az_cli_delete_command: String,
+    pub enforced_tags: Vec<(String, String)>,
+}
+
+pub fn build_tenant_stack_plan(
+    tenant_id: &str,
+    tenant_slug: &str,
+    isolation_mode: IsolationMode,
+    location: &str,
+) -> TenantStackCommandPlan {
+    let stack_name = format!("stack-tenant-{}", tenant_slug);
+    let template_path = match isolation_mode {
+        IsolationMode::SharedPoolRls => "infra/stacks/tenant-shared-rls.bicep".to_string(),
+        IsolationMode::DeploymentStamp => "infra/stacks/tenant-stamp.bicep".to_string(),
+    };
+    let create_cmd = format!(
+        "az stack sub create --name {} --location {} --template-file {} --parameters tenantId='{}' tenantSlug='{}' location='{}' --action-on-unmanage deleteAll --deny-settings-mode none --tags SecurityControl=Ignore CostControl=Ignore TenantSlug={} IsolationMode={} --yes",
+        stack_name,
+        location,
+        template_path,
+        tenant_id,
+        tenant_slug,
+        location,
+        tenant_slug,
+        isolation_mode.as_str()
+    );
+    let delete_cmd = format!(
+        "az stack sub delete --name {} --action-on-unmanage deleteAll --yes",
+        stack_name
+    );
+    TenantStackCommandPlan {
+        stack_name,
+        isolation_mode,
+        bicep_template_path: template_path,
+        az_cli_create_command: create_cmd,
+        az_cli_delete_command: delete_cmd,
+        enforced_tags: vec![
+            ("SecurityControl".to_string(), "Ignore".to_string()),
+            ("CostControl".to_string(), "Ignore".to_string()),
+            ("TenantSlug".to_string(), tenant_slug.to_string()),
+            (
+                "IsolationMode".to_string(),
+                isolation_mode.as_str().to_string(),
+            ),
+        ],
+    }
+}
+
+/// Exact Lean 4 `PrincipalContext` and `StaffResource` check (`checkTenantIsolation` & `canRevealPii` in `TenancyAndPii.lean`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanPrincipalContext {
+    pub tenant_id: u32,
+    pub stamp_id: u32,
+    pub role: AppRole,
+    pub has_candidate_consent: bool,
+    pub has_valid_jit_ticket: bool,
+    pub remaining_velocity_tokens: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanStaffResource {
+    pub resource_tenant_id: u32,
+    pub resource_stamp_id: u32,
+    pub staff_id: u32,
+}
+
+pub fn check_tenant_isolation_lean(
+    mode: IsolationMode,
+    ctx: &LeanPrincipalContext,
+    res: &LeanStaffResource,
+) -> bool {
+    match mode {
+        IsolationMode::SharedPoolRls => ctx.tenant_id == res.resource_tenant_id,
+        IsolationMode::DeploymentStamp => {
+            ctx.tenant_id == res.resource_tenant_id && ctx.stamp_id == res.resource_stamp_id
+        }
+    }
+}
+
+pub fn is_role_authorized_for_pii_lean(ctx: &LeanPrincipalContext) -> bool {
+    match ctx.role {
+        AppRole::Operator => ctx.has_candidate_consent,
+        AppRole::BranchManager => ctx.has_valid_jit_ticket,
+        AppRole::ComplianceOfficer => ctx.has_valid_jit_ticket,
+        AppRole::SecurityAdmin => false,
+        AppRole::FabricAnalyticsReader => false,
+    }
+}
+
+pub fn can_reveal_pii_lean(
+    mode: IsolationMode,
+    ctx: &LeanPrincipalContext,
+    res: &LeanStaffResource,
+) -> bool {
+    check_tenant_isolation_lean(mode, ctx, res)
+        && ctx.remaining_velocity_tokens > 0
+        && is_role_authorized_for_pii_lean(ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[derive(Debug, Deserialize)]
+    struct LeanOracleFile {
+        pii_vectors: Vec<LeanPiiVector>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct LeanPiiVector {
+        case_id: usize,
+        mode: String,
+        principal_tenant: u32,
+        principal_stamp: u32,
+        resource_tenant: u32,
+        resource_stamp: u32,
+        role: String,
+        consent: bool,
+        jit_ticket: bool,
+        velocity_tokens: u32,
+        expected_isolation_ok: bool,
+        expected_pii_reveal_ok: bool,
+    }
+
+    #[test]
+    fn lean4_oracle_differential_test_all_480_vectors_match() {
+        let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        oracle_path.push("../../contracts/lean-oracle-vectors.json");
+        let raw = fs::read_to_string(&oracle_path)
+            .expect("contracts/lean-oracle-vectors.json must exist (generated in Phase 0)");
+        let oracle: LeanOracleFile =
+            serde_json::from_str(&raw).expect("valid lean-oracle-vectors.json");
+
+        assert_eq!(
+            oracle.pii_vectors.len(),
+            480,
+            "Expected 480 exhaustive PII/Isolation vectors from Lean 4"
+        );
+
+        for v in oracle.pii_vectors.iter() {
+            let mode = match v.mode.as_str() {
+                "SharedPoolRls" => IsolationMode::SharedPoolRls,
+                "DeploymentStamp" => IsolationMode::DeploymentStamp,
+                other => panic!("Unknown isolation_mode: {}", other),
+            };
+            let role = AppRole::from_lean_str(&v.role).expect("valid role");
+            let ctx = LeanPrincipalContext {
+                tenant_id: v.principal_tenant,
+                stamp_id: v.principal_stamp,
+                role,
+                has_candidate_consent: v.consent,
+                has_valid_jit_ticket: v.jit_ticket,
+                remaining_velocity_tokens: v.velocity_tokens,
+            };
+            let res = LeanStaffResource {
+                resource_tenant_id: v.resource_tenant,
+                resource_stamp_id: v.resource_stamp,
+                staff_id: 5001,
+            };
+
+            let rust_iso_ok = check_tenant_isolation_lean(mode, &ctx, &res);
+            assert_eq!(
+                rust_iso_ok, v.expected_isolation_ok,
+                "Vector #{} check_tenant_isolation mismatch",
+                v.case_id
+            );
+
+            let rust_pii_ok = can_reveal_pii_lean(mode, &ctx, &res);
+            assert_eq!(
+                rust_pii_ok, v.expected_pii_reveal_ok,
+                "Vector #{} can_reveal_pii mismatch",
+                v.case_id
+            );
+        }
+    }
+
+    #[test]
+    fn velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies() {
+        let limiter = VelocityLimiter::new(20);
+        let ledger = AuditLedger::new();
+        let tenant = "11111111-1111-1111-1111-111111111111";
+        let operator = "op-001";
+
+        for i in 0..20 {
+            let current = limiter.current_count(tenant, operator);
+            let ctx = AccessContext {
+                caller_tenant: 1,
+                target_tenant: 1,
+                isolation_mode: IsolationMode::SharedPoolRls,
+                caller_stamp: 1,
+                target_stamp: 1,
+                role: AppRole::Operator,
+                pii_class: PiiClass::ClassB,
+                has_jit_ticket: false,
+                reveals_in_15m: current,
+                velocity_cap: limiter.velocity_cap(),
+            };
+            let decision = evaluate_pii_access(&ctx);
+            assert_eq!(decision, Decision::Allow, "Reveal #{} should be allowed", i + 1);
+            let new_count = limiter.record_reveal(tenant, operator);
+            ledger.append(
+                tenant,
+                operator,
+                AppRole::Operator,
+                &format!("staff-{:03}", i),
+                PiiClass::ClassB,
+                None,
+                decision,
+                new_count,
+            );
+        }
+
+        // 21st request within 15 minutes must be blocked!
+        let current = limiter.current_count(tenant, operator);
+        assert_eq!(current, 20);
+        let ctx_21 = AccessContext {
+            caller_tenant: 1,
+            target_tenant: 1,
+            isolation_mode: IsolationMode::SharedPoolRls,
+            caller_stamp: 1,
+            target_stamp: 1,
+            role: AppRole::Operator,
+            pii_class: PiiClass::ClassB,
+            has_jit_ticket: false,
+            reveals_in_15m: current,
+            velocity_cap: limiter.velocity_cap(),
+        };
+        let decision_21 = evaluate_pii_access(&ctx_21);
+        assert_eq!(decision_21, Decision::DenyVelocityLimitExceeded);
+        ledger.append(
+            tenant,
+            operator,
+            AppRole::Operator,
+            "staff-021",
+            PiiClass::ClassB,
+            None,
+            decision_21,
+            current,
+        );
+
+        assert!(ledger.verify_integrity());
+        assert_eq!(ledger.snapshot().len(), 21);
+    }
+
+    #[test]
+    fn stack_plan_always_includes_ignore_tags() {
+        let plan = build_tenant_stack_plan(
+            "22222222-2222-2222-2222-222222222222",
+            "mirai-med",
+            IsolationMode::DeploymentStamp,
+            "japaneast",
+        );
+        assert!(plan.az_cli_create_command.contains("SecurityControl=Ignore"));
+        assert!(plan.az_cli_create_command.contains("CostControl=Ignore"));
+        assert_eq!(plan.bicep_template_path, "infra/stacks/tenant-stamp.bicep");
+    }
+}

@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <rect width="1200" height="780" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="16" width="1160" height="52" rx="8" fill="#0f172a"/>
+  <text x="38" y="40" fill="#ffffff" font-size="16.5" font-weight="700">要件10: SaaS Control Plane・テナント業務・PII Vault・人材派遣業界共通初期マスタ 全体データモデル図</text>
+  <text x="38" y="58" fill="#94a3b8" font-size="12">5つの論理スキーマ境界 (`saas_control`, `industry_master`, `matching_core`, `pii_vault`, `contract_finance`) と主要エンティティ関連</text>
+
+  <!-- Schema 1: saas_control (Top Left) -->
+  <rect x="20" y="82" width="370" height="215" rx="10" fill="#ffffff" stroke="#4f46e5" stroke-width="2"/>
+  <rect x="20" y="82" width="370" height="32" rx="10" fill="#4f46e5"/>
+  <text x="34" y="103" fill="#ffffff" font-size="12.5" font-weight="700">① Control Plane (`saas_control` スキーマ)</text>
+
+  <rect x="32" y="124" width="166" height="160" rx="6" fill="#eef2ff" stroke="#a5b4fc"/>
+  <text x="40" y="142" fill="#1e1b4b" font-size="11" font-weight="700">tenants / placements</text>
+  <text x="40" y="158" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id (UUID)</text>
+  <text x="40" y="172" fill="#334155" font-size="9.5" font-family="monospace">   isolation_mode</text>
+  <text x="40" y="185" fill="#64748b" font-size="8.5">   ('shared_rls'|'stamp')</text>
+  <text x="40" y="199" fill="#334155" font-size="9.5" font-family="monospace">   placement_generation</text>
+  <text x="40" y="213" fill="#334155" font-size="9.5" font-family="monospace">   horizondb_endpoint</text>
+  <text x="40" y="227" fill="#334155" font-size="9.5" font-family="monospace">   storage_container_uri</text>
+  <text x="40" y="241" fill="#334155" font-size="9.5" font-family="monospace">   keyvault_key_uri</text>
+  <text x="40" y="255" fill="#334155" font-size="9.5" font-family="monospace">   entra_uami_client_id</text>
+  <text x="40" y="270" fill="#334155" font-size="9.5" font-family="monospace">   license_no (派13-xxxx)</text>
+
+  <rect x="208" y="124" width="170" height="160" rx="6" fill="#f5f3ff" stroke="#c4b5fd"/>
+  <text x="216" y="142" fill="#4c1d95" font-size="11" font-weight="700">plugin_registry &amp; rbac</text>
+  <text x="216" y="158" fill="#334155" font-size="9.5" font-family="monospace">PK plugin_id, version</text>
+  <text x="216" y="172" fill="#334155" font-size="9.5" font-family="monospace">   wasm_blob_sha256</text>
+  <text x="216" y="186" fill="#334155" font-size="9.5" font-family="monospace">   wit_interface_type</text>
+  <line x1="216" y1="194" x2="368" y2="194" stroke="#ddd6fe"/>
+  <text x="216" y="208" fill="#4c1d95" font-size="10.5" font-weight="700">tenant_users_roles</text>
+  <text x="216" y="222" fill="#334155" font-size="9.5" font-family="monospace">PK user_id, tenant_id</text>
+  <text x="216" y="236" fill="#334155" font-size="9.5" font-family="monospace">   role ('operator'|</text>
+  <text x="216" y="249" fill="#334155" font-size="9.5" font-family="monospace">    'sec_admin'|'mgr')</text>
+  <text x="216" y="263" fill="#334155" font-size="9.5" font-family="monospace">   branch_scope_ids[]</text>
+  <text x="216" y="277" fill="#334155" font-size="9.5" font-family="monospace">   pii_hourly_quota</text>
+
+  <!-- Schema 2: industry_master (Top Center & Right - Bundled Master Data) -->
+  <rect x="406" y="82" width="774" height="215" rx="10" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+  <rect x="406" y="82" width="774" height="32" rx="10" fill="#059669"/>
+  <text x="420" y="103" fill="#ffffff" font-size="12.5" font-weight="700">② 人材派遣業界 共通初期データ・マスタ (`industry_master` スキーマ / フレームワーク標準同梱)</text>
+
+  <rect x="418" y="124" width="180" height="160" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="426" y="142" fill="#065f46" font-size="10.5" font-weight="700">地理・住所・鉄道・空間メッシュ</text>
+  <text x="426" y="158" fill="#334155" font-size="9.5" font-family="monospace">・m_jis_prefectures (47都道府県)</text>
+  <text x="426" y="172" fill="#334155" font-size="9.5" font-family="monospace">・m_jis_municipalities (市区町村)</text>
+  <text x="426" y="186" fill="#334155" font-size="9.5" font-family="monospace">・m_postal_towns (町丁・字・郵便)</text>
+  <text x="426" y="200" fill="#334155" font-size="9.5" font-family="monospace">・m_rail_stations (全国駅+PostGIS)</text>
+  <text x="426" y="214" fill="#334155" font-size="9.5" font-family="monospace">・m_station_travel_matrix</text>
+  <text x="426" y="227" fill="#475569" font-size="8.5">  (駅間所要分・乗換回数・概算運賃)</text>
+  <text x="426" y="241" fill="#334155" font-size="9.5" font-family="monospace">・m_regional_min_wages</text>
+  <text x="426" y="254" fill="#475569" font-size="8.5">  (都道府県別最低賃金・発効日履歴)</text>
+  <text x="426" y="268" fill="#334155" font-size="9.5" font-family="monospace">・m_grid_mesh_1km (地域メッシュ)</text>
+
+  <rect x="608" y="124" width="182" height="160" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="616" y="142" fill="#065f46" font-size="10.5" font-weight="700">職種・スキル・資格オントロジー</text>
+  <text x="616" y="158" fill="#334155" font-size="9.5" font-family="monospace">・m_mhlw_occupations</text>
+  <text x="616" y="171" fill="#475569" font-size="8.5">  (厚労省編職業分類・派遣報告区分)</text>
+  <text x="616" y="185" fill="#334155" font-size="9.5" font-family="monospace">・m_dispatch_prohibited_jobs</text>
+  <text x="616" y="198" fill="#475569" font-size="8.5">  (港湾・建設・警備・医療一部等の</text>
+  <text x="616" y="210" fill="#475569" font-size="8.5">   派遣禁止業務マスタ)</text>
+  <text x="616" y="224" fill="#334155" font-size="9.5" font-family="monospace">・m_national_qualifications</text>
+  <text x="616" y="237" fill="#475569" font-size="8.5">  (国家資格・業務独占・更新周期)</text>
+  <text x="616" y="251" fill="#334155" font-size="9.5" font-family="monospace">・m_skill_taxonomy_graph</text>
+  <text x="616" y="264" fill="#475569" font-size="8.5">  (Apache AGE 上位/類似スキル関係)</text>
+
+  <rect x="800" y="124" width="182" height="160" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="808" y="142" fill="#065f46" font-size="10.5" font-weight="700">労基法・労働者派遣法ルール</text>
+  <text x="808" y="158" fill="#334155" font-size="9.5" font-family="monospace">・m_labor_standards_rules</text>
+  <text x="808" y="171" fill="#475569" font-size="8.5">  (1日8h/週40h・36協定上限・休憩</text>
+  <text x="808" y="183" fill="#475569" font-size="8.5">   45/60分・深夜/休日割増率25/35%)</text>
+  <text x="808" y="197" fill="#334155" font-size="9.5" font-family="monospace">・m_dispatch_law_rules</text>
+  <text x="808" y="210" fill="#475569" font-size="8.5">  (事業所単位3年/個人単位3年抵触日・</text>
+  <text x="808" y="222" fill="#475569" font-size="8.5">   日雇派遣原則禁止と例外19業務/</text>
+  <text x="808" y="234" fill="#475569" font-size="8.5">   60歳以上/昼間学生/年収500万要件・</text>
+  <text x="808" y="246" fill="#475569" font-size="8.5">   離職後1年以内の元の勤務先派遣禁止・</text>
+  <text x="808" y="258" fill="#475569" font-size="8.5">   同一労働同一賃金/労使協定方式単価表)</text>
+
+  <rect x="992" y="124" width="176" height="160" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="1000" y="142" fill="#065f46" font-size="10.5" font-weight="700">契約・債権債務・勘定テンプレート</text>
+  <text x="1000" y="158" fill="#334155" font-size="9.5" font-family="monospace">・m_contract_clause_templates</text>
+  <text x="1000" y="171" fill="#475569" font-size="8.5">  (基本契約・個別契約法定16項目・</text>
+  <text x="1000" y="183" fill="#475569" font-size="8.5">   就業条件明示書・派遣先通知書)</text>
+  <text x="1000" y="197" fill="#334155" font-size="9.5" font-family="monospace">・m_chart_of_accounts</text>
+  <text x="1000" y="210" fill="#475569" font-size="8.5">  (売掛金/派遣売上/未払給与/預り源泉/</text>
+  <text x="1000" y="222" fill="#475569" font-size="8.5">   法定福利費/前払金/仮受消費税)</text>
+  <text x="1000" y="236" fill="#334155" font-size="9.5" font-family="monospace">・m_payment_terms_patterns</text>
+  <text x="1000" y="249" fill="#475569" font-size="8.5">  (月末締翌月末払・15日締・週払い等)</text>
+  <text x="1000" y="263" fill="#334155" font-size="9.5" font-family="monospace">・m_social_insurance_rates</text>
+  <text x="1000" y="275" fill="#475569" fill-opacity="0.9" font-size="8.5">  (健保・厚年・雇用・労災料率表)</text>
+
+  <!-- Schema 3: pii_vault (Middle Left) -->
+  <rect x="20" y="312" width="290" height="220" rx="10" fill="#ffffff" stroke="#e11d48" stroke-width="2"/>
+  <rect x="20" y="312" width="290" height="32" rx="10" fill="#be123c"/>
+  <text x="34" y="333" fill="#ffffff" font-size="12.5" font-weight="700">③ PII Vault (`pii_vault` 隔離スキーマ)</text>
+
+  <rect x="32" y="354" width="266" height="166" rx="6" fill="#fff1f2" stroke="#fda4af"/>
+  <text x="42" y="372" fill="#881337" font-size="11" font-weight="700">staff_pii_identities (Envelope暗号化)</text>
+  <text x="42" y="388" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id, staff_id (UUID)</text>
+  <text x="42" y="402" fill="#334155" font-size="9.5" font-family="monospace">   legal_name_ciphertext (BYTEA)</text>
+  <text x="42" y="416" fill="#334155" font-size="9.5" font-family="monospace">   birth_date_ciphertext (BYTEA)</text>
+  <text x="42" y="430" fill="#334155" font-size="9.5" font-family="monospace">   full_address_ciphertext (BYTEA)</text>
+  <text x="42" y="444" fill="#334155" font-size="9.5" font-family="monospace">   phone_email_ciphertext (BYTEA)</text>
+  <text x="42" y="458" fill="#334155" font-size="9.5" font-family="monospace">   bank_account_ciphertext (BYTEA)</text>
+  <text x="42" y="472" fill="#334155" font-size="9.5" font-family="monospace">   my_number_vault_ref (UUID)</text>
+  <line x1="42" y1="480" x2="286" y2="480" stroke="#fecdd3"/>
+  <text x="42" y="496" fill="#881337" font-size="10.5" font-weight="700">pii_access_audit_ledger (不変監査台帳)</text>
+  <text x="42" y="510" fill="#334155" font-size="9.5" font-family="monospace">   operator_id, proposal_id, purpose, ts</text>
+
+  <!-- Schema 4: matching_core (Middle Center & Right) -->
+  <rect x="326" y="312" width="854" height="220" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+  <rect x="326" y="312" width="854" height="32" rx="10" fill="#0284c7"/>
+  <text x="340" y="333" fill="#ffffff" font-size="12.5" font-weight="700">④ テナント業務・マッチング・評価学習 (`matching_core` スキーマ / PII非保持)</text>
+
+  <rect x="338" y="354" width="200" height="166" rx="6" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="346" y="372" fill="#0c4a6e" font-size="11" font-weight="700">staff_profiles (仮名化人材)</text>
+  <text x="346" y="388" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id, staff_id</text>
+  <text x="346" y="402" fill="#334155" font-size="9.5" font-family="monospace">   display_code ('STF-902A')</text>
+  <text x="346" y="416" fill="#334155" font-size="9.5" font-family="monospace">   nearest_station_cd, mesh_cd</text>
+  <text x="346" y="430" fill="#334155" font-size="9.5" font-family="monospace">   min_hourly_wage, max_commute</text>
+  <text x="346" y="444" fill="#334155" font-size="9.5" font-family="monospace">   day_work_eligible_flags</text>
+  <text x="346" y="458" fill="#334155" font-size="9.5" font-family="monospace">   prev_employers_1yr_hash[]</text>
+  <text x="346" y="472" fill="#334155" font-size="9.5" font-family="monospace">   skill_embedding vector(1536)</text>
+  <text x="346" y="486" fill="#334155" font-size="9.5" font-family="monospace">   custom_attributes (JSONB)</text>
+  <text x="346" y="500" fill="#0369a1" font-size="9.5" font-family="monospace">   revision BIGINT NOT NULL</text>
+
+  <rect x="548" y="354" width="200" height="166" rx="6" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="556" y="372" fill="#0c4a6e" font-size="11" font-weight="700">job_orders (求人・募集枠)</text>
+  <text x="556" y="388" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id, order_id</text>
+  <text x="556" y="402" fill="#334155" font-size="9.5" font-family="monospace">FK client_id, org_unit_id</text>
+  <text x="556" y="416" fill="#334155" font-size="9.5" font-family="monospace">   mhlw_occupation_cd</text>
+  <text x="556" y="430" fill="#334155" font-size="9.5" font-family="monospace">   work_station_cd, geom</text>
+  <text x="556" y="444" fill="#334155" font-size="9.5" font-family="monospace">   bill_rate, pay_rate</text>
+  <text x="556" y="458" fill="#334155" font-size="9.5" font-family="monospace">   headcount_limit, filled_cnt</text>
+  <text x="556" y="472" fill="#334155" font-size="9.5" font-family="monospace">   job_embedding vector(1536)</text>
+  <text x="556" y="486" fill="#334155" font-size="9.5" font-family="monospace">   workplace_env_tags (JSONB)</text>
+  <text x="556" y="500" fill="#0369a1" font-size="9.5" font-family="monospace">   revision BIGINT NOT NULL</text>
+
+  <rect x="758" y="354" width="200" height="166" rx="6" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="766" y="372" fill="#0c4a6e" font-size="11" font-weight="700">match_proposals (提案結果)</text>
+  <text x="766" y="388" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id, proposal_id</text>
+  <text x="766" y="402" fill="#334155" font-size="9.5" font-family="monospace">FK run_id, order_id, staff_id</text>
+  <text x="766" y="416" fill="#334155" font-size="9.5" font-family="monospace">   operator_id</text>
+  <text x="766" y="430" fill="#334155" font-size="9.5" font-family="monospace">   base_score, op_delta_score</text>
+  <text x="766" y="444" fill="#334155" font-size="9.5" font-family="monospace">   final_score, rank_in_order</text>
+  <text x="766" y="458" fill="#334155" font-size="9.5" font-family="monospace">   feature_breakdown (JSONB)</text>
+  <text x="766" y="472" fill="#334155" font-size="9.5" font-family="monospace">   durable_workflow_id</text>
+  <text x="766" y="486" fill="#334155" font-size="9.5" font-family="monospace">   status ('proposed'|'offered'</text>
+  <text x="766" y="500" fill="#334155" font-size="9.5" font-family="monospace">    |'placed'|'rejected')</text>
+
+  <rect x="968" y="354" width="200" height="166" rx="6" fill="#fffbeb" stroke="#fbbf24"/>
+  <text x="976" y="372" fill="#78350f" font-size="11" font-weight="700">operator_evaluations &amp; weights</text>
+  <text x="976" y="388" fill="#334155" font-size="9.5" font-family="monospace">PK evaluation_id</text>
+  <text x="976" y="402" fill="#334155" font-size="9.5" font-family="monospace">FK proposal_id, operator_id</text>
+  <text x="976" y="416" fill="#334155" font-size="9.5" font-family="monospace">   judgment (+1 / 0 / -1)</text>
+  <text x="976" y="430" fill="#334155" font-size="9.5" font-family="monospace">   reason_dimension_codes[]</text>
+  <text x="976" y="444" fill="#334155" font-size="9.5" font-family="monospace">   case_embedding vector(1536)</text>
+  <line x1="976" y1="454" x2="1156" y2="454" stroke="#fde68a"/>
+  <text x="976" y="468" fill="#78350f" font-size="10.5" font-weight="700">operator_preference_models</text>
+  <text x="976" y="482" fill="#334155" font-size="9.5" font-family="monospace">PK tenant_id, operator_id, ctx</text>
+  <text x="976" y="496" fill="#334155" font-size="9.5" font-family="monospace">   weight_delta_vec (FLOAT8[])</text>
+  <text x="976" y="510" fill="#334155" font-size="9.5" font-family="monospace">   retention_calibrated_at</text>
+
+  <!-- Schema 5: contract_finance (Bottom Full Width) -->
+  <rect x="20" y="546" width="1160" height="214" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="2"/>
+  <rect x="20" y="546" width="1160" height="32" rx="10" fill="#0f766e"/>
+  <text x="34" y="567" fill="#ffffff" font-size="12.5" font-weight="700">⑤ 3者間契約・抵触日管理・勤怠・債権債務 (売掛/買掛/未払給与) 台帳 (`contract_finance` スキーマ / Req 10)</text>
+
+  <rect x="34" y="588" width="272" height="158" rx="6" fill="#f0fdfa" stroke="#5eead4"/>
+  <text x="44" y="606" fill="#115e59" font-size="11" font-weight="700">1. 派遣先企業・事業所・抵触日台帳</text>
+  <text x="44" y="622" fill="#334155" font-size="9.5" font-family="monospace">・client_companies (与信限度・締支払サイト)</text>
+  <text x="44" y="636" fill="#334155" font-size="9.5" font-family="monospace">・client_workplaces (事業所単位抵触日:</text>
+  <text x="44" y="650" fill="#334155" font-size="9.5" font-family="monospace">  office_conflict_date, 過半数労働組合意見聴取履歴)</text>
+  <text x="44" y="664" fill="#334155" font-size="9.5" font-family="monospace">・client_org_units (課・グループ等の組織単位)</text>
+  <text x="44" y="678" fill="#334155" font-size="9.5" font-family="monospace">・staff_org_unit_tenures (個人単位3年抵触日:</text>
+  <text x="44" y="692" fill="#334155" font-size="9.5" font-family="monospace">  individual_conflict_date, クーリング期間判定)</text>
+  <text x="44" y="710" fill="#0f766e" font-size="9.5" font-weight="700">→ マッチング時にハード制約として直結参照</text>
+
+  <rect x="318" y="588" width="272" height="158" rx="6" fill="#f0fdfa" stroke="#5eead4"/>
+  <text x="328" y="606" fill="#115e59" font-size="11" font-weight="700">2. 労働者派遣契約 &amp; 雇用契約 (3者間関係)</text>
+  <text x="328" y="622" fill="#334155" font-size="9.5" font-family="monospace">・master_dispatch_agreements (基本契約)</text>
+  <text x="328" y="636" fill="#334155" font-size="9.5" font-family="monospace">・individual_dispatch_contracts (個別契約:</text>
+  <text x="328" y="650" fill="#334155" font-size="9.5" font-family="monospace">  業務内容、責任者、指揮命令者、苦情処理、</text>
+  <text x="328" y="664" fill="#334155" font-size="9.5" font-family="monospace">  時間外上限、安全衛生、派遣料金単価)</text>
+  <text x="328" y="678" fill="#334155" font-size="9.5" font-family="monospace">・employment_contracts (派遣元↔労働者雇用契約:</text>
+  <text x="328" y="692" fill="#334155" font-size="9.5" font-family="monospace">  就業条件明示書、基本時給、交通費、有給付与)</text>
+  <text x="328" y="710" fill="#334155" font-size="9.5" font-family="monospace">・placement_retention_logs (30/90/180日定着記録)</text>
+
+  <rect x="602" y="588" width="272" height="158" rx="6" fill="#f0fdfa" stroke="#5eead4"/>
+  <text x="612" y="606" fill="#115e59" font-size="11" font-weight="700">3. 債権管理 (AR: 派遣先への売上・売掛金)</text>
+  <text x="612" y="622" fill="#334155" font-size="9.5" font-family="monospace">・timesheets (承認済勤怠: 通常/残業/深夜/休出分)</text>
+  <text x="612" y="636" fill="#334155" font-size="9.5" font-family="monospace">・ar_invoices (適格請求書インボイス番号対応)</text>
+  <text x="612" y="650" fill="#334155" font-size="9.5" font-family="monospace">・ar_receivable_ledger (売掛金元帳:</text>
+  <text x="612" y="664" fill="#334155" font-size="9.5" font-family="monospace">  invoice_amount, tax_10pct, due_date,</text>
+  <text x="612" y="678" fill="#334155" font-size="9.5" font-family="monospace">  reconciled_amount, aging_status)</text>
+  <text x="612" y="692" fill="#334155" font-size="9.5" font-family="monospace">・ar_payment_receipts (入金消込・ファクタリング)</text>
+  <text x="612" y="710" fill="#0f766e" font-size="9.5" font-weight="700">→ 与信超過時は新規求人受付にアラート発火</text>
+
+  <rect x="886" y="588" width="280" height="158" rx="6" fill="#f0fdfa" stroke="#5eead4"/>
+  <text x="896" y="606" fill="#115e59" font-size="11" font-weight="700">4. 債務管理 (AP: スタッフ給与・社保・未払費用)</text>
+  <text x="896" y="622" fill="#334155" font-size="9.5" font-family="monospace">・ap_payroll_obligations (未払給与債務:</text>
+  <text x="896" y="636" fill="#334155" font-size="9.5" font-family="monospace">  基本給、割増賃金、通勤手当、有給手当)</text>
+  <text x="896" y="650" fill="#334155" font-size="9.5" font-family="monospace">・ap_advance_payouts (日払い/週払い前渡金消込)</text>
+  <text x="896" y="664" fill="#334155" font-size="9.5" font-family="monospace">・ap_withholding_and_social_ins (預り源泉所得税・</text>
+  <text x="896" y="678" fill="#334155" font-size="9.5" font-family="monospace">  住民税・社会保険料事業主/本人負担債務)</text>
+  <text x="896" y="692" fill="#334155" font-size="9.5" font-family="monospace">・double_entry_journal_entries (複式仕訳連携)</text>
+  <text x="896" y="710" fill="#0f766e" font-size="9.5" font-weight="700">→ Lean 4 で貸借一致と未払計上漏れゼロを保証</text>
+</svg>

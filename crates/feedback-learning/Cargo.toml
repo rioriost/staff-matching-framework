@@ -1,0 +1,11 @@
+[package]
+name = "staff-matching-feedback-learning"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+staff-matching-domain = { path = "../domain" }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

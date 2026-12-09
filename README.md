@@ -1,0 +1,317 @@
+# StaffMatch Horizon — 次世代人材派遣マルチテナント SaaS フレームワーク
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Azure HorizonDB](https://img.shields.io/badge/Database-Azure%20HorizonDB%20(PG17%2B)-0078D4)](./docs/architecture/01-horizondb-and-scalability.html)
+[![Formal Verification](https://img.shields.io/badge/Lean%204-Verified%20(0%20sorry)-10B981)](./formal/StaffMatchingSpec.lean)
+[![Backend](https://img.shields.io/badge/Rust-Axum%20%7C%20Rayon%20%7C%20Wasm-DEA584)](./Cargo.toml)
+[![Analytics](https://img.shields.io/badge/Microsoft%20Fabric-Fabric%20IQ%20%26%20Copilot-742774)](./docs/architecture/03-fabric-iq-and-bi.html)
+
+**StaffMatch Horizon (`staff-matching-framework`)** は、人材派遣・紹介予定派遣業務システムをマルチテナント SaaS として Azure 上に構築・運用するための次世代リファレンスフレームワークです。  
+先行実装（[`rioriost/staff-matching`](https://github.com/rioriost/staff-matching)）の知見と [`rioriost/edi-sample`](https://github.com/rioriost/edi-sample) における **Lean 4 定理証明支援系を用いた品質保証** を融合し、GA となった **Azure HorizonDB** を単なるデータストアではなく**アーキテクチャの核（Architectural Core）**として再設計・実装しています。
+
+---
+
+## 1. フレームワークの概要とロールモデル
+
+本フレームワークは、以下の 3 階層ロールとテナント内の厳格な職務分掌（Separation of Duties）を前提に設計されています。
+
+| ロール階層 | 対象アクター | 本フレームワークにおける役割 |
+| :--- | :--- | :--- |
+| **① SaaS 事業者**<br>*(Control Plane)* | プラットフォーム運営企業・SRE | 本フレームワークを Azure 上へデプロイ・運用し、契約した人材派遣企業（テナント）の追加・削除（`Shared RLS` / `Deployment Stamps`）、共通マスタ配信、死活・セキュリティ監視を行う。テナントの個人情報（PII）復号鍵にはアクセス不可。 |
+| **② 人材派遣企業**<br>*(Tenant Plane)* | 契約テナント企業<br>（管理者・コンプライアンス担当等） | SaaS 事業者と契約し、自社の求人案件・登録スタッフ・派遣契約・債権債務を管理する。テナント内ロール制御（RBAC）と暗号鍵（CMK）により個人情報を保護し、Wasm プラグイン等で自社独自の評価ルールを拡張可能。 |
+| **③ オペレーター**<br>*(Workload Plane)* | 人材派遣企業のマッチング担当者 | 求人案件を検索・選択し、システムが提案する候補人材の多軸評価・通勤経路・職歴を確認して「推薦（採用）/ 条件調整 / 見送り」を判断する。各オペレーターの評価理由はそのオペレーター固有の重みベクトルへ即時フィードバック学習される。 |
+
+---
+
+## 2. 設計上の 8 大特徴
+
+1. **Azure HorizonDB をアーキテクチャの核（Architectural Core）に据えた統合データ基盤**
+   - `Microsoft.HorizonDb/clusters`（PostgreSQL 17 互換・最大 128 TB オートスケールストレージ・3 AZ 分散・サブミリ秒 Read Replica）を採用。
+   - **5 つの論理スキーマ分離**（`saas_control`, `tenant_core`, `tenant_pii_vault`, `ai_staging`, `contract_finance`）により、トランザクション真実源と AI 推論・PII ボールトを単一エンジン内でガバナンス統制。
+   - **`pg_diskann`**（スキル意味ベクトル検索）、**Apache AGE**（スキルの包含・代替知識グラフ）、**PostGIS**（公共交通機関 / 自動車のドアツードア通勤経路・時間計算）、**`pg_durable`**（紹介・スカウトの状態機械）、**`azure_ai`**（インデータベース Embedding / 推論）を統合し、外部キャッシュやベクタ DB の乱立によるデータドリフトを排除。
+2. **Lean 4 定理証明支援系（`sorry = 0`）と 5 層品質保証ピラミッド**
+   - テナント間非干渉（Non-Interference）、ロール別 PII 射影、労働基準法（第 32 条・第 36 条）・労働者派遣法（第 4 条禁止業務・第 35 条の 3 日雇派遣原則禁止・第 40 条の 2 抵触日・第 40 条の 9 離職後 1 年以内制限）、3 者間契約マージン整合性（`請求単価 ≥ 支払単価`）、学習重み境界（`500bp..=3000bp`）を **Lean 4（`formal/`）で形式証明**。
+   - `lake exe oracle-gen` から生成したテストベクタを Rust 実装および SQL と突合する **Differential Testing** により、証明モデルと実行コードの乖離を防止。
+3. **選択可能なテナント分離（Shared RLS / Deployment Stamps）と PII 大量窃取防止**
+   - テナント契約ティアに応じ、共有クラスタ上の **`FORCE ROW LEVEL SECURITY`（Shared RLS）** と、HorizonDB・Azure Storage・Key Vault CMK を物理分離する **`Deployment Stamps`** をテナント単位で選択可能。
+   - テナント内でも 5 つの RBAC ロール（`MatchingOperator`, `BranchManager`, `SecurityAdmin`, `ComplianceOfficer`, `FabricAnalyticsReader`）ごとに PII 射影を制御。さらに **Token-Bucket 速度制限（15 分あたり最大 20 件の連絡先開示）** と **SHA-256 ハッシュチェーン監査証跡** により、内部不正による大量名簿持ち出しを防止。
+4. **オペレーター暗黙知のオンライン学習（Contextual Multiplicative Weights）**
+   - オペレーターが候補提案に対して行う評価（推薦・条件調整・見送り）および理由軸（スキル・賃金・通勤・定着実績・シフト）を、オペレーター個人の重みベクトル $w_u \in [500\text{bp}, 3000\text{bp}]^5$（$\sum w_u = 10000\text{bp}$）へ即時反映し、次回のマッチング順位をパーソナライズ。
+5. **大規模でも性能劣化しない Rust + 連結成分分解 × 並列最小費用流（MCMF）ソルバ**
+   - 求人・人材の二部グラフを **Union-Find（Disjoint-Set）で独立した連結成分に分解** し、**Rayon ワークスティーリング並列スレッドプール** 上で Successive Shortest Path 最小費用流（MCMF）を実行。10,000 人 × 1,000 案件規模でも二重アサインゼロ（`capacity = 1`）の全体最適割当を高速に算出。
+6. **Microsoft Fabric / Fabric IQ 連携と M365 Copilot 自然言語因果分析**
+   - HorizonDB の `tenant_core` を **OneLake Mirroring** で準リアルタイム同期（`tenant_pii_vault` は物理除外）。
+   - **DirectLake セマンティックモデル（`k >= 5` k-匿名性ガード + RLS）** と **Fabric IQ オントロジー** により、M365 Copilot から *「オペレーターAとオペレーターBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」* といった自然言語の問いに対し、個人情報を保護したまま統計検定・傾向スコア原因分析を返答。
+7. **Headless API 分離・マルチデバイス UI（デモモード ON/OFF 切替）・Wasm プラグイン拡張**
+   - OpenAPI 3.1 準拠の Headless BFF（`/api/v1/*`）により、Web ポータルだけでなくタブレット・スマートフォン・テナント専用ネイティブアプリへの差し替えが容易。
+   - Web UI 最上部に **「デモモード ON / OFF」トグル** を備え、アーキテクチャ解説付きのデモ表示（ON）と、実務オペレーターが必要とする情報だけに絞ったクリーンな業務画面（OFF）をワンクリックで切り替え可能。求人一覧・候補人材一覧ともに **10 / 20 / 50 件ページング** に対応。
+   - テナント固有の加点・減点ロジックは **WASI 0.2 WebAssembly（Wasm）プラグイン** としてサンドボックス実行（ホストメモリ・ネットワーク遮断、燃料上限、$\pm 1500\text{bp}$ クランプ保証）。
+8. **日本の人材派遣業務に必要な初期マスタ・3 者間契約・債権債務モデルの標準同梱**
+   - 都道府県・市区町村・主要駅（PostGIS 座標付）、職種分類（ISCO-08 / 厚生労働省編職業分類）、労基法・派遣法パラメータ、3 者間契約（労働者派遣基本契約・派遣法第 26 条個別契約 16 項目・第 34 条就業条件明示書）、タイムシート連動の売掛金（AR）/ 買掛金（AP）台帳スキーマと初期シードを標準同梱。
+
+---
+
+## 3. ドキュメント目次（Table of Contents）
+
+本リポジトリには、背景調査・アーキテクチャ設計書（HTML 7 巻 + SVG 図版 9 枚）・マルチエージェント実装計画＆品質ゲート定義書（HTML 6 巻 + SVG 図版 5 枚）・契約定義・形式仕様が同梱されています。
+
+### 3.1 背景・基礎技術ドキュメント (`docs/`)
+- [`docs/2026_latest_db_capabilities.md`](./docs/2026_latest_db_capabilities.md) — Azure HorizonDB GA 機能とデータベースをアーキテクチャの核（Architectural Core）に据える設計原則（Eliminate / Consolidate / Retain / Govern）
+- [`docs/人材派遣向け_全体最適マッチング基盤_実装案.md`](./docs/人材派遣向け_全体最適マッチング基盤_実装案.md) — 人材派遣向け全体最適マッチング基盤の数理モデル・アルゴリズム基礎案
+
+### 3.2 アーキテクチャ設計書ポータル (`docs/architecture/`)
+ブラウザで [`docs/architecture/index.html`](./docs/architecture/index.html) を開くことで、全 7 巻・図版 9 枚をインタラクティブに閲覧できます。
+
+| 分冊 | ドキュメントリンク | 主な内容 | 関連図版 (SVG) |
+| :--- | :--- | :--- | :--- |
+| **統括編** | [`docs/architecture/index.html`](./docs/architecture/index.html) | ロール定義、要件 1〜10 の全体マッピング、システム全体俯瞰 | [`01-system-landscape.svg`](./docs/architecture/diagrams/01-system-landscape.svg) |
+| **Vol. 01** | [`01-horizondb-and-scalability.html`](./docs/architecture/01-horizondb-and-scalability.html) | Azure HorizonDB 核設計、5 スキーマ構成、AI 公開ゲート、Rust 連結成分分解 × 並列 MCMF ソルバ | [`02-horizondb-core.svg`](./docs/architecture/diagrams/02-horizondb-core.svg) |
+| **Vol. 02** | [`02-tenancy-security-and-lean4.html`](./docs/architecture/02-tenancy-security-and-lean4.html) | Lean 4 形式検証、Shared RLS vs Deployment Stamps 分離、テナント内 RBAC、Token Bucket PII 大量窃取防止 | [`03-tenancy-and-pii-security.svg`](./docs/architecture/diagrams/03-tenancy-and-pii-security.svg)<br>[`04-lean4-formal-verification.svg`](./docs/architecture/diagrams/04-lean4-formal-verification.svg) |
+| **Vol. 03** | [`03-fabric-iq-and-bi.html`](./docs/architecture/03-fabric-iq-and-bi.html) | Microsoft Fabric OneLake Mirroring、DirectLake k-匿名性、Fabric IQ オントロジー、M365 Copilot 定着率差・原因分析 | [`05-fabric-iq-copilot.svg`](./docs/architecture/diagrams/05-fabric-iq-copilot.svg) |
+| **Vol. 04** | [`04-operator-learning-and-ai-assist.html`](./docs/architecture/04-operator-learning-and-ai-assist.html) | オペレーター評価フィードバック学習数理モデル（Bounded MWU）、Fail-Open 型 AI アシスタント機能 | [`06-operator-feedback-loop.svg`](./docs/architecture/diagrams/06-operator-feedback-loop.svg) |
+| **Vol. 05** | [`05-ui-ux-and-extensibility.html`](./docs/architecture/05-ui-ux-and-extensibility.html) | Headless API 契約、PC / タブレット / スマホ UI 設計、WASI 0.2 Wasm プラグイン拡張モデル | [`07-plugin-and-headless-ui.svg`](./docs/architecture/diagrams/07-plugin-and-headless-ui.svg) |
+| **Vol. 06** | [`06-data-models-and-master-data.html`](./docs/architecture/06-data-models-and-master-data.html) | 業界共通初期データ（地理・駅・職種・労働法規・3 者間契約・債権債務）、4-Way PITR、Bicep / Deployment Stacks 運用 | [`08-data-model-erd.svg`](./docs/architecture/diagrams/08-data-model-erd.svg)<br>[`09-azd-bicep-and-saas-ops.svg`](./docs/architecture/diagrams/09-azd-bicep-and-saas-ops.svg) |
+
+### 3.3 マルチエージェント実装プラン & 品質ゲート定義書 (`docs/implementation-plan/`)
+ブラウザで [`docs/implementation-plan/index.html`](./docs/implementation-plan/index.html) を開くことで、全 6 巻・図版 5 枚を閲覧できます。
+
+| 分冊 | ドキュメントリンク | 主な内容 | 関連図版 (SVG) |
+| :--- | :--- | :--- | :--- |
+| **統括編** | [`docs/implementation-plan/index.html`](./docs/implementation-plan/index.html) | 実装前レビュー結果、エージェント編成、Phase 0〜6 と Gate G0〜G6 の全体像 | [`01-multi-agent-topology.svg`](./docs/implementation-plan/diagrams/01-multi-agent-topology.svg) |
+| **Plan Vol. 01** | [`01-architecture-review-and-delta.html`](./docs/implementation-plan/01-architecture-review-and-delta.html) | 実装前アーキテクチャレビューの 3 大ギャップ分析とモノレポディレクトリ構造 | — |
+| **Plan Vol. 02** | [`02-multi-agent-orchestration.html`](./docs/implementation-plan/02-multi-agent-orchestration.html) | 9 専門エージェント（A0〜A8）の責務境界と Contract-First インターフェースロック | [`01-multi-agent-topology.svg`](./docs/implementation-plan/diagrams/01-multi-agent-topology.svg) |
+| **Plan Vol. 03** | [`03-phases-and-quality-gates.html`](./docs/implementation-plan/03-phases-and-quality-gates.html) | Phase 0〜6 の実装工程と、自動検証スクリプト（`verify-gate.sh`）による Gate G0〜G6 判定基準 | [`02-phase-roadmap-and-gates.svg`](./docs/implementation-plan/diagrams/02-phase-roadmap-and-gates.svg) |
+| **Plan Vol. 04** | [`04-lean4-and-coverage-testing.html`](./docs/implementation-plan/04-lean4-and-coverage-testing.html) | Lean 4 オラクル生成と Rust / SQL の Differential Testing、RLS 100% 検証戦略 | [`03-verification-and-coverage-pyramid.svg`](./docs/implementation-plan/diagrams/03-verification-and-coverage-pyramid.svg) |
+| **Plan Vol. 05** | [`05-azd-bicep-and-saas-operations.html`](./docs/implementation-plan/05-azd-bicep-and-saas-operations.html) | `azure.yaml` + Bicep + Deployment Stacks によるテナント管理と Azure Monitor / Sentinel KQL 監視 | [`04-azd-bicep-deployment-stacks.svg`](./docs/implementation-plan/diagrams/04-azd-bicep-deployment-stacks.svg)<br>[`05-saas-provider-ops-and-monitoring.svg`](./docs/implementation-plan/diagrams/05-saas-provider-ops-and-monitoring.svg) |
+
+### 3.4 形式仕様・契約・IaC・コードベース索引
+- **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean)
+- **API & Wasm 契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit)
+- **HorizonDB マイグレーション & 初期データ (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`006`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql)
+- **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
+- **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
+
+---
+
+## 4. SaaS 事業者が利用を始める手順（Getting Started Guide）
+
+本フレームワークを用いて、SaaS 事業者が自社の Azure サブスクリプション上にプラットフォームを構築し、テナント（人材派遣企業）へサービス提供を開始するまでの手順を説明します。
+
+### 4.1 前提条件（Prerequisites）
+
+導入作業を行うマシンに以下のツールをインストールしてください。
+
+| ツール | 推奨バージョン | 用途 |
+| :--- | :--- | :--- |
+| **Azure CLI (`az`)** | `2.67.0+` + `horizondb` 拡張 | Azure リソース操作および Azure HorizonDB クラスタ管理 (`az extension add --name horizondb`) |
+| **Azure Developer CLI (`azd`)** | `1.11.0+` | `azure.yaml` と Bicep によるプラットフォーム一括プロビジョニング・デプロイ |
+| **Rust Toolchain (`cargo`)** | `1.83+` (Edition 2021) | バックエンド BFF・並列 MCMF ソルバ・Wasm ホストのビルドとテスト |
+| **Lean 4 (`elan` / `lake`)** | `v4.15.0` | 形式仕様の定理証明検証および Differential Testing オラクル生成 |
+| **Node.js** | `v20+` | Web UI コントラクト検証および Fabric ガバナンス検証スクリプト実行 |
+| **Docker** *(または ACR Build)* | `24.0+` | コンテナイメージのビルド（ローカル Docker 不要の `az acr build` も利用可能） |
+| **PostgreSQL Client (`psql`)** | `16+` / `17+` | Azure HorizonDB へのマイグレーション・初期マスタ投入（任意・アプリ起動時自動適用にも対応） |
+
+> **必要な Azure 権限**: デプロイ先サブスクリプションに対する `Owner`（または `Contributor` + `User Access Administrator`）権限が必要です。
+
+---
+
+### Step 1: リポジトリのクローンとローカル品質ゲート（G0〜G5）の検証
+
+まずリポジトリを取得し、Lean 4 定理証明・Rust ワークスペース・SQL スキーマ・UI コントラクト・Fabric ガバナンスのすべてが改ざんなく整合していることを検証します。
+
+```bash
+git clone https://github.com/rioriost/staff-matching-framework.git
+cd staff-matching-framework
+
+# Gate G0: OpenAPI 3.1 / WIT 契約 / Lean 4 定理証明 (sorry = 0) の検証
+./scripts/gates/verify-gate.sh G0
+
+# Gate G1〜G5: DB マイグレーション・RLS・学習/Wasm・並列 MCMF・UI・Fabric IQ の一括検証
+./scripts/gates/verify-gate.sh G1
+./scripts/gates/verify-gate.sh G2
+./scripts/gates/verify-gate.sh G3
+./scripts/gates/verify-gate.sh G4
+./scripts/gates/verify-gate.sh G5
+```
+
+ローカルで単体起動して Web コンソール（`http://localhost:8080`）を確認する場合は以下を実行します。
+
+```bash
+cargo run -p staff-matching-api-bff
+```
+
+---
+
+### Step 2: Azure サブスクリプションへのサインインと `azd` 環境の初期化
+
+SaaS 事業者の Azure アカウントにサインインし、デプロイ環境（例: `prod-jp` または `dev-jp`）を初期化します。
+
+```bash
+# Azure CLI と Azure Developer CLI にログイン
+az login
+azd auth login
+
+# HorizonDB CLI 拡張のインストール確認
+az extension add --name horizondb --upgrade
+
+# 新規 azd 環境の作成（ローカルの .azure/ 配下に保存され、Git 管理対象外となります）
+azd env new staffmatch-prod
+
+# リージョンとサブスクリプションの設定（HorizonDB 対応リージョンを指定）
+azd env set AZURE_LOCATION japaneast
+azd env set AZURE_SUBSCRIPTION_ID <YOUR_SUBSCRIPTION_ID>
+```
+
+> **シークレット管理に関する注意**:  
+> `.azure/` ディレクトリおよび `.env` ファイルは `.gitignore` により Git 管理から除外されています。HorizonDB の管理者パスワードを明示指定する場合は、リポジトリ内のファイルにハードコードせず、環境変数または Azure Key Vault 経由で注入してください。
+
+---
+
+### Step 3: プラットフォーム基盤の Azure プロビジョニングとデプロイ
+
+`azd up`（または段階的に `azd provision` → コンテナビルド → `azd deploy`）を実行すると、`infra/main.bicep` に定義された以下のマルチテナント SaaS 基盤が `rg-staffmatch-<環境名>` リソースグループに構築されます。
+
+- **Azure HorizonDB Cluster & Pool** (`Microsoft.HorizonDb/clusters@2026-10-01-preview` + `defaultpool` + PostgreSQL 17 パラメータグループ)
+- **Azure Key Vault** (RBAC 有効化・テナント別 CMK/DEK 管理・ソフトデリート & パージ保護)
+- **Azure Storage Account** (TLS 1.2 強制・パブリックアクセス無効・テナント別コンテナ分離)
+- **Azure Container Registry (ACR)** & **Azure Container Apps (`ca-api-bff-*`)** (User-Assigned Managed Identity による Key Vault / ACR アクセス)
+- **Log Analytics Workspace / Application Insights / Azure Monitor Workbook** (SaaS 運用・PII 監査・KQL アラート基盤)
+
+```bash
+# 1. インフラストラクチャのプロビジョニング
+azd provision
+
+# 2. ACR リモートビルドを用いたコンテナイメージのビルドと Container Apps の更新
+ACR_NAME=$(azd env get-value AZURE_CONTAINER_REGISTRY_NAME)
+RG_NAME=$(azd env get-value AZURE_RESOURCE_GROUP)
+APP_NAME=$(azd env get-value SERVICE_API_BFF_NAME)
+
+az acr build --registry "$ACR_NAME" --image staff-matching-api-bff:latest .
+az containerapp update \
+  --name "$APP_NAME" \
+  --resource-group "$RG_NAME" \
+  --image "${ACR_NAME}.azurecr.io/staff-matching-api-bff:latest"
+```
+
+---
+
+### Step 4: HorizonDB 5 スキーマと業界共通初期マスタの投入
+
+`staff-matching-api-bff` は起動時に `HORIZONDB_ENDPOINT` が設定されていれば自動的に接続を確立し、5 スキーマ（`saas_control`, `tenant_core`, `tenant_pii_vault`, `ai_staging`, `contract_finance`）の DDL と初期マスタデータをブートストラップします。  
+また、閉域網内の管理ジャンプホストから `psql` で直接マイグレーションと初期データを適用する場合は、以下の順序で実行できます。
+
+```bash
+export PGHOST="<your-horizondb-cluster>.japaneast.horizondb.postgres.database.azure.com"
+export PGUSER="hdbadmin"
+export PGDATABASE="postgres"
+export PGSSLMODE="require"
+
+# 1. DDL マイグレーション (001〜006)
+for f in db/migrations/00*.sql; do
+  psql -v ON_ERROR_STOP=1 -f "$f"
+done
+
+# 2. 業界共通マスタ・3者間契約・デモテナント初期データ (001〜006)
+for f in db/seeds/00*.sql; do
+  psql -v ON_ERROR_STOP=1 -f "$f"
+done
+
+# 3. FORCE RLS (行レベルセキュリティ) 100% カバレッジ検証
+psql -v ON_ERROR_STOP=1 -f db/tests/rls_coverage_test.sql
+```
+
+---
+
+### Step 5: 本番稼働ゲート（Gate G6）によるライブ検証
+
+デプロイ完了後、Gate G6 スクリプトを実行して、Azure HorizonDB クラスタの状態（`Ready`）、5 スキーマ構成、3 者間契約マージン検証、求人検索・候補者マッチング API、デモモード切替 UI、ガバナンスタグがすべて正常稼働していることを確認します。
+
+```bash
+export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
+export AZURE_RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP)
+
+./scripts/gates/verify-gate.sh G6
+```
+
+---
+
+### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択
+
+SaaS 事業者は、契約した人材派遣企業のセキュリティ要件や規模に応じて、2 種類のテナント分離モードを選択してオンボーディングできます。
+
+#### 方式 A: `shared_rls`（共有 HorizonDB クラスタ + `FORCE ROW LEVEL SECURITY`）
+中堅・標準テナント向け。共有 HorizonDB クラスタ上で `app.current_tenant_id` セッションコンテキストによる `FORCE RLS` と、共有 Storage アカウント内のテナント専用コンテナ、Key Vault テナント別キーにより論理分離します。
+
+```bash
+# Bicep Deployment Stack による shared_rls テナントのプロビジョニング
+az stack group create \
+  --name "stack-tenant-acme-staffing" \
+  --resource-group "$RG_NAME" \
+  --template-file infra/stacks/tenant-shared-rls.bicep \
+  --parameters \
+    tenantId="66666666-6666-6666-6666-666666666666" \
+    tenantSlug="acme-staffing" \
+    sharedStorageAccountName="$(azd env get-value AZURE_STORAGE_ACCOUNT_NAME)" \
+    sharedKeyVaultName="<your-keyvault-name>" \
+  --action-on-unmanage deleteResources \
+  --deny-settings-mode none \
+  --yes
+```
+
+#### 方式 B: `deployment_stamp`（専用リソースグループ + 専用 Storage / Key Vault / 独立 Stamp）
+大手・厳格コンプライアンス要件テナント向け。サブスクリプションスコープの Deployment Stack により、独立したリソースグループ（`rg-staffmatch-stamp-<slug>`）・専用 Storage・専用 Key Vault（CMK）をプロビジョニングします。
+
+```bash
+# Bicep Deployment Stack による deployment_stamp テナントのプロビジョニング
+az stack sub create \
+  --name "stack-stamp-enterprise-hr" \
+  --location japaneast \
+  --template-file infra/stacks/tenant-stamp.bicep \
+  --parameters \
+    tenantId="77777777-7777-7777-7777-777777777777" \
+    tenantSlug="enterprise-hr" \
+    location="japaneast" \
+  --action-on-unmanage deleteAll \
+  --deny-settings-mode none \
+  --yes
+```
+
+また、Web コンソールの **「4. SaaS テナント・基盤管理」タブ** または Control Plane API（`POST /api/v1/admin/tenants`）からもテナント登録・Deployment Stack テンプレート計画の生成が可能です。
+
+---
+
+### Step 7: Microsoft Fabric / Fabric IQ および M365 Copilot への接続
+
+1. **OneLake Mirroring の構成**:
+   - Microsoft Fabric ワークスペースにて「Mirrored Azure Database for PostgreSQL (HorizonDB)」を作成し、レプリケーション対象スキーマとして **`tenant_core` のみ** を許可リストに登録します（`tenant_pii_vault` は絶対にミラーリング対象に含めないでください）。
+2. **DirectLake セマンティックモデルのデプロイ**:
+   - [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) を Fabric ワークスペースへインポートします。
+   - このモデルには **テナント境界 RLS** と **`k >= 5` k-匿名性 DAX ガード**（集計母数が 5 名未満のセルを `BLANK()` にマスクして個人の特定を防止）が組み込まれています。
+   - デプロイ前に [`node fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs) を実行して、PII カラム除外と k-匿名性ガードが有効であることを検証できます。
+3. **Fabric IQ オントロジー & M365 Copilot の有効化**:
+   - Fabric Data Agent を公開し、M365 Copilot Studio から接続することで、経営層や支店責任者が自然言語でオペレーター間の定着率比較や原因分析を実行できるようになります。
+
+---
+
+### Step 8: テナント別カスタマイズ（Wasm プラグイン）と UI の差し替え
+
+- **Wasm プラグインによるスコアリング拡張**:
+  - [`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の WIT インターフェース（`staff-matching:plugin/scoring-hook@0.1.0`）に準拠して Rust / Go / TinyGo 等で `.wasm` コンポーネントをビルドし、テナントごとに登録できます。
+  - ホスト側（[`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs)）が WASI 0.2 サンドボックス内で燃料制限（Fuel Limit）とスコア補正幅クランプ（`[-1500bp, +1500bp]`）を強制するため、プラグインの暴走や不当なスコア改ざんは発生しません。
+- **Headless API によるフロントエンドの差し替え**:
+  - [`contracts/openapi.yaml`](./contracts/openapi.yaml) に全エンドポイント仕様が定義されています。標準同梱の Web アプリ（[`apps/web-portal/dist/`](./apps/web-portal/dist/)）をそのまま利用することも、タブレット専用 UI やモバイルアプリを別フロントエンドとして接続することも可能です。
+
+---
+
+### Step 9: 運用監視と環境のクリーンアップ（Teardown）
+
+- **Azure Portal での監視**:
+  - デプロイされた **Azure Monitor Workbook (`Staff Matching SaaS Ops & Security Workbook`)** から、テナント別のマッチングレイテンシ、HorizonDB 接続プール状態、および **Token-Bucket 速度制限による PII 大量開示ブロック検知ログ** をリアルタイムに監視できます。
+- **環境の削除 (`azd down`)**:
+  - 検証環境を完全に削除する場合は `azd down --force --purge` を実行します。[`hooks/predown.sh`](./hooks/predown.sh) フックが自動的に子テナントの Deployment Stacks を先に回収したうえで、ベースリソースグループを安全に削除します。
+
+---
+
+## 5. ライセンス（License）
+
+本プロジェクトは **MIT License** の下で公開されています。詳細は [`LICENSE`](./LICENSE) を参照してください。

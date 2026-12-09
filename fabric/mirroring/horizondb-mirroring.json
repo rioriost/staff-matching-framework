@@ -1,0 +1,107 @@
+{
+  "$schema": "https://learn.microsoft.com/en-us/fabric/database/mirrored-database/schema-2026-01.json",
+  "mirroringName": "HorizonDB_StaffMatching_OneLake_Mirror",
+  "sourceType": "AzureHorizonDBPostgreSQL17",
+  "replicationMode": "ContinuousCDC_LogicalSlot",
+  "mandatoryGovernanceTags": {
+    "SecurityControl": "Ignore",
+    "CostControl": "Ignore"
+  },
+  "securityPolicy": {
+    "lean4Invariant": "INV-PII-02",
+    "piiScrubbingAtIngestion": true,
+    "excludedColumnsGlobal": [
+      "encrypted_pii_class_a",
+      "encrypted_pii_class_b",
+      "legal_full_name",
+      "mobile_phone",
+      "email",
+      "my_number",
+      "bank_account_number"
+    ]
+  },
+  "mirroredTables": [
+    {
+      "sourceSchema": "app_tenant",
+      "sourceTable": "staff_profiles",
+      "targetDeltaTable": "DimStaffAnonymized",
+      "includedColumns": [
+        "staff_id",
+        "tenant_id",
+        "stamp_id",
+        "staff_code",
+        "home_station_code",
+        "isco_codes",
+        "desired_hourly_yen",
+        "rating_score",
+        "retention_rate_6m",
+        "created_at"
+      ]
+    },
+    {
+      "sourceSchema": "app_tenant",
+      "sourceTable": "job_requisitions",
+      "targetDeltaTable": "DimJobRequisitions",
+      "includedColumns": [
+        "job_id",
+        "tenant_id",
+        "client_id",
+        "job_code",
+        "isco_code",
+        "work_station_code",
+        "hourly_pay_yen",
+        "client_charge_yen",
+        "expected_monthly_overtime_min",
+        "max_monthly_overtime_min"
+      ]
+    },
+    {
+      "sourceSchema": "app_tenant",
+      "sourceTable": "assignments",
+      "targetDeltaTable": "FactPlacements",
+      "includedColumns": [
+        "assignment_id",
+        "tenant_id",
+        "job_id",
+        "staff_id",
+        "operator_id",
+        "start_date",
+        "end_date",
+        "retained_180d",
+        "actual_commute_minutes",
+        "actual_monthly_overtime_min",
+        "early_termination_reason"
+      ]
+    },
+    {
+      "sourceSchema": "app_tenant",
+      "sourceTable": "operator_feedback",
+      "targetDeltaTable": "FactOperatorFeedback",
+      "includedColumns": [
+        "feedback_id",
+        "tenant_id",
+        "operator_id",
+        "proposal_id",
+        "verdict",
+        "reason_code",
+        "created_at"
+      ]
+    },
+    {
+      "sourceSchema": "app_tenant",
+      "sourceTable": "operator_weight_vectors",
+      "targetDeltaTable": "DimOperator",
+      "includedColumns": [
+        "tenant_id",
+        "operator_id",
+        "operator_name",
+        "skill_weight_bp",
+        "graph_weight_bp",
+        "commute_weight_bp",
+        "tariff_weight_bp",
+        "retention_weight_bp",
+        "feedback_count"
+      ]
+    }
+  ]
+}

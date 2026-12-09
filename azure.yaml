@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: staff-matching-framework
+metadata:
+  template: staff-matching-framework@1.0.0
+
+hooks:
+  predown:
+    shell: sh
+    run: ./hooks/predown.sh
+    interactive: false
+    continueOnError: false
+
+services:
+  api-bff:
+    project: .
+    language: docker
+    host: containerapp
+    docker:
+      path: ./Dockerfile
+      context: .
+      remoteBuild: true

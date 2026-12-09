@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif">
+  <defs>
+    <marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="760" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="16" width="1160" height="52" rx="8" fill="#1e1b4b"/>
+  <text x="38" y="40" fill="#ffffff" font-size="16.5" font-weight="700">要件2: 選択可能なテナント分離方式 (Shared RLS / Deployment Stamps) &amp; テナント内PII保護・大量窃取防止</text>
+  <text x="38" y="58" fill="#c7d2fe" font-size="12">HorizonDB・Storage・Service Bus・Key Vault・UAMI にわたる一貫した分離境界 + ロール別PII Vault制御とToken Bucket遮断</text>
+
+  <!-- Top Half: Two Selectable Tenant Isolation Modes -->
+  <rect x="20" y="82" width="1160" height="312" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="20" y="82" width="1160" height="34" rx="10" fill="#334155"/>
+  <text x="36" y="104" fill="#ffffff" font-size="13.5" font-weight="700">A. テナント単位で選択・無停止移行可能な2つの分離モード (Control Plane `tenant_placements` &amp; `placement_generation` Fencing)</text>
+
+  <!-- Mode 1: Shared RLS -->
+  <rect x="36" y="128" width="545" height="252" rx="8" fill="#f0f9ff" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="48" y="140" width="220" height="24" rx="4" fill="#0284c7"/>
+  <text x="58" y="156" fill="#ffffff" font-size="11.5" font-weight="700">方式① Shared RLS モード (Standard)</text>
+  <text x="280" y="156" fill="#0369a1" font-size="11" font-weight="600">中小〜中堅派遣企業向け・高コスト効率・即時プロビジョニング</text>
+
+  <text x="48" y="182" fill="#0f172a" font-size="11.5" font-weight="700">■ Azure HorizonDB 分離:</text>
+  <text x="48" y="198" fill="#334155" font-size="10.5">・共有DBクラスタ内で全テーブルに `ENABLE` + `FORCE ROW LEVEL SECURITY` を強制</text>
+  <text x="48" y="214" fill="#334155" font-size="10.5">・トランザクション開始時に `set_config('app.tenant_id', $1, true)` を必須バインド</text>
+  <text x="48" y="230" fill="#334155" font-size="10.5">・アプリ実行ロールは `NOSUPERUSER NOBYPASSRLS`、未設定時は 0件返却 (Fail-Closed)</text>
+
+  <text x="48" y="254" fill="#0f172a" font-size="11.5" font-weight="700">■ Storage / Messaging / Key Vault 分離:</text>
+  <text x="48" y="270" fill="#334155" font-size="10.5">・Azure Blob Storage: 共有アカウント内のテナント別プレフィックス + User Delegation SAS</text>
+  <text x="48" y="286" fill="#334155" font-size="10.5">  + Blob Index Tag (`tenant_id = X`) による ABAC 条件付きアクセス制御</text>
+  <text x="48" y="302" fill="#334155" font-size="10.5">・Azure Service Bus: トピック内の Tenant Subscription Filter + セッション分離</text>
+  <text x="48" y="318" fill="#334155" font-size="10.5">・Azure Key Vault: テナント別 Data Encryption Key (DEK) によるエンベロープ暗号化</text>
+  <text x="48" y="340" fill="#0369a1" font-size="10.5" font-weight="700">✓ テナント成長時は `placement_generation` フェンシングにより無停止で Stamp へ昇格可能</text>
+
+  <!-- Mode 2: Deployment Stamps -->
+  <rect x="600" y="128" width="564" height="252" rx="8" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5"/>
+  <rect x="612" y="140" width="275" height="24" rx="4" fill="#4f46e5"/>
+  <text x="622" y="156" fill="#ffffff" font-size="11.5" font-weight="700">方式② Deployment Stamps (Enterprise Dedicated)</text>
+  <text x="898" y="156" fill="#3730a3" font-size="11" font-weight="600">大手派遣企業・厳格監査・ノイジーネイバー完全排除</text>
+
+  <text x="612" y="182" fill="#0f172a" font-size="11.5" font-weight="700">■ Azure HorizonDB 分離 (Database-per-Tenant / Cluster-per-Stamp):</text>
+  <text x="612" y="198" fill="#334155" font-size="10.5">・テナント専用の HorizonDB Database (`staffing_&lt;tenant_id&gt;`) または専用クラスタを割当</text>
+  <text x="612" y="214" fill="#334155" font-size="10.5">・`REVOKE CONNECT ON DATABASE ... FROM PUBLIC` + テナント専用 Entra UAMI のみ接続許可</text>
+  <text x="612" y="230" fill="#334155" font-size="10.5">・多層防御として専用DB内でも同一の RLS と `app.tenant_id` チェックを有効化 (Defense in Depth)</text>
+
+  <text x="612" y="254" fill="#0f172a" font-size="11.5" font-weight="700">■ Storage / Messaging / Key Vault / Network 分離:</text>
+  <text x="612" y="270" fill="#334155" font-size="10.5">・Azure Blob Storage: Stamp/テナント専用 Storage Account または専用 Container + 専用 UAMI RBAC</text>
+  <text x="612" y="286" fill="#334155" font-size="10.5">・Azure Service Bus: Stamp専用 Namespace (Premium SKU) + Private Endpoint 分離</text>
+  <text x="612" y="302" fill="#334155" font-size="10.5">・Azure Key Vault Managed HSM: テナント自身の Customer-Managed Key (BYOK/CMK) でDBとBlobを暗号化</text>
+  <text x="612" y="318" fill="#334155" font-size="10.5">・ワーカープロセス分離: テナント専用 AKS Pod (Workload Identity バインド) で完全隔離実行</text>
+  <text x="612" y="340" fill="#4338ca" font-size="10.5" font-weight="700">✓ テナント単位の個別 PITR 復旧・個別メンテナンスウィンドウ・個別リージョン配置に対応</text>
+
+  <!-- Bottom Half: Intra-Tenant PII Protection & Anti-Exfiltration -->
+  <rect x="20" y="408" width="1160" height="336" rx="10" fill="#ffffff" stroke="#e11d48" stroke-width="2"/>
+  <rect x="20" y="408" width="1160" height="36" rx="10" fill="#be123c"/>
+  <text x="36" y="431" fill="#ffffff" font-size="13.5" font-weight="700">B. テナント内の個人情報 (PII) 多層防御・ロール分離・大量窃取 (Bulk Exfiltration) 防止アーキテクチャ</text>
+
+  <!-- Left Box: Intra-Tenant Role Matrix -->
+  <rect x="36" y="458" width="365" height="270" rx="8" fill="#fff1f2" stroke="#fda4af"/>
+  <text x="48" y="478" fill="#881337" font-size="12.5" font-weight="700">1. テナント内ロール別アクセス制御 (RBAC + ABAC)</text>
+  <text x="48" y="496" fill="#475569" font-size="10.5">「同じテナントだから全社員が全個人情報を見られる」状態を排除:</text>
+
+  <rect x="48" y="506" width="341" height="50" rx="6" fill="#ffffff" stroke="#fecdd3"/>
+  <text x="58" y="523" fill="#0f172a" font-size="11" font-weight="700">👤 オペレーター (`tenant_operator`)</text>
+  <text x="58" y="538" fill="#334155" font-size="10">・担当支店/チームの仮名化プロファイルのみ検索・マッチング可能</text>
+  <text x="58" y="551" fill="#be123c" font-size="10" font-weight="600">・実名/連絡先は「紹介打診フェーズ」で1件ずつ理由付アンマスクのみ</text>
+
+  <rect x="48" y="562" width="341" height="50" rx="6" fill="#ffffff" stroke="#fecdd3"/>
+  <text x="58" y="579" fill="#0f172a" font-size="11" font-weight="700">🔐 セキュリティ管理者 (`tenant_security_admin`)</text>
+  <text x="58" y="594" fill="#334155" font-size="10">・RBACポリシー、Key Vault鍵ローテーション、監査ログ閲覧のみ権限保持</text>
+  <text x="58" y="607" fill="#be123c" font-size="10" font-weight="600">・`pii_vault` の復号権限を持たず、個人データの業務閲覧・抽出は不可</text>
+
+  <rect x="48" y="618" width="341" height="46" rx="6" fill="#ffffff" stroke="#fecdd3"/>
+  <text x="58" y="635" fill="#0f172a" font-size="11" font-weight="700">📊 経営層 / 分析者 (`tenant_analyst` / M365 Copilot)</text>
+  <text x="58" y="650" fill="#334155" font-size="10">・仮名化IDと統計集計のみアクセス可 (k-匿名性 k&gt;=5 未満は非表示)</text>
+
+  <rect x="48" y="670" width="341" height="46" rx="6" fill="#ffffff" stroke="#fecdd3"/>
+  <text x="58" y="687" fill="#0f172a" font-size="11" font-weight="700">⚙️ マッチングソルバ / AI Pipeline (`system_solver`)</text>
+  <text x="58" y="702" fill="#334155" font-size="10">・最寄駅コード・資格コード・スキルベクトルのみ参照、PII列は物理非接続</text>
+
+  <!-- Center Box: Schema Split & Encryption -->
+  <rect x="418" y="458" width="372" height="270" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="430" y="478" fill="#0f172a" font-size="12.5" font-weight="700">2. スキーマ物理分離 &amp; 暗号化・動的マスキング</text>
+
+  <rect x="430" y="492" width="348" height="72" rx="6" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="442" y="510" fill="#0c4a6e" font-size="11.5" font-weight="700">業務スキーマ `matching_core` (常時アクセス可)</text>
+  <text x="442" y="526" fill="#334155" font-size="10">・`staff_id (UUID)` + 表示用仮名コード `STF-892A`</text>
+  <text x="442" y="541" fill="#334155" font-size="10">・最寄駅コード (`station_cd`) / 1kmメッシュコード (自宅番地は非保持)</text>
+  <text x="442" y="556" fill="#334155" font-size="10">・保有資格・職歴要約・希望時給・稼働可能日・スキルベクトル</text>
+
+  <rect x="430" y="574" width="348" height="82" rx="6" fill="#fff1f2" stroke="#fb7185"/>
+  <text x="442" y="592" fill="#881337" font-size="11.5" font-weight="700">機密スキーマ `pii_vault` (直接SELECT全面禁止)</text>
+  <text x="442" y="608" fill="#334155" font-size="10">・氏名、生年月日、自宅詳細住所、電話番号、メール、振込口座、マイナンバー</text>
+  <text x="442" y="623" fill="#334155" font-size="10">・Azure Key Vault Managed HSM をルートとする **AEAD Envelope暗号化**</text>
+  <text x="442" y="638" fill="#334155" font-size="10">・HorizonDB **`anon` (PostgreSQL Anonymizer)** による動的マスクView</text>
+  <text x="442" y="651" fill="#be123c" font-size="10" font-weight="600">※ 直接 `SELECT * FROM pii_vault.staff_identities` は全ロールからREVOKE</text>
+
+  <rect x="430" y="664" width="348" height="54" rx="6" fill="#fef3c7" stroke="#fbbf24"/>
+  <text x="442" y="682" fill="#78350f" font-size="11" font-weight="700">専用開示関数 `pii_vault.reveal_staff_contact(...)`</text>
+  <text x="442" y="697" fill="#334155" font-size="10">・引数に `match_proposal_id` と `purpose_code` を必須要求</text>
+  <text x="442" y="711" fill="#334155" font-size="10">・担当支店のアクティブ提案に紐づく場合のみ1件復号し監査証跡を強制記録</text>
+
+  <!-- Right Box: Anti-Exfiltration & Azure Security Stack -->
+  <rect x="806" y="458" width="358" height="270" rx="8" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="818" y="478" fill="#065f46" font-size="12.5" font-weight="700">3. 大量個人データ窃取防止 (Anti-Exfiltration)</text>
+
+  <rect x="818" y="492" width="334" height="76" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="828" y="510" fill="#065f46" font-size="11" font-weight="700">① Token Bucket 型クエリ予算制御 (Rate &amp; Volume Cap)</text>
+  <text x="828" y="526" fill="#334155" font-size="10">・オペレーター1人あたり「PII復号は最大 15件 / 15分、60件 / 日」に制限</text>
+  <text x="828" y="541" fill="#334155" font-size="10">・閾値超過時は同一トランザクション内で即座に `RAISE EXCEPTION` 遮断</text>
+  <text x="828" y="556" fill="#047857" font-size="10" font-weight="600">・正規の派遣紹介業務には十分だが、名簿リストの大量抜き取りは不可能</text>
+
+  <rect x="818" y="576" width="334" height="72" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="828" y="594" fill="#065f46" font-size="11" font-weight="700">② CSV一括エクスポート廃止 &amp; 電子透かし (Watermarking)</text>
+  <text x="828" y="610" fill="#334155" font-size="10">・オペレーター画面からの生PII一覧CSVダウンロード機能をアーキテクチャ上廃止</text>
+  <text x="828" y="625" fill="#334155" font-size="10">・派遣先へのスキルシート提出は氏名伏字PDFを自動生成し、</text>
+  <text x="828" y="640" fill="#334155" font-size="10">  閲覧オペレーターID・タイムスタンプの不可視/可視透かしを埋め込み</text>
+
+  <rect x="818" y="656" width="334" height="62" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="828" y="674" fill="#065f46" font-size="11" font-weight="700">③ Azure セキュリティサービス統合</text>
+  <text x="828" y="689" fill="#334155" font-size="10">・Microsoft Purview (秘密度ラベル自動分類) + Defender for Databases</text>
+  <text x="828" y="704" fill="#334155" font-size="10">・`pgaudit` → Azure Monitor / Microsoft Sentinel UEBA で異常閲覧時に即時Session失効</text>
+</svg>

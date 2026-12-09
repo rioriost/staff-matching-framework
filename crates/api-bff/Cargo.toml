@@ -1,0 +1,26 @@
+[package]
+name = "staff-matching-api-bff"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "staff-matching-api-bff"
+path = "src/main.rs"
+
+[dependencies]
+staff-matching-domain = { path = "../domain" }
+staff-matching-security-guard = { path = "../security-guard" }
+staff-matching-solver = { path = "../matching-solver" }
+staff-matching-feedback-learning = { path = "../feedback-learning" }
+staff-matching-wasm-plugins = { path = "../wasm-plugins" }
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio-postgres.workspace = true
