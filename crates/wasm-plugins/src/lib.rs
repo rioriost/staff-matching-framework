@@ -10,13 +10,7 @@ pub const DEFAULT_MEMORY_LIMIT_MB: u32 = 16;
 /// Proven in `StaffMatchingSpec/LaborLawAndMatching.lean` to guarantee
 /// `-1500 <= clamp_plugin_delta_bp(raw) <= 1500` (`[-0.15, +0.15]`).
 pub fn clamp_plugin_delta_bp(raw_delta_bp: i32) -> i32 {
-    if raw_delta_bp > MAX_PLUGIN_DELTA_BP {
-        MAX_PLUGIN_DELTA_BP
-    } else if raw_delta_bp < -MAX_PLUGIN_DELTA_BP {
-        -MAX_PLUGIN_DELTA_BP
-    } else {
-        raw_delta_bp
-    }
+    raw_delta_bp.clamp(-MAX_PLUGIN_DELTA_BP, MAX_PLUGIN_DELTA_BP)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,9 +175,9 @@ fn build_conditional_plugin_wasm(match_bp: i32, fallback_bp: i32) -> Vec<u8> {
     let mut code = vec![
         0x20, 0x00, // local.get 0 (has_qual)
         0x20, 0x01, // local.get 1 (isco_match)
-        0x71,       // i32.and
+        0x71, // i32.and
         0x04, 0x7f, // if (result i32)
-        0x41,       // i32.const match_bp
+        0x41, // i32.const match_bp
     ];
     push_sleb128_i32(&mut code, match_bp);
     code.push(0x05); // else
@@ -200,10 +194,10 @@ pub fn build_infinite_loop_wasm() -> Vec<u8> {
         0x03, 0x40, // loop (empty block type)
         0x20, 0x00, // local.get 0
         0x41, 0x01, // i32.const 1
-        0x6a,       // i32.add
+        0x6a, // i32.add
         0x21, 0x00, // local.set 0
         0x0c, 0x00, // br 0 (unconditional jump back to loop start)
-        0x0b,       // end loop
+        0x0b, // end loop
         0x20, 0x00, // local.get 0
     ];
     assemble_scoring_wasm_module(&code, 256)
@@ -232,7 +226,9 @@ pub fn execute_wasm_scoring_module(
         pos += 1;
         let sec_len = read_uleb128(wasm_bytes, &mut pos)? as usize;
         if pos + sec_len > wasm_bytes.len() {
-            return Err(WasmVmError::MalformedModule("section exceeds binary length"));
+            return Err(WasmVmError::MalformedModule(
+                "section exceeds binary length",
+            ));
         }
         let sec_end = pos + sec_len;
 
@@ -362,7 +358,7 @@ pub fn execute_wasm_scoring_module(
                             0x20 | 0x21 | 0x22 | 0x0c | 0x0d => {
                                 let _ = read_uleb128(instrs, &mut ip)?;
                             }
-                            0x02 | 0x03 | 0x04 => {
+                            0x02..=0x04 => {
                                 ip += 1;
                                 depth += 1;
                             }
@@ -392,7 +388,7 @@ pub fn execute_wasm_scoring_module(
                         0x20 | 0x21 | 0x22 | 0x0c | 0x0d => {
                             let _ = read_uleb128(instrs, &mut ip)?;
                         }
-                        0x02 | 0x03 | 0x04 => {
+                        0x02..=0x04 => {
                             ip += 1;
                             depth += 1;
                         }
@@ -699,7 +695,7 @@ impl WasmPluginSandbox {
 
         match execute_wasm_scoring_module(
             &entry.wasm_binary,
-            [arg_qual, arg_isco, staff.desired_hourly_yen as i32],
+            [arg_qual, arg_isco, staff.desired_hourly_yen],
             entry.descriptor.fuel_budget,
             entry.descriptor.max_memory_mb,
         ) {
@@ -828,5 +824,60 @@ mod tests {
                 max_pages: 256
             })
         );
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn prop_wasm_delta_clamp_bounded_and_idempotent(raw_delta in any::<i32>()) {
+                let clamped = clamp_plugin_delta_bp(raw_delta);
+                // Theorem 5 (INV-WASM-05): -1500 <= clampPluginDeltaBp <= 1500
+                prop_assert!((-MAX_PLUGIN_DELTA_BP..=MAX_PLUGIN_DELTA_BP).contains(&clamped));
+                prop_assert_eq!(clamp_plugin_delta_bp(clamped), clamped);
+                if (-MAX_PLUGIN_DELTA_BP..=MAX_PLUGIN_DELTA_BP).contains(&raw_delta) {
+                    prop_assert_eq!(clamped, raw_delta);
+                }
+            }
+
+            #[test]
+            fn prop_wasm_conditional_module_roundtrips_sleb128_and_clamps(
+                match_bp in -500_000i32..=500_000,
+                fallback_bp in -500_000i32..=500_000,
+                qual_ok in any::<bool>(),
+                isco_ok in any::<bool>(),
+            ) {
+                let wasm = build_conditional_plugin_wasm(match_bp, fallback_bp);
+                let (raw_out, fuel_used) = execute_wasm_scoring_module(
+                    &wasm,
+                    [i32::from(qual_ok), i32::from(isco_ok), 2500],
+                    DEFAULT_FUEL_BUDGET,
+                    DEFAULT_MEMORY_LIMIT_MB,
+                )
+                .expect("valid compiled conditional wasm module");
+
+                let expected_raw = if qual_ok && isco_ok { match_bp } else { fallback_bp };
+                prop_assert_eq!(raw_out, expected_raw);
+                prop_assert!(fuel_used > 0 && fuel_used <= DEFAULT_FUEL_BUDGET);
+
+                let clamped = clamp_plugin_delta_bp(raw_out);
+                prop_assert!((-MAX_PLUGIN_DELTA_BP..=MAX_PLUGIN_DELTA_BP).contains(&clamped));
+            }
+
+            #[test]
+            fn prop_arbitrary_wasm_bytes_never_panic_and_respect_fuel_bound(
+                random_bytes in proptest::collection::vec(any::<u8>(), 0..256),
+                arg0 in -1000i32..1000,
+                arg1 in -1000i32..1000,
+                arg2 in -1000i32..1000,
+            ) {
+                let res = execute_wasm_scoring_module(&random_bytes, [arg0, arg1, arg2], 1_000, 16);
+                if let Ok((_, fuel_used)) = res {
+                    prop_assert!(fuel_used <= 1_000);
+                }
+            }
+        }
     }
 }

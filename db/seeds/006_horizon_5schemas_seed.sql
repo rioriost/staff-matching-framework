@@ -259,3 +259,18 @@ INSERT INTO pii_vault.staff_pii_identities (
     1
 )
 ON CONFLICT (tenant_id, staff_id) DO NOTHING;
+
+INSERT INTO matching_core.match_proposals (
+    tenant_id, proposal_id, order_id, staff_id, base_score_bp, final_score_bp, status
+) VALUES
+(
+    '11111111-1111-1111-1111-111111111111',
+    '40000000-0000-0000-0000-000000004001',
+    'cccccccc-0001-0001-0001-000000000001',
+    'aaaaaaaa-0001-0001-0001-000000000001',
+    9200,
+    9450,
+    'proposed'
+)
+ON CONFLICT (tenant_id, proposal_id) DO NOTHING;
+

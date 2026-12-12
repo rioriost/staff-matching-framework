@@ -1,54 +1,156 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "mandatory_azure_tags": {
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
+  "theorems_count": 12,
   "invariants": [
     {
       "id": "INV-TENANT-01",
-      "name": "cross_tenant_zero_leakage",
+      "name": "cross_tenant_and_stamp_zero_leakage",
       "lean_module": "StaffMatchingSpec.TenancyAndPii",
       "lean_theorem": "cross_tenant_zero_leakage",
-      "description": "In both SharedPoolRls and DeploymentStamp isolation modes, a principal authenticated under tenant T1 can never read, write, or infer records belonging to tenant T2 (T1 != T2).",
-      "rust_target": "crates/security-guard::evaluate_tenant_access",
-      "db_target": "db/migrations/002_tenant_rls_and_pii.sql"
+      "sub_theorems": [
+        "cross_tenant_zero_leakage",
+        "cross_stamp_zero_leakage"
+      ],
+      "description": "In both SharedPoolRls and DeploymentStamp isolation modes, a principal authenticated under tenant T1 (or stamp S1) can never read, write, or infer records belonging to tenant T2 (T1 != T2) or stamp S2 (S1 != S2).",
+      "rust_target": "crates/security-guard::check_tenant_isolation_lean",
+      "rust_tests": [
+        "crates/security-guard::tests::lean4_oracle_differential_test_all_480_vectors_match",
+        "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
+      ],
+      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql",
+      "sql_tests": [
+        "db/tests/rls_coverage_test.sql",
+        "db/tests/pool_and_pii_behavior_test.sql"
+      ],
+      "ci_gates": ["G0", "G1", "G2"]
     },
     {
       "id": "INV-PII-02",
-      "name": "pii_reveal_authorized",
+      "name": "pii_reveal_authorized_and_sod_velocity_guard",
       "lean_module": "StaffMatchingSpec.TenancyAndPii",
       "lean_theorem": "pii_reveal_authorized",
+      "sub_theorems": [
+        "pii_reveal_authorized",
+        "security_admin_cannot_reveal_pii",
+        "viewer_cannot_reveal_pii",
+        "zero_velocity_tokens_blocks_pii"
+      ],
       "description": "Unmasked PII access succeeds if and only if tenant matches, velocity tokens > 0, and role is authorized (Operator with candidate consent OR BranchManager/ComplianceOfficer with active unexpired JIT ticket). SecurityAdmin and Viewer are unconditionally denied raw PII reveal.",
-      "rust_target": "crates/security-guard::evaluate_pii_reveal",
-      "db_target": "db/migrations/002_tenant_rls_and_pii.sql::reveal_staff_contact"
+      "rust_target": "crates/security-guard::can_reveal_pii_lean",
+      "rust_tests": [
+        "crates/security-guard::tests::lean4_oracle_differential_test_all_480_vectors_match",
+        "crates/security-guard::tests::velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies",
+        "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
+      ],
+      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql::pii_vault.reveal_staff_contact",
+      "sql_tests": [
+        "db/tests/rls_coverage_test.sql",
+        "db/tests/pool_and_pii_behavior_test.sql"
+      ],
+      "ci_gates": ["G0", "G1", "G2", "G5"]
     },
     {
       "id": "INV-LABOR-03",
-      "name": "labour_law_conflict_hard_constraint",
+      "name": "labour_law_conflict_and_minimum_wage_hard_constraints",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
       "lean_theorem": "labour_law_conflict_hard_constraint",
-      "description": "Under Japanese Worker Dispatching Act Art. 40-2/40-3, any assignment whose dispatch end date exceeds the earlier of organizational unit conflict date or individual 3-year conflict date (when not indefinite-term exempt) is strictly excluded from feasible matching edges.",
+      "sub_theorems": [
+        "labour_law_conflict_hard_constraint",
+        "individual_conflict_date_hard_constraint",
+        "minimum_wage_hard_constraint"
+      ],
+      "description": "Under Japanese Worker Dispatching Act Art. 40-2/40-3 and Minimum Wage Act, any assignment exceeding organizational unit conflict date, individual 3-year conflict date (when fixed-term), or offering below regional minimum wage is strictly excluded from feasible matching edges.",
       "rust_target": "crates/matching-solver::is_legally_feasible_edge",
-      "db_target": "db/migrations/003_matching_and_feedback.sql"
+      "rust_tests": [
+        "crates/matching-solver::tests::lean4_oracle_labor_law_vectors_match_100_percent",
+        "crates/matching-solver::tests::proptests::prop_labor_law_hard_constraints_hold_for_all_inputs"
+      ],
+      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql::matching_core.fetch_eligible_candidate_edges",
+      "sql_tests": [
+        "db/tests/pool_and_pii_behavior_test.sql"
+      ],
+      "ci_gates": ["G0", "G1", "G3"]
     },
     {
       "id": "INV-LEARN-04",
-      "name": "feedback_monotone_shift",
+      "name": "feedback_monotone_shift_positive_and_negative",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
-      "lean_theorem": "feedback_monotone_shift",
-      "description": "When an operator submits a positive evaluation (+1) on non-zero feature vector x with learning rate eta > 0, the updated inner-product score strictly increases; when negative (-1), the updated score strictly decreases.",
+      "lean_theorem": "feedback_monotone_shift_positive",
+      "sub_theorems": [
+        "feedback_monotone_shift_positive",
+        "feedback_monotone_shift_negative"
+      ],
+      "description": "When an operator submits a positive evaluation (+1) on positive feature x with learning rate eta > 0, the updated inner-product score strictly increases; when negative (-1), the updated score strictly decreases.",
       "rust_target": "crates/feedback-learning::apply_operator_feedback",
-      "db_target": "db/migrations/003_matching_and_feedback.sql::operator_weight_profiles"
+      "rust_tests": [
+        "crates/feedback-learning::tests::lean4_oracle_feedback_vectors_match_100_percent",
+        "crates/feedback-learning::tests::proptests::prop_lean4_monotone_shift_positive_and_negative",
+        "crates/feedback-learning::tests::proptests::prop_update_weight_bp_stays_within_bounds_and_monotone"
+      ],
+      "db_target": "db/migrations/003_matching_and_feedback.sql::operator_weight_profiles",
+      "sql_tests": [],
+      "ci_gates": ["G0", "G3"]
     },
     {
       "id": "INV-WASM-05",
       "name": "wasm_delta_bounded_clamp",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
       "lean_theorem": "wasm_delta_bounded_clamp",
-      "description": "Every tenant Wasm plugin score adjustment is clamped to [-150, +150] basis points ([-0.15, +0.15]) and cannot override hard legal constraints.",
-      "rust_target": "crates/wasm-plugins::clamp_plugin_delta",
-      "db_target": "db/migrations/004_plugin_and_audit.sql"
+      "sub_theorems": [
+        "wasm_delta_bounded_clamp"
+      ],
+      "description": "Every tenant Wasm plugin score adjustment is clamped to [-1500, +1500] basis points ([-0.15, +0.15]), executes with zero WASI imports and <= 16 MiB memory, and cannot override hard legal constraints.",
+      "rust_target": "crates/wasm-plugins::clamp_plugin_delta_bp",
+      "rust_tests": [
+        "crates/wasm-plugins::tests::lean4_oracle_wasm_clamp_vectors_match_100_percent",
+        "crates/wasm-plugins::tests::real_wasm_binary_execution_and_sandbox_security_invariants",
+        "crates/wasm-plugins::tests::proptests::prop_wasm_delta_clamp_bounded_and_idempotent",
+        "crates/wasm-plugins::tests::proptests::prop_wasm_conditional_module_roundtrips_sleb128_and_clamps",
+        "crates/wasm-plugins::tests::proptests::prop_arbitrary_wasm_bytes_never_panic_and_respect_fuel_bound"
+      ],
+      "db_target": "db/migrations/004_plugin_and_audit.sql::tenant_wasm_plugins",
+      "sql_tests": [],
+      "ci_gates": ["G0", "G3"]
+    },
+    {
+      "id": "INV-SOLVER-06",
+      "name": "mcmf_exact_optimality_and_metamorphic_invariance",
+      "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
+      "lean_theorem": "labour_law_conflict_hard_constraint",
+      "sub_theorems": [],
+      "description": "Union-Find component decomposition + Successive Shortest Path Min-Cost Max-Flow agrees 100% with an independent exact backtracking reference solver on cardinality and total utility, prevents staff double-booking, respects job headcount capacities, and satisfies permutation and disjoint-union additivity invariants.",
+      "rust_target": "crates/matching-solver::solve_via_min_cost_max_flow",
+      "rust_tests": [
+        "crates/matching-solver::tests::union_find_decomposition_and_mcmf_prevents_staff_double_booking",
+        "crates/matching-solver::tests::proptests::prop_mcmf_matches_exact_backtracking_reference_and_respects_capacities",
+        "crates/matching-solver::tests::proptests::prop_metamorphic_permutation_invariance_and_disjoint_additivity"
+      ],
+      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql::matching_core.match_proposals",
+      "sql_tests": [],
+      "ci_gates": ["G3"]
+    },
+    {
+      "id": "INV-AUTH-07",
+      "name": "production_bearer_auth_and_honest_db_readiness",
+      "lean_module": "StaffMatchingSpec.TenancyAndPii",
+      "lean_theorem": "cross_tenant_zero_leakage",
+      "sub_theorems": [],
+      "description": "In Production mode, unauthenticated requests and X-Tenant-Id/X-App-Role header spoofing against signed Bearer token claims are rejected with 401/403, GET /api/v1/health is side-effect-free, and GET /api/v1/readyz fails closed (503) when HorizonDB is unreachable or unconfigured.",
+      "rust_target": "crates/api-bff::auth::authenticate_request",
+      "rust_tests": [
+        "crates/api-bff::auth::tests::production_mode_rejects_unauthenticated_header_spoofing",
+        "crates/api-bff::auth::tests::signed_bearer_token_roundtrips_and_blocks_cross_tenant_or_role_tampering",
+        "crates/api-bff::tests::production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness"
+      ],
+      "db_target": "crates/api-bff/src/horizondb_repo.rs",
+      "sql_tests": [
+        "db/tests/pool_and_pii_behavior_test.sql"
+      ],
+      "ci_gates": ["G4"]
     }
   ]
 }

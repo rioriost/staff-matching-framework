@@ -1,0 +1,529 @@
+use axum::{
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use staff_matching_domain::AppRole;
+
+pub const DEFAULT_DEMO_TENANT_ID: &str = "11111111-1111-1111-1111-111111111111";
+pub const DEFAULT_DEMO_STAMP_ID: &str = "stamp-jpe-01";
+pub const DEFAULT_DEMO_OPERATOR_ID: &str = "op-a";
+pub const DEFAULT_DEV_AUTH_SECRET: &str = "staffmatch-horizon-dev-hmac-secret-2026";
+
+/// Explicit runtime execution mode.
+/// - `Production`: Requires cryptographic Bearer token (`Authorization: Bearer <token>`),
+///   rejects unauthenticated `X-Tenant-Id` / `X-Operator-Role` header spoofing with `401`,
+///   and fails readiness checks (`503`) if HorizonDB is unreachable.
+/// - `Demo`: Serves interactive Web Portal / PoC demo state while still enforcing
+///   cross-tenant parameter consistency, role validation, and signed token verification
+///   whenever a Bearer token is supplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionMode {
+    Production,
+    Demo,
+}
+
+impl ExecutionMode {
+    pub fn from_env() -> Self {
+        match std::env::var("STAFFMATCH_EXECUTION_MODE")
+            .unwrap_or_else(|_| "demo".to_string())
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "prod" | "production" | "strict" => Self::Production,
+            _ => Self::Demo,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Demo => "demo",
+        }
+    }
+
+    pub fn is_demo(self) -> bool {
+        self == Self::Demo
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthSource {
+    SignedBearerToken,
+    DemoHeaderContext,
+}
+
+/// Verified caller identity bound at the BFF request boundary (`INV-AUTH-07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthenticatedPrincipal {
+    pub principal_id: String,
+    pub tenant_id: String,
+    pub stamp_id: String,
+    pub role: AppRole,
+    pub auth_source: AuthSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthError {
+    MissingBearerToken,
+    MalformedBearerToken,
+    InvalidSignature,
+    ExpiredToken,
+    InvalidRoleClaim(String),
+    CrossTenantSpoofingAttempt {
+        principal_tenant: String,
+        requested_tenant: String,
+    },
+    RoleElevationAttempt {
+        principal_role: String,
+        requested_role: String,
+    },
+}
+
+impl AuthError {
+    pub fn status_code(&self) -> StatusCode {
+        match self {
+            Self::MissingBearerToken
+            | Self::MalformedBearerToken
+            | Self::InvalidSignature
+            | Self::ExpiredToken => StatusCode::UNAUTHORIZED,
+            Self::InvalidRoleClaim(_)
+            | Self::CrossTenantSpoofingAttempt { .. }
+            | Self::RoleElevationAttempt { .. } => StatusCode::FORBIDDEN,
+        }
+    }
+
+    pub fn code_str(&self) -> &'static str {
+        match self {
+            Self::MissingBearerToken => "AUTH_MISSING_BEARER_TOKEN",
+            Self::MalformedBearerToken => "AUTH_MALFORMED_BEARER_TOKEN",
+            Self::InvalidSignature => "AUTH_INVALID_SIGNATURE",
+            Self::ExpiredToken => "AUTH_EXPIRED_TOKEN",
+            Self::InvalidRoleClaim(_) => "AUTH_INVALID_ROLE_CLAIM",
+            Self::CrossTenantSpoofingAttempt { .. } => "AUTH_CROSS_TENANT_SPOOFING_DENIED",
+            Self::RoleElevationAttempt { .. } => "AUTH_ROLE_ELEVATION_DENIED",
+        }
+    }
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        let status = self.status_code();
+        let body = serde_json::json!({
+            "error": self.code_str(),
+            "detail": format!("{:?}", self),
+            "invariant": "INV-AUTH-07 (Authenticated Principal Binding & Cross-Tenant Spoofing Prevention)"
+        });
+        (status, Json(body)).into_response()
+    }
+}
+
+fn compute_hmac_sha256_hex(secret: &str, message: &str) -> String {
+    let mut block_key = [0u8; 64];
+    let secret_bytes = secret.as_bytes();
+    if secret_bytes.len() > 64 {
+        let hashed = Sha256::digest(secret_bytes);
+        block_key[..32].copy_from_slice(&hashed);
+    } else {
+        block_key[..secret_bytes.len()].copy_from_slice(secret_bytes);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block_key[i];
+        opad[i] ^= block_key[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    hex::encode(outer.finalize())
+}
+
+fn constant_time_eq_hex(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Issues a compact HMAC-SHA256 signed principal token:
+/// `v1|<principal_id>|<tenant_id>|<stamp_id>|<role>|<exp_epoch_secs>|<hmac_hex>`
+pub fn issue_signed_principal_token(
+    secret: &str,
+    principal_id: &str,
+    tenant_id: &str,
+    stamp_id: &str,
+    role: AppRole,
+    exp_epoch_secs: u64,
+) -> String {
+    let payload = format!(
+        "v1|{}|{}|{}|{}|{}",
+        principal_id,
+        tenant_id,
+        stamp_id,
+        role.to_lean_str(),
+        exp_epoch_secs
+    );
+    let sig = compute_hmac_sha256_hex(secret, &payload);
+    format!("{}|{}", payload, sig)
+}
+
+/// Verifies a compact HMAC-SHA256 signed principal token and extracts `AuthenticatedPrincipal`.
+pub fn verify_signed_principal_token(
+    secret: &str,
+    token: &str,
+    now_epoch_secs: u64,
+) -> Result<AuthenticatedPrincipal, AuthError> {
+    let parts: Vec<&str> = token.trim().split('|').collect();
+    if parts.len() != 7 || parts[0] != "v1" {
+        return Err(AuthError::MalformedBearerToken);
+    }
+    let principal_id = parts[1].trim();
+    let tenant_id = parts[2].trim();
+    let stamp_id = parts[3].trim();
+    let role_str = parts[4].trim();
+    let exp_secs: u64 = parts[5]
+        .trim()
+        .parse()
+        .map_err(|_| AuthError::MalformedBearerToken)?;
+    let provided_sig = parts[6].trim();
+
+    if principal_id.is_empty() || tenant_id.is_empty() || stamp_id.is_empty() {
+        return Err(AuthError::MalformedBearerToken);
+    }
+
+    let payload = format!(
+        "v1|{}|{}|{}|{}|{}",
+        principal_id, tenant_id, stamp_id, role_str, exp_secs
+    );
+    let expected_sig = compute_hmac_sha256_hex(secret, &payload);
+    if !constant_time_eq_hex(&expected_sig, provided_sig) {
+        return Err(AuthError::InvalidSignature);
+    }
+
+    if now_epoch_secs > exp_secs {
+        return Err(AuthError::ExpiredToken);
+    }
+
+    let role = AppRole::from_lean_str(role_str)
+        .ok_or_else(|| AuthError::InvalidRoleClaim(role_str.to_string()))?;
+
+    Ok(AuthenticatedPrincipal {
+        principal_id: principal_id.to_string(),
+        tenant_id: tenant_id.to_string(),
+        stamp_id: stamp_id.to_string(),
+        role,
+        auth_source: AuthSource::SignedBearerToken,
+    })
+}
+
+fn resolve_effective_mode(headers: &HeaderMap, state_mode: ExecutionMode) -> ExecutionMode {
+    if state_mode == ExecutionMode::Production {
+        return ExecutionMode::Production;
+    }
+    if let Some(hdr) = headers
+        .get("x-execution-mode")
+        .and_then(|v| v.to_str().ok())
+    {
+        if hdr.trim().eq_ignore_ascii_case("production")
+            || hdr.trim().eq_ignore_ascii_case("strict")
+        {
+            return ExecutionMode::Production;
+        }
+    }
+    ExecutionMode::Demo
+}
+
+/// Authenticates an incoming HTTP request and binds the caller's `AuthenticatedPrincipal`.
+///
+/// Security invariants enforced (`INV-AUTH-07`):
+/// 1. If an `Authorization: Bearer <token>` header is present, its HMAC-SHA256 signature,
+///    expiration, and role claim are strictly verified in both `Production` and `Demo` modes.
+/// 2. If `X-Tenant-Id` or `explicit_tenant_param` conflicts with the verified principal's
+///    `tenant_id`, the request is rejected with `403 Forbidden (CrossTenantSpoofingAttempt)`.
+/// 3. If `X-Operator-Role` conflicts with the verified principal's `role`, the request is
+///    rejected with `403 Forbidden (RoleElevationAttempt)`.
+/// 4. In `ExecutionMode::Production`, requests without a valid `Authorization: Bearer <token>`
+///    are rejected with `401 Unauthorized (MissingBearerToken)`.
+/// 5. In `ExecutionMode::Demo`, header/query context is permitted for interactive UI testing,
+///    but conflicting `X-Tenant-Id` vs `explicit_tenant_param` or invalid role names are still
+///    rejected with `403 Forbidden`.
+pub fn authenticate_request(
+    headers: &HeaderMap,
+    explicit_tenant_param: Option<&str>,
+    state_mode: ExecutionMode,
+    auth_secret: &str,
+) -> Result<AuthenticatedPrincipal, AuthError> {
+    let mode = resolve_effective_mode(headers, state_mode);
+
+    let header_tenant = headers
+        .get("x-tenant-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let param_tenant = explicit_tenant_param
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+
+    let header_role_raw = headers
+        .get("x-operator-role")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(auth_hdr) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        let token = auth_hdr
+            .strip_prefix("Bearer ")
+            .or_else(|| auth_hdr.strip_prefix("bearer "))
+            .ok_or(AuthError::MalformedBearerToken)?;
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let principal = verify_signed_principal_token(auth_secret, token, now_secs)?;
+
+        if let Some(ht) = header_tenant {
+            if ht != principal.tenant_id {
+                return Err(AuthError::CrossTenantSpoofingAttempt {
+                    principal_tenant: principal.tenant_id,
+                    requested_tenant: ht.to_string(),
+                });
+            }
+        }
+        if let Some(pt) = param_tenant {
+            if pt != principal.tenant_id {
+                return Err(AuthError::CrossTenantSpoofingAttempt {
+                    principal_tenant: principal.tenant_id,
+                    requested_tenant: pt.to_string(),
+                });
+            }
+        }
+        if let Some(hr) = header_role_raw {
+            let parsed_hr = AppRole::from_lean_str(hr)
+                .ok_or_else(|| AuthError::InvalidRoleClaim(hr.to_string()))?;
+            if parsed_hr != principal.role {
+                return Err(AuthError::RoleElevationAttempt {
+                    principal_role: principal.role.to_lean_str().to_string(),
+                    requested_role: hr.to_string(),
+                });
+            }
+        }
+
+        return Ok(principal);
+    }
+
+    if mode == ExecutionMode::Production {
+        return Err(AuthError::MissingBearerToken);
+    }
+
+    // Demo mode validation: still forbid conflicting tenant headers vs query/body params
+    if let (Some(ht), Some(pt)) = (header_tenant, param_tenant) {
+        if ht != pt {
+            return Err(AuthError::CrossTenantSpoofingAttempt {
+                principal_tenant: ht.to_string(),
+                requested_tenant: pt.to_string(),
+            });
+        }
+    }
+
+    let role = match header_role_raw {
+        Some(r) => {
+            AppRole::from_lean_str(r).ok_or_else(|| AuthError::InvalidRoleClaim(r.to_string()))?
+        }
+        None => AppRole::Operator,
+    };
+
+    let tenant_id = header_tenant
+        .or(param_tenant)
+        .unwrap_or(DEFAULT_DEMO_TENANT_ID)
+        .to_string();
+
+    let stamp_id = headers
+        .get("x-stamp-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_DEMO_STAMP_ID)
+        .to_string();
+
+    let principal_id = headers
+        .get("x-operator-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_DEMO_OPERATOR_ID)
+        .to_string();
+
+    Ok(AuthenticatedPrincipal {
+        principal_id,
+        tenant_id,
+        stamp_id,
+        role,
+        auth_source: AuthSource::DemoHeaderContext,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn production_mode_rejects_unauthenticated_header_spoofing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-tenant-id",
+            HeaderValue::from_static("22222222-2222-2222-2222-222222222222"),
+        );
+        headers.insert(
+            "x-operator-role",
+            HeaderValue::from_static("ComplianceOfficer"),
+        );
+
+        let res = authenticate_request(
+            &headers,
+            None,
+            ExecutionMode::Production,
+            DEFAULT_DEV_AUTH_SECRET,
+        );
+        assert_eq!(res, Err(AuthError::MissingBearerToken));
+        assert_eq!(res.unwrap_err().status_code(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn signed_bearer_token_roundtrips_and_blocks_cross_tenant_or_role_tampering() {
+        let token = issue_signed_principal_token(
+            DEFAULT_DEV_AUTH_SECRET,
+            "op-a",
+            "11111111-1111-1111-1111-111111111111",
+            "stamp-jpe-01",
+            AppRole::Operator,
+            4_102_444_800, // 2100-01-01
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {}", token)).unwrap(),
+        );
+
+        // Valid authenticated request in Production mode succeeds
+        let principal = authenticate_request(
+            &headers,
+            Some("11111111-1111-1111-1111-111111111111"),
+            ExecutionMode::Production,
+            DEFAULT_DEV_AUTH_SECRET,
+        )
+        .expect("valid token must authenticate");
+        assert_eq!(principal.tenant_id, "11111111-1111-1111-1111-111111111111");
+        assert_eq!(principal.role, AppRole::Operator);
+        assert_eq!(principal.auth_source, AuthSource::SignedBearerToken);
+
+        // Cross-tenant query/body parameter tampering is rejected with 403
+        let cross_tenant = authenticate_request(
+            &headers,
+            Some("22222222-2222-2222-2222-222222222222"),
+            ExecutionMode::Production,
+            DEFAULT_DEV_AUTH_SECRET,
+        );
+        assert!(matches!(
+            cross_tenant,
+            Err(AuthError::CrossTenantSpoofingAttempt { .. })
+        ));
+        assert_eq!(
+            cross_tenant.unwrap_err().status_code(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Role elevation via X-Operator-Role header against Operator token is rejected with 403
+        headers.insert(
+            "x-operator-role",
+            HeaderValue::from_static("ComplianceOfficer"),
+        );
+        let role_elevation = authenticate_request(
+            &headers,
+            None,
+            ExecutionMode::Production,
+            DEFAULT_DEV_AUTH_SECRET,
+        );
+        assert!(matches!(
+            role_elevation,
+            Err(AuthError::RoleElevationAttempt { .. })
+        ));
+    }
+
+    #[test]
+    fn forged_signature_and_expired_token_are_rejected() {
+        let valid_token = issue_signed_principal_token(
+            DEFAULT_DEV_AUTH_SECRET,
+            "op-a",
+            "11111111-1111-1111-1111-111111111111",
+            "stamp-jpe-01",
+            AppRole::BranchManager,
+            2_000_000_000,
+        );
+
+        // Tamper tenant ID in token payload while keeping old signature
+        let tampered = valid_token.replace(
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+        );
+        assert_eq!(
+            verify_signed_principal_token(DEFAULT_DEV_AUTH_SECRET, &tampered, 1_900_000_000),
+            Err(AuthError::InvalidSignature)
+        );
+
+        // Expired token check
+        assert_eq!(
+            verify_signed_principal_token(DEFAULT_DEV_AUTH_SECRET, &valid_token, 2_000_000_001),
+            Err(AuthError::ExpiredToken)
+        );
+    }
+
+    #[test]
+    fn demo_mode_rejects_conflicting_header_and_query_tenant_or_unknown_role() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-tenant-id",
+            HeaderValue::from_static("11111111-1111-1111-1111-111111111111"),
+        );
+
+        let mismatch = authenticate_request(
+            &headers,
+            Some("22222222-2222-2222-2222-222222222222"),
+            ExecutionMode::Demo,
+            DEFAULT_DEV_AUTH_SECRET,
+        );
+        assert!(matches!(
+            mismatch,
+            Err(AuthError::CrossTenantSpoofingAttempt { .. })
+        ));
+
+        headers.insert("x-operator-role", HeaderValue::from_static("SuperRootGod"));
+        let bad_role =
+            authenticate_request(&headers, None, ExecutionMode::Demo, DEFAULT_DEV_AUTH_SECRET);
+        assert_eq!(
+            bad_role,
+            Err(AuthError::InvalidRoleClaim("SuperRootGod".to_string()))
+        );
+    }
+}

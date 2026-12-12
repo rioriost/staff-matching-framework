@@ -18,6 +18,31 @@ async fn main() {
         .unwrap_or(8080);
 
     let state = AppState::new_seeded();
+
+    let args: Vec<String> = std::env::args().collect();
+    let migrate_only = args.iter().any(|a| a == "--migrate-only");
+    let run_migrations_on_boot = std::env::var("RUN_MIGRATIONS_ON_BOOT")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    if migrate_only || run_migrations_on_boot {
+        let apply_seed = state.execution_mode.is_demo();
+        let report = state
+            .horizon_repo
+            .run_migrations(apply_seed)
+            .await
+            .expect("HorizonDB migration failed");
+        tracing::info!(
+            "HorizonDB migrations applied (ddl={}, seed={}, verified_schemas={:?})",
+            report.ddl_applied,
+            report.seed_applied,
+            report.verified_schemas
+        );
+        if migrate_only {
+            return;
+        }
+    }
+
     let app = build_app(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

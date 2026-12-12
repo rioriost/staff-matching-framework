@@ -1,13 +1,13 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{
-    CommuteRouteInfo, JobCandidateEvaluation, JobRequisition, LaborComplianceStatus,
-    MatchProposal, OperatorFeedbackEntry, OperatorWeights, ScoreBreakdown, StaffProfile,
+    CommuteRouteInfo, JobCandidateEvaluation, JobRequisition, LaborComplianceStatus, MatchProposal,
+    OperatorFeedbackEntry, OperatorWeights, ScoreBreakdown, StaffProfile,
 };
 use staff_matching_feedback_learning::compute_personalized_score;
 use staff_matching_wasm_plugins::WasmPluginSandbox;
-use std::collections::{BinaryHeap, HashMap};
 use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
 pub const STATUTORY_MONTHLY_LIMIT_MIN: u32 = 2700;
 pub const STATUTORY_ANNUAL_LIMIT_MIN: u32 = 21600;
@@ -35,7 +35,8 @@ pub fn is_three_six_compliant(ctx: &CandidatePlacementCtx) -> bool {
     let effective_monthly_cap = if ctx.has_special_clause {
         ctx.max_monthly_overtime_min
     } else {
-        ctx.max_monthly_overtime_min.min(STATUTORY_MONTHLY_LIMIT_MIN)
+        ctx.max_monthly_overtime_min
+            .min(STATUTORY_MONTHLY_LIMIT_MIN)
     };
     let effective_annual_cap = if ctx.has_special_clause {
         ctx.max_annual_overtime_min
@@ -128,7 +129,12 @@ pub fn evaluate_candidate_features(staff: &StaffProfile, job: &JobRequisition) -
     let matched_quals = job
         .required_qualifications
         .iter()
-        .filter(|req| staff.qualifications.iter().any(|q| q.contains(req.as_str())))
+        .filter(|req| {
+            staff
+                .qualifications
+                .iter()
+                .any(|q| q.contains(req.as_str()))
+        })
         .count();
     let qual_ratio = if job.required_qualifications.is_empty() {
         0.85
@@ -158,8 +164,8 @@ pub fn evaluate_candidate_features(staff: &StaffProfile, job: &JobRequisition) -
     } else {
         0.25
     };
-    let tariff_margin_fit = (pay_satisfaction * 0.70 + margin_ratio.clamp(0.15, 0.40) * 0.75)
-        .clamp(0.15, 0.99);
+    let tariff_margin_fit =
+        (pay_satisfaction * 0.70 + margin_ratio.clamp(0.15, 0.40) * 0.75).clamp(0.15, 0.99);
 
     // 5. Predicted 6-month retention probability
     let predicted_retention =
@@ -305,7 +311,11 @@ pub fn solve_global_matching(
     if flat.len() > max_flat {
         let mut retained: Vec<MatchProposal> = Vec::with_capacity(max_flat + 10);
         for p in &flat {
-            if p.job_id == "job-3001" || p.job_id == "job-3002" || p.job_id == "job-3003" || p.job_id == "job-4001" {
+            if p.job_id == "job-3001"
+                || p.job_id == "job-3002"
+                || p.job_id == "job-3003"
+                || p.job_id == "job-4001"
+            {
                 retained.push(p.clone());
             }
         }
@@ -404,7 +414,10 @@ pub fn build_commute_route(staff: &StaffProfile, job: &JobRequisition) -> Commut
         summary,
         station_path,
         home_area_label: if staff.home_area_label.is_empty() {
-            format!("{}・{}駅周辺エリア", staff.prefecture_name, staff.home_station_name)
+            format!(
+                "{}・{}駅周辺エリア",
+                staff.prefecture_name, staff.home_station_name
+            )
         } else {
             staff.home_area_label.clone()
         },
@@ -487,7 +500,12 @@ pub fn evaluate_job_candidates(
             let missing: Vec<String> = job
                 .required_qualifications
                 .iter()
-                .filter(|req| !staff.qualifications.iter().any(|q| q.contains(req.as_str())))
+                .filter(|req| {
+                    !staff
+                        .qualifications
+                        .iter()
+                        .any(|q| q.contains(req.as_str()))
+                })
                 .cloned()
                 .collect();
             if !missing.is_empty() {
@@ -505,8 +523,7 @@ pub fn evaluate_job_candidates(
         let mut applied_plugins = Vec::new();
         if eligible {
             for plugin_name in enabled_plugins {
-                let receipt =
-                    plugin_sandbox.evaluate_plugin(plugin_name, staff, job, None, false);
+                let receipt = plugin_sandbox.evaluate_plugin(plugin_name, staff, job, None, false);
                 if receipt.clamped_delta_bp != 0 {
                     total_plugin_delta_bp += receipt.clamped_delta_bp;
                     applied_plugins.push(format!(
@@ -560,7 +577,12 @@ pub fn evaluate_job_candidates(
             let matched_quals: Vec<String> = job
                 .required_qualifications
                 .iter()
-                .filter(|req| staff.qualifications.iter().any(|q| q.contains(req.as_str())))
+                .filter(|req| {
+                    staff
+                        .qualifications
+                        .iter()
+                        .any(|q| q.contains(req.as_str()))
+                })
                 .cloned()
                 .collect();
             if !matched_quals.is_empty() {
@@ -813,18 +835,40 @@ pub struct TenantGlobalMatchResult {
 
 /// Decomposes a bipartite candidate edge set `(staff_idx, job_idx, score_bp)` into independent
 /// connected components using `DisjointSet` (Union-Find).
+/// Duplicate `(staff_idx, job_idx)` edges are canonicalized by keeping the maximum `score_bp`.
 pub fn decompose_bipartite_graph(
     staff_count: usize,
     job_caps: &[usize],
     edges: &[BipartiteCandidateEdge],
 ) -> Vec<ConnectedSubproblem> {
     let job_count = job_caps.len();
-    let mut dsu = DisjointSet::with_capacity(staff_count + job_count);
-
+    let mut deduped: HashMap<(usize, usize), i64> = HashMap::with_capacity(edges.len());
     for e in edges {
         if e.staff_idx < staff_count && e.job_idx < job_count {
-            dsu.union(e.staff_idx, staff_count + e.job_idx);
+            deduped
+                .entry((e.staff_idx, e.job_idx))
+                .and_modify(|cur| *cur = (*cur).max(e.score_bp))
+                .or_insert(e.score_bp);
         }
+    }
+    let mut canonical_edges: Vec<BipartiteCandidateEdge> = deduped
+        .into_iter()
+        .map(|((staff_idx, job_idx), score_bp)| BipartiteCandidateEdge {
+            staff_idx,
+            job_idx,
+            score_bp,
+        })
+        .collect();
+    canonical_edges.sort_by(|a, b| {
+        a.staff_idx
+            .cmp(&b.staff_idx)
+            .then_with(|| a.job_idx.cmp(&b.job_idx))
+    });
+
+    let mut dsu = DisjointSet::with_capacity(staff_count + job_count);
+
+    for e in &canonical_edges {
+        dsu.union(e.staff_idx, staff_count + e.job_idx);
     }
 
     let mut comp_map: HashMap<usize, usize> = HashMap::new();
@@ -832,10 +876,7 @@ pub fn decompose_bipartite_graph(
     let mut staff_local_idx: Vec<usize> = vec![usize::MAX; staff_count];
     let mut job_local_idx: Vec<usize> = vec![usize::MAX; job_count];
 
-    for e in edges {
-        if e.staff_idx >= staff_count || e.job_idx >= job_count {
-            continue;
-        }
+    for e in &canonical_edges {
         let root = dsu.find(e.staff_idx);
         let comp_id = match comp_map.get(&root) {
             Some(&id) => id,
@@ -1059,8 +1100,8 @@ fn build_sparse_mcmf_edges(
 
             for (s_idx, staff) in tenant_staff.iter().enumerate() {
                 let is_pinned = pinned_for_job.iter().any(|&pid| pid == staff.staff_id);
-                let is_core_seed = staff.staff_id.starts_with("stf-100")
-                    || staff.staff_id.starts_with("stf-200");
+                let is_core_seed =
+                    staff.staff_id.starts_with("stf-100") || staff.staff_id.starts_with("stf-200");
                 if restrict_by_isco
                     && !is_pinned
                     && !is_core_seed
@@ -1074,10 +1115,12 @@ fn build_sparse_mcmf_edges(
                     continue;
                 }
                 if job.isco_code == "ISCO-2221" {
-                    let missing_nurse_license = job
-                        .required_qualifications
-                        .iter()
-                        .any(|req| !staff.qualifications.iter().any(|q| q.contains(req.as_str())));
+                    let missing_nurse_license = job.required_qualifications.iter().any(|req| {
+                        !staff
+                            .qualifications
+                            .iter()
+                            .any(|q| q.contains(req.as_str()))
+                    });
                     if missing_nurse_license {
                         continue;
                     }
@@ -1153,8 +1196,9 @@ pub fn solve_tenant_global_matching(
         4,
     );
 
+    type ComponentSolution = (usize, Vec<(usize, usize, i64)>, i64);
     let subproblems = decompose_bipartite_graph(tenant_staff.len(), &job_caps, &edges);
-    let comp_solutions: Vec<(usize, Vec<(usize, usize, i64)>, i64)> = subproblems
+    let comp_solutions: Vec<ComponentSolution> = subproblems
         .par_iter()
         .map(|sub| {
             let (pairs, total_bp) = solve_via_min_cost_max_flow(sub);
@@ -1169,7 +1213,8 @@ pub fn solve_tenant_global_matching(
         for (s_idx, j_idx, score_bp) in pairs {
             let staff = tenant_staff[s_idx];
             let job = tenant_jobs[j_idx];
-            let display_score = ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
+            let display_score =
+                ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
             assignments.push(GlobalAssignedMatch {
                 component_id: comp_id,
                 job_id: job.job_id.clone(),
@@ -1184,9 +1229,11 @@ pub fn solve_tenant_global_matching(
     }
 
     assignments.sort_by(|a, b| {
-        a.job_code
-            .cmp(&b.job_code)
-            .then_with(|| b.final_score.partial_cmp(&a.final_score).unwrap_or(Ordering::Equal))
+        a.job_code.cmp(&b.job_code).then_with(|| {
+            b.final_score
+                .partial_cmp(&a.final_score)
+                .unwrap_or(Ordering::Equal)
+        })
     });
 
     TenantGlobalMatchResult {
@@ -1206,6 +1253,7 @@ pub fn solve_tenant_global_matching(
 /// When a single job requisition or staff profile changes, isolates and re-solves ONLY the
 /// connected component containing `target_job_id`, completing in `< 40ms` without re-solving
 /// unrelated connected components.
+#[allow(clippy::too_many_arguments)]
 pub fn solve_incremental_component(
     tenant_id: &str,
     target_job_id: &str,
@@ -1279,7 +1327,8 @@ pub fn solve_incremental_component(
         for (s_idx, j_idx, score_bp) in pairs {
             let staff = tenant_staff[s_idx];
             let job = tenant_jobs[j_idx];
-            let display_score = ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
+            let display_score =
+                ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
             assignments.push(GlobalAssignedMatch {
                 component_id: sub.component_id,
                 job_id: job.job_id.clone(),
@@ -1440,22 +1489,334 @@ mod tests {
         // Exact MCMF assigns Staff 0 -> Job 1 (9200) and Staff 1 -> Job 0 (9000) for global optimum = 18200!
         // Component 1 (disconnected): Staff 2 -> Job 2 (8800).
         let edges = vec![
-            BipartiteCandidateEdge { staff_idx: 0, job_idx: 0, score_bp: 9500 },
-            BipartiteCandidateEdge { staff_idx: 0, job_idx: 1, score_bp: 9200 },
-            BipartiteCandidateEdge { staff_idx: 1, job_idx: 0, score_bp: 9000 },
-            BipartiteCandidateEdge { staff_idx: 1, job_idx: 1, score_bp: 4000 },
-            BipartiteCandidateEdge { staff_idx: 2, job_idx: 2, score_bp: 8800 },
+            BipartiteCandidateEdge {
+                staff_idx: 0,
+                job_idx: 0,
+                score_bp: 9500,
+            },
+            BipartiteCandidateEdge {
+                staff_idx: 0,
+                job_idx: 1,
+                score_bp: 9200,
+            },
+            BipartiteCandidateEdge {
+                staff_idx: 1,
+                job_idx: 0,
+                score_bp: 9000,
+            },
+            BipartiteCandidateEdge {
+                staff_idx: 1,
+                job_idx: 1,
+                score_bp: 4000,
+            },
+            BipartiteCandidateEdge {
+                staff_idx: 2,
+                job_idx: 2,
+                score_bp: 8800,
+            },
         ];
         let job_caps = vec![1, 1, 1];
         let subs = decompose_bipartite_graph(3, &job_caps, &edges);
-        assert_eq!(subs.len(), 2, "Must decompose into 2 disconnected components");
+        assert_eq!(
+            subs.len(),
+            2,
+            "Must decompose into 2 disconnected components"
+        );
 
         let (pairs0, total0) = solve_via_min_cost_max_flow(&subs[0]);
         assert_eq!(pairs0.len(), 2);
-        assert_eq!(total0, 18200, "Global MCMF must find 9200 + 9000 = 18200 instead of greedy 13500");
+        assert_eq!(
+            total0, 18200,
+            "Global MCMF must find 9200 + 9000 = 18200 instead of greedy 13500"
+        );
 
         let (pairs1, total1) = solve_via_min_cost_max_flow(&subs[1]);
         assert_eq!(pairs1.len(), 1);
         assert_eq!(total1, 8800);
+    }
+
+    /// Independent exact reference solver implemented via exhaustive branch-and-bound
+    /// backtracking over staff assignments. Shares zero code with `DisjointSet` or
+    /// `solve_via_min_cost_max_flow`, serving as a ground-truth optimality oracle.
+    fn solve_via_exact_backtracking_reference(
+        staff_count: usize,
+        job_caps: &[usize],
+        edges: &[BipartiteCandidateEdge],
+    ) -> (usize, i64, Vec<(usize, usize, i64)>) {
+        let job_count = job_caps.len();
+        let mut adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); staff_count];
+        let mut dedup: HashMap<(usize, usize), i64> = HashMap::new();
+        for e in edges {
+            if e.staff_idx < staff_count && e.job_idx < job_count {
+                dedup
+                    .entry((e.staff_idx, e.job_idx))
+                    .and_modify(|v| *v = (*v).max(e.score_bp))
+                    .or_insert(e.score_bp);
+            }
+        }
+        for ((s, j), score_bp) in dedup {
+            adj[s].push((j, score_bp));
+        }
+        for list in &mut adj {
+            list.sort_by_key(|a| std::cmp::Reverse(a.1));
+        }
+
+        let mut rem_caps: Vec<usize> = job_caps.iter().map(|&c| c.max(1)).collect();
+        let mut cur_pairs: Vec<(usize, usize, i64)> = Vec::new();
+        let mut best_card = 0usize;
+        let mut best_score = i64::MIN;
+        let mut best_pairs: Vec<(usize, usize, i64)> = Vec::new();
+
+        #[allow(clippy::too_many_arguments)]
+        fn dfs(
+            s: usize,
+            staff_count: usize,
+            adj: &[Vec<(usize, i64)>],
+            rem_caps: &mut [usize],
+            cur_card: usize,
+            cur_score: i64,
+            cur_pairs: &mut Vec<(usize, usize, i64)>,
+            best_card: &mut usize,
+            best_score: &mut i64,
+            best_pairs: &mut Vec<(usize, usize, i64)>,
+        ) {
+            if s == staff_count {
+                if cur_card > *best_card || (cur_card == *best_card && cur_score > *best_score) {
+                    *best_card = cur_card;
+                    *best_score = cur_score;
+                    *best_pairs = cur_pairs.clone();
+                }
+                return;
+            }
+            let remaining_staff = staff_count - s;
+            if cur_card + remaining_staff < *best_card {
+                return;
+            }
+
+            // Branch 1: try assigning staff `s` to each available adjacent job `j`
+            for &(j, score_bp) in &adj[s] {
+                if rem_caps[j] > 0 {
+                    rem_caps[j] -= 1;
+                    cur_pairs.push((s, j, score_bp));
+                    dfs(
+                        s + 1,
+                        staff_count,
+                        adj,
+                        rem_caps,
+                        cur_card + 1,
+                        cur_score + score_bp,
+                        cur_pairs,
+                        best_card,
+                        best_score,
+                        best_pairs,
+                    );
+                    cur_pairs.pop();
+                    rem_caps[j] += 1;
+                }
+            }
+
+            // Branch 2: leave staff `s` unassigned
+            dfs(
+                s + 1,
+                staff_count,
+                adj,
+                rem_caps,
+                cur_card,
+                cur_score,
+                cur_pairs,
+                best_card,
+                best_score,
+                best_pairs,
+            );
+        }
+
+        dfs(
+            0,
+            staff_count,
+            &adj,
+            &mut rem_caps,
+            0,
+            0,
+            &mut cur_pairs,
+            &mut best_card,
+            &mut best_score,
+            &mut best_pairs,
+        );
+        if best_card == 0 {
+            best_score = 0;
+        }
+        (best_card, best_score, best_pairs)
+    }
+
+    fn solve_full_production_mcmf(
+        staff_count: usize,
+        job_caps: &[usize],
+        edges: &[BipartiteCandidateEdge],
+    ) -> (usize, i64, Vec<(usize, usize, i64)>) {
+        let subs = decompose_bipartite_graph(staff_count, job_caps, edges);
+        let mut all_pairs = Vec::new();
+        let mut total_score = 0i64;
+        for sub in &subs {
+            let (pairs, score) = solve_via_min_cost_max_flow(sub);
+            all_pairs.extend(pairs);
+            total_score += score;
+        }
+        (all_pairs.len(), total_score, all_pairs)
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::HashSet;
+
+        fn arb_candidate_edge(
+            max_staff: usize,
+            max_jobs: usize,
+        ) -> impl Strategy<Value = BipartiteCandidateEdge> {
+            (0..max_staff, 0..max_jobs, 100i64..=15_000i64).prop_map(
+                |(staff_idx, job_idx, score_bp)| BipartiteCandidateEdge {
+                    staff_idx,
+                    job_idx,
+                    score_bp,
+                },
+            )
+        }
+
+        proptest! {
+            #[test]
+            fn prop_labor_law_hard_constraints_hold_for_all_inputs(
+                dispatch_end_day in 1u32..=2000,
+                org_unit_conflict_day in 1u32..=2000,
+                individual_conflict_day in 1u32..=2000,
+                is_indefinite_employment in any::<bool>(),
+                offered_wage_yen in 700u32..=5000,
+                regional_min_wage_yen in 800u32..=1500,
+                rest_hours_before_shift in 0u32..=24,
+            ) {
+                let inp = DispatchComplianceInput {
+                    dispatch_end_day,
+                    org_unit_conflict_day,
+                    individual_conflict_day,
+                    is_indefinite_employment,
+                    offered_wage_yen,
+                    regional_min_wage_yen,
+                    rest_hours_before_shift,
+                };
+                let feasible = is_legally_feasible_edge(&inp);
+
+                // Theorem 3: labour_law_conflict_hard_constraint
+                if org_unit_conflict_day < dispatch_end_day {
+                    prop_assert!(!feasible);
+                }
+                // Theorem 3b: individual_conflict_date_hard_constraint
+                if !is_indefinite_employment && individual_conflict_day < dispatch_end_day {
+                    prop_assert!(!feasible);
+                }
+                // Theorem 3c: minimum_wage_hard_constraint
+                if offered_wage_yen < regional_min_wage_yen {
+                    prop_assert!(!feasible);
+                }
+                // Rest hours constraint
+                if rest_hours_before_shift < 11 {
+                    prop_assert!(!feasible);
+                }
+            }
+
+            #[test]
+            fn prop_mcmf_matches_exact_backtracking_reference_and_respects_capacities(
+                staff_count in 1usize..=7,
+                job_caps in proptest::collection::vec(1usize..=3, 1..=6),
+                edges in proptest::collection::vec(arb_candidate_edge(7, 6), 0..=28),
+            ) {
+                let filtered_edges: Vec<BipartiteCandidateEdge> = edges
+                    .into_iter()
+                    .filter(|e| e.staff_idx < staff_count && e.job_idx < job_caps.len())
+                    .collect();
+
+                let (prod_card, prod_score, prod_pairs) =
+                    solve_full_production_mcmf(staff_count, &job_caps, &filtered_edges);
+                let (ref_card, ref_score, _) =
+                    solve_via_exact_backtracking_reference(staff_count, &job_caps, &filtered_edges);
+
+                // 1. Exact optimality agreement with independent reference solver
+                prop_assert_eq!(prod_card, ref_card, "Cardinality mismatch vs exact reference solver");
+                prop_assert_eq!(prod_score, ref_score, "Total utility score mismatch vs exact reference solver");
+
+                // 2. Zero staff double-booking invariant
+                let mut seen_staff = HashSet::new();
+                let mut job_counts = vec![0usize; job_caps.len()];
+                for &(s, j, _) in &prod_pairs {
+                    prop_assert!(seen_staff.insert(s), "Staff {} double-booked!", s);
+                    job_counts[j] += 1;
+                    prop_assert!(job_counts[j] <= job_caps[j], "Job {} exceeded headcount cap!", j);
+                }
+            }
+
+            #[test]
+            fn prop_metamorphic_permutation_invariance_and_disjoint_additivity(
+                staff_a in 1usize..=5,
+                job_caps_a in proptest::collection::vec(1usize..=2, 1..=4),
+                edges_a in proptest::collection::vec(arb_candidate_edge(5, 4), 1..=14),
+                staff_b in 1usize..=5,
+                job_caps_b in proptest::collection::vec(1usize..=2, 1..=4),
+                edges_b in proptest::collection::vec(arb_candidate_edge(5, 4), 1..=14),
+            ) {
+                let edges_a: Vec<BipartiteCandidateEdge> = edges_a
+                    .into_iter()
+                    .filter(|e| e.staff_idx < staff_a && e.job_idx < job_caps_a.len())
+                    .collect();
+                let edges_b: Vec<BipartiteCandidateEdge> = edges_b
+                    .into_iter()
+                    .filter(|e| e.staff_idx < staff_b && e.job_idx < job_caps_b.len())
+                    .collect();
+
+                // Metamorphic 1: Reversing edge order leaves optimal cardinality & score unchanged
+                let mut reversed_a = edges_a.clone();
+                reversed_a.reverse();
+                let (card_a, score_a, pairs_a) =
+                    solve_full_production_mcmf(staff_a, &job_caps_a, &edges_a);
+                let (card_rev, score_rev, _) =
+                    solve_full_production_mcmf(staff_a, &job_caps_a, &reversed_a);
+                prop_assert_eq!(card_a, card_rev);
+                prop_assert_eq!(score_a, score_rev);
+
+                // Metamorphic 2: Disjoint union G_A ⊔ G_B is strictly additive
+                let (card_b, score_b, _) =
+                    solve_full_production_mcmf(staff_b, &job_caps_b, &edges_b);
+                let mut combined_caps = job_caps_a.clone();
+                combined_caps.extend_from_slice(&job_caps_b);
+                let mut combined_edges = edges_a.clone();
+                for e in &edges_b {
+                    combined_edges.push(BipartiteCandidateEdge {
+                        staff_idx: staff_a + e.staff_idx,
+                        job_idx: job_caps_a.len() + e.job_idx,
+                        score_bp: e.score_bp,
+                    });
+                }
+                let (card_ab, score_ab, _) = solve_full_production_mcmf(
+                    staff_a + staff_b,
+                    &combined_caps,
+                    &combined_edges,
+                );
+                prop_assert_eq!(card_ab, card_a + card_b);
+                prop_assert_eq!(score_ab, score_a + score_b);
+
+                // Metamorphic 3: Boosting an already-selected optimal edge by +delta increases optimal score by +delta
+                if let Some(&(win_s, win_j, _)) = pairs_a.first() {
+                    let delta = 500i64;
+                    let mut boosted_edges = edges_a.clone();
+                    for e in &mut boosted_edges {
+                        if e.staff_idx == win_s && e.job_idx == win_j {
+                            e.score_bp += delta;
+                        }
+                    }
+                    let (boost_card, boost_score, boost_pairs) =
+                        solve_full_production_mcmf(staff_a, &job_caps_a, &boosted_edges);
+                    prop_assert_eq!(boost_card, card_a);
+                    prop_assert_eq!(boost_score, score_a + delta);
+                    prop_assert!(boost_pairs.iter().any(|&(s, j, _)| s == win_s && j == win_j));
+                }
+            }
+        }
     }
 }

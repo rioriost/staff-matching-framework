@@ -128,6 +128,7 @@ pub struct AuditChainRecord {
 }
 
 impl AuditChainRecord {
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_hash(
         seq: u64,
         tenant_id: &str,
@@ -169,6 +170,7 @@ impl AuditLedger {
         Self::default()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn append(
         &self,
         tenant_id: &str,
@@ -457,7 +459,12 @@ mod tests {
                 velocity_cap: limiter.velocity_cap(),
             };
             let decision = evaluate_pii_access(&ctx);
-            assert_eq!(decision, Decision::Allow, "Reveal #{} should be allowed", i + 1);
+            assert_eq!(
+                decision,
+                Decision::Allow,
+                "Reveal #{} should be allowed",
+                i + 1
+            );
             let new_count = limiter.record_reveal(tenant, operator);
             ledger.append(
                 tenant,
@@ -511,8 +518,123 @@ mod tests {
             IsolationMode::DeploymentStamp,
             "japaneast",
         );
-        assert!(plan.az_cli_create_command.contains("SecurityControl=Ignore"));
+        assert!(plan
+            .az_cli_create_command
+            .contains("SecurityControl=Ignore"));
         assert!(plan.az_cli_create_command.contains("CostControl=Ignore"));
         assert_eq!(plan.bicep_template_path, "infra/stacks/tenant-stamp.bicep");
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_isolation_mode() -> impl Strategy<Value = IsolationMode> {
+            prop_oneof![
+                Just(IsolationMode::SharedPoolRls),
+                Just(IsolationMode::DeploymentStamp),
+            ]
+        }
+
+        fn arb_role() -> impl Strategy<Value = AppRole> {
+            prop_oneof![
+                Just(AppRole::Operator),
+                Just(AppRole::BranchManager),
+                Just(AppRole::ComplianceOfficer),
+                Just(AppRole::SecurityAdmin),
+                Just(AppRole::FabricAnalyticsReader),
+            ]
+        }
+
+        fn arb_pii_class() -> impl Strategy<Value = PiiClass> {
+            prop_oneof![
+                Just(PiiClass::ClassA),
+                Just(PiiClass::ClassB),
+                Just(PiiClass::ClassC),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs(
+                mode in arb_isolation_mode(),
+                principal_tenant in 0u32..10_000,
+                resource_tenant in 0u32..10_000,
+                principal_stamp in 0u32..500,
+                resource_stamp in 0u32..500,
+                role in arb_role(),
+                consent in any::<bool>(),
+                jit in any::<bool>(),
+                velocity_tokens in 0u32..1_000,
+                reveals_in_15m in 0u32..100,
+                velocity_cap in 1u32..50,
+                pii_class in arb_pii_class(),
+            ) {
+                let lean_ctx = LeanPrincipalContext {
+                    tenant_id: principal_tenant,
+                    stamp_id: principal_stamp,
+                    role,
+                    has_candidate_consent: consent,
+                    has_valid_jit_ticket: jit,
+                    remaining_velocity_tokens: velocity_tokens,
+                };
+                let lean_res = LeanStaffResource {
+                    resource_tenant_id: resource_tenant,
+                    resource_stamp_id: resource_stamp,
+                    staff_id: 1,
+                };
+
+                // Theorem 1: cross_tenant_zero_leakage
+                if principal_tenant != resource_tenant {
+                    prop_assert!(!check_tenant_isolation_lean(mode, &lean_ctx, &lean_res));
+                    prop_assert!(!can_reveal_pii_lean(mode, &lean_ctx, &lean_res));
+                }
+
+                // Theorem 1b: cross_stamp_zero_leakage
+                if mode == IsolationMode::DeploymentStamp && principal_stamp != resource_stamp {
+                    prop_assert!(!check_tenant_isolation_lean(mode, &lean_ctx, &lean_res));
+                    prop_assert!(!can_reveal_pii_lean(mode, &lean_ctx, &lean_res));
+                }
+
+                // Theorem 2: pii_reveal_authorized
+                if can_reveal_pii_lean(mode, &lean_ctx, &lean_res) {
+                    prop_assert_eq!(principal_tenant, resource_tenant);
+                    prop_assert!(velocity_tokens > 0);
+                    prop_assert!(is_role_authorized_for_pii_lean(&lean_ctx));
+                }
+
+                // Theorem 2b: security_admin_cannot_reveal_pii & viewer_cannot_reveal_pii
+                if matches!(role, AppRole::SecurityAdmin | AppRole::FabricAnalyticsReader) {
+                    prop_assert!(!can_reveal_pii_lean(mode, &lean_ctx, &lean_res));
+                }
+
+                // Theorem 2c: zero_velocity_tokens_blocks_pii
+                if velocity_tokens == 0 {
+                    prop_assert!(!can_reveal_pii_lean(mode, &lean_ctx, &lean_res));
+                }
+
+                // Production AccessContext consistency
+                let access_ctx = AccessContext {
+                    caller_tenant: principal_tenant,
+                    target_tenant: resource_tenant,
+                    isolation_mode: mode,
+                    caller_stamp: principal_stamp,
+                    target_stamp: resource_stamp,
+                    role,
+                    pii_class,
+                    has_jit_ticket: jit,
+                    reveals_in_15m,
+                    velocity_cap,
+                };
+                let decision = evaluate_pii_access(&access_ctx);
+                if principal_tenant != resource_tenant {
+                    prop_assert_eq!(decision, Decision::DenyCrossTenant);
+                } else if mode == IsolationMode::DeploymentStamp && principal_stamp != resource_stamp {
+                    prop_assert_eq!(decision, Decision::DenyStampMismatch);
+                } else if role == AppRole::FabricAnalyticsReader && pii_class != PiiClass::ClassC {
+                    prop_assert_eq!(decision, Decision::DenyFabricPiiProhibited);
+                }
+            }
+        }
     }
 }

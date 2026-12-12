@@ -28,3 +28,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.13", features = ["v4", "serde"] }
 tokio-postgres = "0.7"
+proptest = "1.6"

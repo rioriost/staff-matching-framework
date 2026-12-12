@@ -88,9 +88,10 @@
 | **Plan Vol. 05** | [`05-azd-bicep-and-saas-operations.html`](./docs/implementation-plan/05-azd-bicep-and-saas-operations.html) | `azure.yaml` + Bicep + Deployment Stacks によるテナント管理と Azure Monitor / Sentinel KQL 監視 | [`04-azd-bicep-deployment-stacks.svg`](./docs/implementation-plan/diagrams/04-azd-bicep-deployment-stacks.svg)<br>[`05-saas-provider-ops-and-monitoring.svg`](./docs/implementation-plan/diagrams/05-saas-provider-ops-and-monitoring.svg) |
 
 ### 3.4 形式仕様・契約・IaC・コードベース索引
-- **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean)
-- **API & Wasm 契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit)
-- **HorizonDB マイグレーション & 初期データ (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`006`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql)
+- **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
+- **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
+- **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`006`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 

@@ -1,0 +1,178 @@
+name: StaffMatch Horizon Engineering Quality Pipeline
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  schedule:
+    # Nightly deep property-based testing & scale benchmark at 03:00 JST (18:00 UTC)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  # ===========================================================================
+  # Stage 1 (PR Gate): Rust Formatting, Clippy (-D warnings), Unit & Prop Tests
+  # ===========================================================================
+  rust-quality:
+    name: "G2/G3/G4: Rust fmt, clippy & workspace tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy with zero warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace unit, oracle, reference-solver & property tests
+        run: cargo test --workspace -- --nocapture
+
+  # ===========================================================================
+  # Stage 1 (PR Gate): Lean 4 Formal Proofs, #print axioms & Oracle Sync
+  # ===========================================================================
+  lean4-formal-proofs:
+    name: "G0: Lean 4 Proofs, Axiom Audit & Dynamic Oracle Sync"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan and Lean 4 toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - name: Build Lean 4 proofs & reject sorry/custom axioms
+        working-directory: formal
+        run: |
+          lake build
+          if grep -rn "sorry" StaffMatchingSpec/ >/dev/null 2>&1; then
+            echo "::error::Found 'sorry' in Lean 4 proof files"
+            exit 1
+          fi
+          if grep -rn "axiom " StaffMatchingSpec/ >/dev/null 2>&1; then
+            echo "::error::Found custom 'axiom' declaration in Lean 4 proof files"
+            exit 1
+          fi
+          AXIOM_OUT="$(lake env lean AxiomCheck.lean)"
+          echo "$AXIOM_OUT"
+          if echo "$AXIOM_OUT" | grep -q "sorryAx"; then
+            echo "::error::Theorem depends on sorryAx!"
+            exit 1
+          fi
+      - name: Dynamically regenerate Oracle vectors & assert zero drift
+        working-directory: formal
+        run: |
+          lake env lean --run OracleGen.lean
+          git diff --exit-code ../contracts/lean-oracle-vectors.json
+
+  # ===========================================================================
+  # Stage 1 (PR Gate): Empirical PostgreSQL 17 RLS, Pool & PII Vault Tests
+  # ===========================================================================
+  postgres-rls-and-pii-tests:
+    name: "G1: PostgreSQL 17 Empirical FORCE RLS, Pool & PII Vault Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: staffmatch_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres_ci_password@localhost:5432/staffmatch_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply all database migrations and seeds
+        run: |
+          for f in db/migrations/*.sql db/seeds/*.sql; do
+            echo "Applying $f ..."
+            psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"
+          done
+      - name: Run 25-table FORCE RLS empirical verification suite
+        run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/rls_coverage_test.sql
+      - name: Run connection pool session-reset & PII Vault behavioral suite
+        run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pool_and_pii_behavior_test.sql
+
+  # ===========================================================================
+  # Stage 1 (PR Gate): UI Contract, Fabric K-Anonymity & Invariants Registry
+  # ===========================================================================
+  contracts-and-governance:
+    name: "G4/G5: Web UI Contract, Fabric K-Anonymity & 12-Theorem Registry"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Web Portal UI contract
+        run: node apps/web-portal/verify-ui-contract.mjs
+      - name: Verify Fabric OneLake / DirectLake K-Anonymity & RLS governance
+        run: node fabric/verify-fabric-governance.mjs
+      - name: Verify 12-theorem synchronization in contracts/invariants.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const oracle = JSON.parse(fs.readFileSync("contracts/lean-oracle-vectors.json", "utf8"));
+            const inv = JSON.parse(fs.readFileSync("contracts/invariants.json", "utf8"));
+            const mappedTheorems = new Set(inv.invariants.flatMap(i => [i.lean_theorem, ...(i.sub_theorems || [])]));
+            for (const thm of oracle.theorems_verified) {
+              if (!mappedTheorems.has(thm)) {
+                console.error(`Missing Lean 4 theorem in contracts/invariants.json: ${thm}`);
+                process.exit(1);
+              }
+            }
+            console.log(`[OK] All ${oracle.theorems_verified.length} Lean 4 theorems are mapped in contracts/invariants.json`);
+          '
+
+  # ===========================================================================
+  # Stage 2 (Nightly): High-Case Property-Based Fuzzing & Scale Benchmarks
+  # ===========================================================================
+  nightly-proptest-and-scale:
+    name: "Nightly: High-Case Proptest (2048 cases) & Scale Benchmarks"
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      PROPTEST_CASES: "2048"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Execute high-case property tests & exact reference solver verification
+        run: cargo test --workspace --release -- --nocapture
+
+  # ===========================================================================
+  # Stage 3 (Release / Push): Bicep Compilation & Azure Governance Tags
+  # ===========================================================================
+  bicep-and-deployment-contracts:
+    name: "G1/Release: Bicep IaC Compilation & Governance Tag Audit"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Bicep templates & verify SecurityControl/CostControl=Ignore tags
+        run: |
+          az bicep install
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep build --file infra/stacks/tenant-shared-rls.bicep --stdout > /dev/null
+          az bicep build --file infra/stacks/tenant-stamp.bicep --stdout > /dev/null
+          for bf in infra/main.bicep infra/modules/*.bicep infra/stacks/*.bicep; do
+            if ! grep -q "SecurityControl" "$bf" || ! grep -q "CostControl" "$bf"; then
+              echo "::error::Missing SecurityControl=Ignore or CostControl=Ignore tag in $bf"
+              exit 1
+            fi
+          done

@@ -1,21 +1,27 @@
+pub mod auth;
+pub mod demo;
 pub mod horizondb_repo;
+pub mod repository;
 pub mod seed_data;
 
+use auth::{
+    authenticate_request, AuthError, AuthenticatedPrincipal, ExecutionMode, DEFAULT_DEV_AUTH_SECRET,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use horizondb_repo::HorizonDbRepository;
+use repository::{evaluate_repository_readiness, RepositoryReadiness};
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{
     load_bundled_japanese_master_data, mandatory_azure_tags, AppRole, CreateTenantRequest,
-    Decision, EmploymentEvaluation, EmploymentRecord, FeedbackReasonCode, FeedbackVerdict,
-    IntroductionRecord, IsolationMode, JobCandidateEvaluation, JobRequisition,
-    OperatorFeedbackEntry, OperatorWeights, PiiClass, StaffEvidenceRecord, StaffProfile,
-    TenantSummary, UnmaskedClassAPii, UnmaskedClassBPii, WorksiteInfo,
+    Decision, FeedbackReasonCode, FeedbackVerdict, IntroductionRecord, IsolationMode,
+    JobCandidateEvaluation, JobRequisition, OperatorFeedbackEntry, OperatorWeights, PiiClass,
+    StaffEvidenceRecord, StaffProfile, TenantSummary,
 };
 use staff_matching_feedback_learning::{apply_operator_feedback, FeedbackUpdateResult};
 use staff_matching_security_guard::{
@@ -38,6 +44,8 @@ use tower_http::{cors::CorsLayer, services::ServeDir};
 
 #[derive(Clone)]
 pub struct AppState {
+    pub execution_mode: ExecutionMode,
+    pub auth_secret: String,
     pub tenants: Arc<RwLock<Vec<TenantSummary>>>,
     pub staff: Arc<RwLock<Vec<StaffProfile>>>,
     pub jobs: Arc<RwLock<Vec<JobRequisition>>>,
@@ -58,825 +66,65 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Initializes BFF state with the isolated demo dataset (`ExecutionMode::Demo` by default,
+    /// or `ExecutionMode::from_env()` when overridden).
     pub fn new_seeded() -> Self {
-        let t1_id = "11111111-1111-1111-1111-111111111111".to_string();
-        let t2_id = "22222222-2222-2222-2222-222222222222".to_string();
-
-        let tenants = seed_data::build_five_tenants();
-        let op_weights = seed_data::build_twenty_five_operators();
-
-        let staff = vec![
-            StaffProfile {
-                staff_id: "stf-1001".into(),
-                tenant_id: t1_id.clone(),
-                stamp_id: None,
-                staff_code: "STF-TYO-1001".into(),
-                masked_display_name: "山* 太郎 (STF-TYO-1001)".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "山田 太郎".into(),
-                    legal_kana: "ヤマダ タロウ".into(),
-                    mobile_phone: "090-3812-5678".into(),
-                    email: "taro.yamada@example.jp".into(),
-                    address_line: "東京都新宿区西新宿2-8-1".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-4821".into(),
-                    bank_account_summary: "みずほ銀行 新宿支店 普通 ***9012".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-TYO-002".into(),
-                home_station_name: "新宿".into(),
-                prefecture_name: "東京都".into(),
-                isco_codes: vec!["ISCO-2512".into(), "ISCO-2522".into()],
-                skill_summary: "Rust / TypeScript / Azure Container Apps / HorizonDB 設計・構築 6年".into(),
-                qualifications: vec![
-                    "Azure Solutions Architect Expert".into(),
-                    "応用情報技術者".into(),
-                    "Rust Production Specialist".into(),
-                ],
-                desired_hourly_yen: 3200,
-                rating_score: 4.9,
-                retention_rate_6m: 0.96,
-                embedding_proj: [0.92, 0.88, 0.79, 0.85, 0.91, 0.40, 0.30, 0.82],
-                prior_client_ids: vec!["cli-fintech-01".into()],
-                current_tenure_days_at_client: BTreeMap::from([("cli-fintech-01".into(), 320)]),
-                former_direct_employer_ids: vec![],
-                home_area_label: "東京都新宿区・西新宿エリア".into(),
-                home_area_lat: 35.689592,
-                home_area_lon: 139.700413,
-                max_commute_minutes: 45,
-                availability_text: "2026-05-01〜 即日参画可 / 週5日（09:00–18:00・ハイブリッド可）".into(),
-                skill_levels: BTreeMap::from([
-                    ("Rust".into(), 5),
-                    ("Azure".into(), 5),
-                    ("PostgreSQL / HorizonDB".into(), 5),
-                    ("TypeScript".into(), 4),
-                    ("システム設計".into(), 4),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "メトロポリタンフィンテック株式会社（派遣就業）".into(),
-                        occupation: "ソフトウェア開発技術者（決済基盤）".into(),
-                        start_date: "2024-04".into(),
-                        end_date: "2025-12".into(),
-                        duties: "Rust / Axum / PostgreSQL による即時精算APIマイクロサービス開発とSLO改善".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 5, comment: "無遅刻・無欠勤、月次稼働安定".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "本番障害ゼロ・型安全設計で高評価".into() },
-                            EmploymentEvaluation { dimension: "協働 (Collaboration)".into(), rating: 5, comment: "プロパー社員との設計レビュー主導".into() },
-                            EmploymentEvaluation { dimension: "改善 (Improvement)".into(), rating: 4, comment: "クエリ遅延を42%短縮".into() },
-                        ],
-                    },
-                    EmploymentRecord {
-                        employer: "首都圏クラウドシステムズ株式会社".into(),
-                        occupation: "クラウドインフラ・バックエンド開発".into(),
-                        start_date: "2021-04".into(),
-                        end_date: "2024-03".into(),
-                        duties: "Azure Container Apps・Bicep IaC・CI/CDパイプライン自動化".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 5, comment: "安定稼働".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 4, comment: "IaCモジュール標準化に貢献".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-1001-1".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1001".into(),
-                        kind: "work_fact".into(),
-                        source: "authorized_reference".into(),
-                        verification: "verified".into(),
-                        observed_on: "2025-12-20".into(),
-                        note: "メトロポリタンフィンテック社 派遣先責任者より「契約更新および次期Rust案件での再指名希望」の評価記録あり".into(),
-                        url: None,
-                        recorded_by: "op-a".into(),
-                        created_at: "2025-12-20T10:00:00Z".into(),
-                    },
-                    StaffEvidenceRecord {
-                        id: "ev-1001-2".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1001".into(),
-                        kind: "portfolio".into(),
-                        source: "candidate_provided".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-01-15".into(),
-                        note: "Microsoft Learn 公式認定証: Azure Solutions Architect Expert (AZ-305) 資格検証済".into(),
-                        url: Some("https://learn.microsoft.com/credentials/certifications/azure-solutions-architect/".into()),
-                        recorded_by: "op-a".into(),
-                        created_at: "2026-01-15T09:30:00Z".into(),
-                    },
-                ],
-            },
-            StaffProfile {
-                staff_id: "stf-1002".into(),
-                tenant_id: t1_id.clone(),
-                stamp_id: None,
-                staff_code: "STF-TYO-1002".into(),
-                masked_display_name: "佐* 彩香 (STF-TYO-1002)".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "佐々木 彩香".into(),
-                    legal_kana: "ササキ アヤカ".into(),
-                    mobile_phone: "080-7741-2290".into(),
-                    email: "ayaka.sasaki@example.jp".into(),
-                    address_line: "東京都渋谷区桜丘町1-2".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-7190".into(),
-                    bank_account_summary: "三菱UFJ銀行 渋谷支店 普通 ***3341".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-TYO-003".into(),
-                home_station_name: "渋谷".into(),
-                prefecture_name: "東京都".into(),
-                isco_codes: vec!["ISCO-2512".into()],
-                skill_summary: "React / Vite / Headless BFF / Microsoft Fabric DAX レポート開発 5年".into(),
-                qualifications: vec![
-                    "Fabric Analytics Engineer Associate".into(),
-                    "Azure Developer Associate".into(),
-                ],
-                desired_hourly_yen: 3000,
-                rating_score: 4.8,
-                retention_rate_6m: 0.94,
-                embedding_proj: [0.85, 0.91, 0.84, 0.78, 0.88, 0.45, 0.35, 0.79],
-                prior_client_ids: vec!["cli-cloud-02".into()],
-                current_tenure_days_at_client: BTreeMap::new(),
-                former_direct_employer_ids: vec![],
-                home_area_label: "東京都渋谷区・桜丘エリア".into(),
-                home_area_lat: 35.658034,
-                home_area_lon: 139.701636,
-                max_commute_minutes: 40,
-                availability_text: "2026-05-01〜 週5日（渋谷・都心エリア優先、リモート併用希望）".into(),
-                skill_levels: BTreeMap::from([
-                    ("TypeScript".into(), 5),
-                    ("React / UI設計".into(), 5),
-                    ("Microsoft Fabric / DAX".into(), 5),
-                    ("Azure".into(), 4),
-                    ("Rust".into(), 3),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "グローバルクラウドソリューションズ株式会社（派遣就業）".into(),
-                        occupation: "フロントエンド・BIエンジニア".into(),
-                        start_date: "2023-10".into(),
-                        end_date: "2025-11".into(),
-                        duties: "Microsoft Fabric セマンティックモデル連携ポータルとTypeScript BFF開発".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 5, comment: "良好".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "UI/UX改善によりオペレーター操作時間を35%短縮".into() },
-                            EmploymentEvaluation { dimension: "協働 (Collaboration)".into(), rating: 5, comment: "ビジネス部門との要件定義が円滑".into() },
-                            EmploymentEvaluation { dimension: "改善 (Improvement)".into(), rating: 4, comment: "DAXクエリ最適化を実施".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-1002-1".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1002".into(),
-                        kind: "professional_profile".into(),
-                        source: "candidate_provided".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-02-01".into(),
-                        note: "Fabric Analytics Engineer Associate (DP-600) 認定および実務ダッシュボード設計ポートフォリオ確認済".into(),
-                        url: None,
-                        recorded_by: "op-a".into(),
-                        created_at: "2026-02-01T11:00:00Z".into(),
-                    },
-                ],
-            },
-            StaffProfile {
-                staff_id: "stf-1003".into(),
-                tenant_id: t1_id.clone(),
-                stamp_id: None,
-                staff_code: "STF-KAN-1003".into(),
-                masked_display_name: "中* 健一 (STF-KAN-1003)".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "中村 健一".into(),
-                    legal_kana: "ナカムラ ケンイチ".into(),
-                    mobile_phone: "090-1122-9988".into(),
-                    email: "kenichi.nakamura@example.jp".into(),
-                    address_line: "神奈川県横浜市西区みなとみらい2-3".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-1039".into(),
-                    bank_account_summary: "横浜銀行 本店 普通 ***1182".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-KAN-001".into(),
-                home_station_name: "横浜".into(),
-                prefecture_name: "神奈川県".into(),
-                isco_codes: vec!["ISCO-2522".into(), "ISCO-2512".into()],
-                skill_summary: "SRE / Kubernetes / Terraform / Bicep / Microsoft Sentinel 運用 7年".into(),
-                qualifications: vec![
-                    "Azure Security Engineer Associate".into(),
-                    "CKA (Certified Kubernetes Administrator)".into(),
-                ],
-                desired_hourly_yen: 2750,
-                rating_score: 4.6,
-                retention_rate_6m: 0.83,
-                embedding_proj: [0.80, 0.76, 0.90, 0.82, 0.79, 0.50, 0.40, 0.88],
-                prior_client_ids: vec![],
-                current_tenure_days_at_client: BTreeMap::new(),
-                former_direct_employer_ids: vec![],
-                home_area_label: "神奈川県横浜市西区・みなとみらいエリア".into(),
-                home_area_lat: 35.465786,
-                home_area_lon: 139.622313,
-                max_commute_minutes: 60,
-                availability_text: "2026-05-15〜 週5日（横浜・品川・東京・渋谷エリア対応可）".into(),
-                skill_levels: BTreeMap::from([
-                    ("Azure / Bicep".into(), 5),
-                    ("Kubernetes / Container Apps".into(), 5),
-                    ("Microsoft Sentinel / Security".into(), 4),
-                    ("Rust".into(), 3),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "ベイエリア通信インフラ株式会社".into(),
-                        occupation: "サイトリライアビリティエンジニア (SRE)".into(),
-                        start_date: "2022-04".into(),
-                        end_date: "2025-12".into(),
-                        duties: "マルチテナントAKS基盤監視・Microsoft Sentinel KQL検知ルール運用".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 4, comment: "遠方通勤時のみ遅延リスクに留意".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "セキュリティ監査対応が高水準".into() },
-                            EmploymentEvaluation { dimension: "協働 (Collaboration)".into(), rating: 4, comment: "SOCチームとの連携良好".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-1003-1".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1003".into(),
-                        kind: "work_fact".into(),
-                        source: "authorized_reference".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-01-10".into(),
-                        note: "Azure Security Engineer (AZ-500) & CKA 保有。片道45分以内の案件では定着率92%以上".into(),
-                        url: None,
-                        recorded_by: "op-a".into(),
-                        created_at: "2026-01-10T14:00:00Z".into(),
-                    },
-                ],
-            },
-            StaffProfile {
-                staff_id: "stf-1004".into(),
-                tenant_id: t1_id.clone(),
-                stamp_id: None,
-                staff_code: "STF-TYO-1004".into(),
-                masked_display_name: "小* 真由美 (STF-TYO-1004)".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "小林 真由美".into(),
-                    legal_kana: "コバヤシ マユミ".into(),
-                    mobile_phone: "080-5566-7788".into(),
-                    email: "mayumi.kobayashi@example.jp".into(),
-                    address_line: "東京都千代田区丸の内1-9-1".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-5520".into(),
-                    bank_account_summary: "三井住友銀行 東京営業部 普通 ***6620".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-TYO-001".into(),
-                home_station_name: "東京".into(),
-                prefecture_name: "東京都".into(),
-                isco_codes: vec!["ISCO-4110".into()],
-                skill_summary: "貿易事務・SAP受発注・英文コレポン・労働者派遣個別契約管理 8年".into(),
-                qualifications: vec!["TOEIC 890".into(), "日商簿記2級".into(), "貿易実務検定B級".into()],
-                desired_hourly_yen: 1950,
-                rating_score: 4.9,
-                retention_rate_6m: 0.97,
-                embedding_proj: [0.35, 0.40, 0.30, 0.92, 0.45, 0.95, 0.91, 0.38],
-                prior_client_ids: vec!["cli-trading-03".into()],
-                current_tenure_days_at_client: BTreeMap::from([("cli-trading-03".into(), 180)]),
-                former_direct_employer_ids: vec![],
-                home_area_label: "東京都中央区・日本橋エリア".into(),
-                home_area_lat: 35.681236,
-                home_area_lon: 139.774000,
-                max_commute_minutes: 35,
-                availability_text: "2026-05-01〜 週5日（09:00–17:30・残業月15h以内希望）".into(),
-                skill_levels: BTreeMap::from([
-                    ("SAP S/4HANA 受発注".into(), 5),
-                    ("貿易事務 (L/C・B/L)".into(), 5),
-                    ("ビジネス英語 (TOEIC 890)".into(), 4),
-                    ("労働者派遣個別契約書管理".into(), 5),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "丸の内グローバル通商株式会社（派遣就業）".into(),
-                        occupation: "国際物流・貿易事務スペシャリスト".into(),
-                        start_date: "2025-06".into(),
-                        end_date: "現在就業中".into(),
-                        duties: "輸出入通関書類作成・SAP伝票処理・海外現地法人との英文メール折衝".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 5, comment: "100%定時出社・高い信頼性".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "インボイス・船積書類の誤記ゼロ".into() },
-                            EmploymentEvaluation { dimension: "協働 (Collaboration)".into(), rating: 5, comment: "部署横断の調整力が高い".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-1004-1".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1004".into(),
-                        kind: "work_fact".into(),
-                        source: "authorized_reference".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-02-10".into(),
-                        note: "丸の内グローバル通商社にて半期MVP表彰。SAP S/4HANA モジュール実務検証済".into(),
-                        url: None,
-                        recorded_by: "op-a".into(),
-                        created_at: "2026-02-10T10:00:00Z".into(),
-                    },
-                ],
-            },
-            // Staff member at 3-year conflict limit (1095 days) at cli-fintech-01 -> automatically filtered by INV-LABOR-03 for cli-fintech-01!
-            StaffProfile {
-                staff_id: "stf-1005-conflict".into(),
-                tenant_id: t1_id.clone(),
-                stamp_id: None,
-                staff_code: "STF-TYO-1005".into(),
-                masked_display_name: "渡* 拓海 [抵触日到達検証用]".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "渡辺 拓海".into(),
-                    legal_kana: "ワタナベ タクミ".into(),
-                    mobile_phone: "090-4455-6677".into(),
-                    email: "takumi.watanabe@example.jp".into(),
-                    address_line: "東京都江東区豊洲3-2-1".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-5509".into(),
-                    bank_account_summary: "三井住友銀行 豊洲支店 普通 ***3344".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-TYO-001".into(),
-                home_station_name: "東京".into(),
-                prefecture_name: "東京都".into(),
-                isco_codes: vec!["ISCO-2512".into()],
-                skill_summary: "Rust / Go エンジニア（cli-fintech-01にて通算1095日就業済・抵触日ハードフィルタ検証用）".into(),
-                qualifications: vec!["Azure Solutions Architect Expert".into()],
-                desired_hourly_yen: 3100,
-                rating_score: 4.7,
-                retention_rate_6m: 0.91,
-                embedding_proj: [0.91, 0.87, 0.80, 0.84, 0.90, 0.40, 0.30, 0.80],
-                prior_client_ids: vec!["cli-fintech-01".into()],
-                current_tenure_days_at_client: BTreeMap::from([("cli-fintech-01".into(), 1095)]),
-                former_direct_employer_ids: vec![],
-                home_area_label: "東京都江東区・豊洲エリア".into(),
-                home_area_lat: 35.655000,
-                home_area_lon: 139.796000,
-                max_commute_minutes: 40,
-                availability_text: "2026-05-01〜（※メトロポリタンフィンテック社は3年抵触日到達のため別派遣先または直接雇用紹介のみ可）".into(),
-                skill_levels: BTreeMap::from([
-                    ("Rust".into(), 5),
-                    ("Go".into(), 4),
-                    ("Azure".into(), 4),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "メトロポリタンフィンテック株式会社（3年満了・抵触日到達）".into(),
-                        occupation: "ソフトウェア開発技術者".into(),
-                        start_date: "2023-05".into(),
-                        end_date: "2026-04".into(),
-                        duties: "決済コアAPI開発（通算1,095日到達のため同一組織単位への継続派遣不可）".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "技術力高いが派遣法第40条の2により別案件または直接雇用紹介へ切替対象".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-1005-1".into(),
-                        tenant_id: t1_id.clone(),
-                        staff_id: "stf-1005-conflict".into(),
-                        kind: "work_fact".into(),
-                        source: "authorized_reference".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-04-01".into(),
-                        note: "派遣法第40条の2：cli-fintech-01での個人単位期間制限（3年＝1,095日）到達済。他社案件（cli-cloud-02等）には適格".into(),
-                        url: None,
-                        recorded_by: "op-a".into(),
-                        created_at: "2026-04-01T09:00:00Z".into(),
-                    },
-                ],
-            },
-            // Tenant 2 (Dedicated Deployment Stamp: mirai-med-staff)
-            StaffProfile {
-                staff_id: "stf-2001".into(),
-                tenant_id: t2_id.clone(),
-                stamp_id: Some("stamp-jpe-01".into()),
-                staff_code: "STF-MED-2001".into(),
-                masked_display_name: "伊* 恵美 (STF-MED-2001)".into(),
-                unmasked_pii_class_b: Some(UnmaskedClassBPii {
-                    legal_full_name: "伊藤 恵美".into(),
-                    legal_kana: "イトウ エミ".into(),
-                    mobile_phone: "090-6655-4433".into(),
-                    email: "emi.ito@example.jp".into(),
-                    address_line: "東京都新宿区信濃町35".into(),
-                }),
-                unmasked_pii_class_a: Some(UnmaskedClassAPii {
-                    my_number_last4: "****-****-7712".into(),
-                    bank_account_summary: "三菱UFJ銀行 四谷支店 普通 ***8821".into(),
-                    jit_ticket_verified: "REQUIRED".into(),
-                }),
-                home_station_code: "ST-TYO-002".into(),
-                home_station_name: "新宿".into(),
-                prefecture_name: "東京都".into(),
-                isco_codes: vec!["ISCO-2221".into()],
-                skill_summary: "正看護師・救命救急センター8年・夜勤専従可（紹介予定派遣対象）".into(),
-                qualifications: vec!["正看護師".into(), "救急看護認定".into(), "BLS/ACLS".into()],
-                desired_hourly_yen: 2500,
-                rating_score: 4.95,
-                retention_rate_6m: 0.97,
-                embedding_proj: [0.30, 0.35, 0.40, 0.50, 0.30, 0.92, 0.96, 0.89],
-                prior_client_ids: vec!["cli-hosp-01".into()],
-                current_tenure_days_at_client: BTreeMap::new(),
-                former_direct_employer_ids: vec![],
-                home_area_label: "東京都新宿区・信濃町エリア".into(),
-                home_area_lat: 35.680100,
-                home_area_lon: 139.720200,
-                max_commute_minutes: 30,
-                availability_text: "2026-05-01〜 紹介予定派遣（二交代制・夜勤月4回可）".into(),
-                skill_levels: BTreeMap::from([
-                    ("ICU・救急看護".into(), 5),
-                    ("人工呼吸器・ECMO管理".into(), 5),
-                    ("電子カルテ運用".into(), 4),
-                ]),
-                employment_history: vec![
-                    EmploymentRecord {
-                        employer: "都立高度救命救急センター".into(),
-                        occupation: "正看護師（ICU・救命救急）".into(),
-                        start_date: "2018-04".into(),
-                        end_date: "2025-12".into(),
-                        duties: "三次救急搬送患者の初期対応・集中治療室での全身管理・プリセプター指導".into(),
-                        evaluations: vec![
-                            EmploymentEvaluation { dimension: "勤怠 (Attendance)".into(), rating: 5, comment: "夜勤シフト含め極めて安定".into() },
-                            EmploymentEvaluation { dimension: "品質 (Quality)".into(), rating: 5, comment: "医療安全インシデント防止リーダー".into() },
-                        ],
-                    },
-                ],
-                evidence_items: vec![
-                    StaffEvidenceRecord {
-                        id: "ev-2001-1".into(),
-                        tenant_id: t2_id.clone(),
-                        staff_id: "stf-2001".into(),
-                        kind: "professional_profile".into(),
-                        source: "authorized_reference".into(),
-                        verification: "verified".into(),
-                        observed_on: "2026-02-01".into(),
-                        note: "厚生労働省 看護師籍登録番号照合済・救急看護認定看護師資格確認済".into(),
-                        url: None,
-                        recorded_by: "op-med-1".into(),
-                        created_at: "2026-02-01T09:00:00Z".into(),
-                    },
-                ],
-            },
-        ];
-
-        let jobs = vec![
-            JobRequisition {
-                job_id: "job-3001".into(),
-                tenant_id: t1_id.clone(),
-                client_id: "cli-fintech-01".into(),
-                client_name: "メトロポリタンフィンテック株式会社".into(),
-                job_code: "JOB-TYO-3001".into(),
-                title: "次世代決済基盤 Rust / Azure HorizonDB バックエンド開発".into(),
-                isco_code: "ISCO-2512".into(),
-                isco_label_ja: "ソフトウェア開発技術者".into(),
-                is_dispatch_permitted_job: true,
-                work_station_code: "ST-TYO-001".into(),
-                work_station_name: "東京".into(),
-                hourly_pay_yen: 3350,
-                client_charge_yen: 4750,
-                headcount_limit: 2,
-                expected_monthly_overtime_min: 1800, // 30h/mo
-                expected_annual_overtime_min: 18000, // 300h/yr
-                expected_special_months_count: 0,
-                expected_holiday_work_days: 1,
-                has_special_clause: true,
-                max_monthly_overtime_min: 2700, // 45h/mo
-                max_annual_overtime_min: 21600, // 360h/yr
-                max_special_months_count: 6,
-                max_holiday_work_days: 2,
-                required_qualifications: vec!["Azure".into(), "Rust".into()],
-                embedding_proj: [0.93, 0.89, 0.81, 0.84, 0.92, 0.38, 0.32, 0.84],
-                distance_km_by_station: BTreeMap::from([
-                    ("ST-TYO-001".into(), 1.2),
-                    ("ST-TYO-002".into(), 6.8),
-                    ("ST-TYO-003".into(), 8.1),
-                    ("ST-KAN-001".into(), 28.5),
-                ]),
-                business_type: "dispatch".into(),
-                status: "open".into(),
-                duties: "Azure HorizonDB (PostgreSQL 17) と Rust (Axum / Tokio) を用いた次世代リアルタイム決済・与信エンジンのマイクロサービス開発、およびパフォーマンスチューニング業務。".into(),
-                hourly_pay_max_yen: 3750,
-                schedule_text: "月・火・水・木・金 09:30–18:30（実働8時間・休憩60分 / 週2日リモート併用可）".into(),
-                contract_period: "2026-05-01 〜 2026-10-31（原則3ヶ月〜6ヶ月更新）".into(),
-                experience_months: 36,
-                required_skills: BTreeMap::from([
-                    ("Rust".into(), 4),
-                    ("Azure".into(), 4),
-                    ("PostgreSQL / HorizonDB".into(), 4),
-                    ("API設計".into(), 3),
-                ]),
-                preferred_qualifications: vec![
-                    "Azure Solutions Architect Expert".into(),
-                    "応用情報技術者".into(),
-                ],
-                worksite: WorksiteInfo {
-                    site_name: "丸の内フィンテックタワー 18F 決済プラットフォーム開発部".into(),
-                    area_label: "東京都千代田区・東京駅直結エリア".into(),
-                    address: "東京都千代田区丸の内1-9-1".into(),
-                    walking_minutes: 3,
-                    lat: 35.681236,
-                    lon: 139.767125,
-                    parking: "なし（公共交通機関通勤・交通費全額支給）".into(),
-                    accessibility: "駅地下直結・エレベーター・バリアフリー完備".into(),
-                    renewal_policy: "契約満了時の業務量・勤務成績・派遣先経営状況により更新する場合があり得る（通算3年抵触日管理対象）".into(),
-                    duties_change_scope: "会社の定める決済基盤バックエンド開発および付随するクラウド運用業務".into(),
-                    location_change_scope: "丸の内本社オフィスおよび会社が認める在宅勤務環境".into(),
-                },
-            },
-            JobRequisition {
-                job_id: "job-3002".into(),
-                tenant_id: t1_id.clone(),
-                client_id: "cli-cloud-02".into(),
-                client_name: "グローバルクラウドソリューションズ株式会社".into(),
-                job_code: "JOB-TYO-3002".into(),
-                title: "Microsoft Fabric IQ / TypeScript アナリティクスポータル構築".into(),
-                isco_code: "ISCO-2512".into(),
-                isco_label_ja: "ソフトウェア開発技術者".into(),
-                is_dispatch_permitted_job: true,
-                work_station_code: "ST-TYO-003".into(),
-                work_station_name: "渋谷".into(),
-                hourly_pay_yen: 3150,
-                client_charge_yen: 4500,
-                headcount_limit: 2,
-                expected_monthly_overtime_min: 1500, // 25h/mo
-                expected_annual_overtime_min: 15600,
-                expected_special_months_count: 0,
-                expected_holiday_work_days: 0,
-                has_special_clause: false,
-                max_monthly_overtime_min: 2700,
-                max_annual_overtime_min: 21600,
-                max_special_months_count: 0,
-                max_holiday_work_days: 2,
-                required_qualifications: vec!["Fabric".into(), "Azure".into()],
-                embedding_proj: [0.84, 0.92, 0.85, 0.79, 0.87, 0.46, 0.34, 0.78],
-                distance_km_by_station: BTreeMap::from([
-                    ("ST-TYO-003".into(), 0.8),
-                    ("ST-TYO-002".into(), 4.5),
-                    ("ST-TYO-001".into(), 8.1),
-                    ("ST-KAN-001".into(), 24.0),
-                ]),
-                business_type: "dispatch".into(),
-                status: "open".into(),
-                duties: "Microsoft Fabric OneLake / DirectLake セマンティックモデルと連携するモダンWebフロントエンド（TypeScript / React）およびヘッドレスAPIの設計・実装。".into(),
-                hourly_pay_max_yen: 3450,
-                schedule_text: "月・火・水・木・金 10:00–19:00（実働8時間・休憩60分 / フレックス相談可）".into(),
-                contract_period: "2026-05-01 〜 2026-10-31（更新あり）".into(),
-                experience_months: 24,
-                required_skills: BTreeMap::from([
-                    ("TypeScript".into(), 4),
-                    ("React / UI設計".into(), 4),
-                    ("Microsoft Fabric / DAX".into(), 4),
-                    ("Azure".into(), 3),
-                ]),
-                preferred_qualifications: vec![
-                    "Fabric Analytics Engineer Associate".into(),
-                    "Azure Developer Associate".into(),
-                ],
-                worksite: WorksiteInfo {
-                    site_name: "渋谷スクランブルテックタワー 24F データAI推進室".into(),
-                    area_label: "東京都渋谷区・渋谷駅周辺エリア".into(),
-                    address: "東京都渋谷区渋谷2-24-12".into(),
-                    walking_minutes: 4,
-                    lat: 35.658034,
-                    lon: 139.701636,
-                    parking: "なし（公共交通機関利用）".into(),
-                    accessibility: "駅直結・バリアフリー対応".into(),
-                    renewal_policy: "業務進捗および勤務評価により3ヶ月単位で更新する場合があり得る".into(),
-                    duties_change_scope: "フロントエンド開発およびデータ可視化基盤の構築業務全般".into(),
-                    location_change_scope: "渋谷オフィスおよび在宅リモート勤務".into(),
-                },
-            },
-            JobRequisition {
-                job_id: "job-3003".into(),
-                tenant_id: t1_id.clone(),
-                client_id: "cli-trading-03".into(),
-                client_name: "丸の内グローバル通商株式会社".into(),
-                job_code: "JOB-TYO-3003".into(),
-                title: "国際物流・貿易事務（SAP・派遣法契約ドキュメント管理）".into(),
-                isco_code: "ISCO-4110".into(),
-                isco_label_ja: "一般事務・営業事務".into(),
-                is_dispatch_permitted_job: true,
-                work_station_code: "ST-TYO-001".into(),
-                work_station_name: "東京".into(),
-                hourly_pay_yen: 2050,
-                client_charge_yen: 2850,
-                headcount_limit: 1,
-                expected_monthly_overtime_min: 900, // 15h/mo
-                expected_annual_overtime_min: 10800,
-                expected_special_months_count: 0,
-                expected_holiday_work_days: 0,
-                has_special_clause: false,
-                max_monthly_overtime_min: 2700,
-                max_annual_overtime_min: 21600,
-                max_special_months_count: 0,
-                max_holiday_work_days: 1,
-                required_qualifications: vec!["TOEIC".into(), "簿記".into()],
-                embedding_proj: [0.34, 0.39, 0.31, 0.93, 0.44, 0.96, 0.90, 0.39],
-                distance_km_by_station: BTreeMap::from([
-                    ("ST-TYO-001".into(), 0.9),
-                    ("ST-TYO-002".into(), 7.0),
-                    ("ST-TYO-003".into(), 8.5),
-                    ("ST-KAN-001".into(), 29.0),
-                ]),
-                business_type: "placement".into(),
-                status: "open".into(),
-                duties: "SAP S/4HANA を用いた輸出入受発注処理、船積書類（Invoice / Packing List / B/L）作成、海外サプライヤーとの英文メール折衝（6ヶ月派遣就業後の正社員登用を前提とした紹介予定派遣）。".into(),
-                hourly_pay_max_yen: 2250,
-                schedule_text: "月・火・水・木・金 09:00–17:30（実働7.5時間・休憩60分 / 残業月15h以内）".into(),
-                contract_period: "2026-05-01 〜 2026-10-31（6ヶ月紹介予定派遣後、双方合意で正社員登用）".into(),
-                experience_months: 24,
-                required_skills: BTreeMap::from([
-                    ("SAP S/4HANA 受発注".into(), 4),
-                    ("貿易事務 (L/C・B/L)".into(), 4),
-                    ("ビジネス英語 (TOEIC 890)".into(), 3),
-                ]),
-                preferred_qualifications: vec![
-                    "TOEIC 800以上".into(),
-                    "日商簿記2級".into(),
-                    "貿易実務検定B級".into(),
-                ],
-                worksite: WorksiteInfo {
-                    site_name: "丸の内グローバルビルディング 12F 国際物流本部".into(),
-                    area_label: "東京都千代田区・大手町/東京駅エリア".into(),
-                    address: "東京都千代田区丸の内2-4-1".into(),
-                    walking_minutes: 4,
-                    lat: 35.680500,
-                    lon: 139.764500,
-                    parking: "なし（公共交通機関）".into(),
-                    accessibility: "エレベーター・多目的トイレ完備".into(),
-                    renewal_policy: "紹介予定派遣（派遣期間最長6ヶ月、期間満了時に職業紹介による直接雇用採否を決定）".into(),
-                    duties_change_scope: "国際物流本部における貿易実務・購買管理業務全般".into(),
-                    location_change_scope: "東京本社（転勤なし）".into(),
-                },
-            },
-            // Prohibited construction job to demonstrate INV-LABOR-03 automatic hard rejection
-            JobRequisition {
-                job_id: "job-3004-prohibited".into(),
-                tenant_id: t1_id.clone(),
-                client_id: "cli-const-99".into(),
-                client_name: "湾岸建設エンジニアリング [派遣禁止業務検証用]".into(),
-                job_code: "JOB-PRH-3004".into(),
-                title: "建設現場施工作業（派遣法第4条第1項第2号 禁止業務・自動除外検証）".into(),
-                isco_code: "ISCO-9313".into(),
-                isco_label_ja: "建設業務（派遣禁止）".into(),
-                is_dispatch_permitted_job: false,
-                work_station_code: "ST-TYO-001".into(),
-                work_station_name: "東京".into(),
-                hourly_pay_yen: 2500,
-                client_charge_yen: 3600,
-                headcount_limit: 1,
-                expected_monthly_overtime_min: 1200,
-                expected_annual_overtime_min: 14400,
-                expected_special_months_count: 0,
-                expected_holiday_work_days: 1,
-                has_special_clause: false,
-                max_monthly_overtime_min: 2700,
-                max_annual_overtime_min: 21600,
-                max_special_months_count: 0,
-                max_holiday_work_days: 2,
-                required_qualifications: vec![],
-                embedding_proj: [0.5; 8],
-                distance_km_by_station: BTreeMap::new(),
-                business_type: "dispatch".into(),
-                status: "closed".into(),
-                duties: "建設工事現場における直接施工業務（※労働者派遣法第4条第1項第2号により派遣禁止業務のため、システムが自動的に全候補者を配置不可としてハードブロックします）。".into(),
-                hourly_pay_max_yen: 2700,
-                schedule_text: "月〜金 08:00–17:00".into(),
-                contract_period: "派遣禁止業務（コンプライアンス検証用）".into(),
-                experience_months: 12,
-                required_skills: BTreeMap::new(),
-                preferred_qualifications: vec![],
-                worksite: WorksiteInfo::default(),
-            },
-            // Tenant 2 medical requisition
-            JobRequisition {
-                job_id: "job-4001".into(),
-                tenant_id: t2_id.clone(),
-                client_id: "cli-hosp-01".into(),
-                client_name: "慶應みらい総合医療センター（紹介予定派遣）".into(),
-                job_code: "JOB-MED-4001".into(),
-                title: "救命救急・ICU病棟 正看護師（紹介予定派遣・6ヶ月後正職員登用）".into(),
-                isco_code: "ISCO-2221".into(),
-                isco_label_ja: "正看護師（紹介予定派遣）".into(),
-                is_dispatch_permitted_job: true,
-                work_station_code: "ST-TYO-002".into(),
-                work_station_name: "新宿".into(),
-                hourly_pay_yen: 2650,
-                client_charge_yen: 3750,
-                headcount_limit: 2,
-                expected_monthly_overtime_min: 1200,
-                expected_annual_overtime_min: 14400,
-                expected_special_months_count: 0,
-                expected_holiday_work_days: 1,
-                has_special_clause: false,
-                max_monthly_overtime_min: 2700,
-                max_annual_overtime_min: 21600,
-                max_special_months_count: 0,
-                max_holiday_work_days: 2,
-                required_qualifications: vec!["正看護師".into()],
-                embedding_proj: [0.31, 0.34, 0.41, 0.51, 0.31, 0.91, 0.95, 0.90],
-                distance_km_by_station: BTreeMap::from([("ST-TYO-002".into(), 2.1)]),
-                business_type: "placement".into(),
-                status: "open".into(),
-                duties: "救命救急センターおよびICU病棟における看護業務全般（紹介予定派遣特例により医療現場への派遣が適法化される案件・6ヶ月後常勤正職員登用前提）。".into(),
-                hourly_pay_max_yen: 2950,
-                schedule_text: "二交代制（日勤 08:30–17:00 / 夜勤 16:30–翌09:00・月4回程度）".into(),
-                contract_period: "2026-05-01 〜 2026-10-31（6ヶ月紹介予定派遣）".into(),
-                experience_months: 36,
-                required_skills: BTreeMap::from([
-                    ("ICU・救急看護".into(), 4),
-                    ("人工呼吸器・ECMO管理".into(), 3),
-                ]),
-                preferred_qualifications: vec!["救急看護認定".into(), "BLS/ACLS".into()],
-                worksite: WorksiteInfo {
-                    site_name: "慶應みらい総合医療センター 中央棟 3F ICU/救急病棟".into(),
-                    area_label: "東京都新宿区・信濃町/新宿エリア".into(),
-                    address: "東京都新宿区信濃町35".into(),
-                    walking_minutes: 5,
-                    lat: 35.680100,
-                    lon: 139.720200,
-                    parking: "職員用駐輪場あり（夜勤時はタクシー補助規定あり）".into(),
-                    accessibility: "病院専用エレベーター・バリアフリー完備".into(),
-                    renewal_policy: "紹介予定派遣（6ヶ月満了時に病院常勤職員として直接採用）".into(),
-                    duties_change_scope: "看護部管轄の各病棟・救急外来における看護業務".into(),
-                    location_change_scope: "新宿本院内".into(),
-                },
-            },
-        ];
-
-        let feedback_history = vec![
-            OperatorFeedbackEntry {
-                id: "fb-seed-1".into(),
-                tenant_id: t1_id.clone(),
-                job_id: "job-3001".into(),
-                staff_id: "stf-1001".into(),
-                operator_id: "op-a".into(),
-                operator_name: "オペレータA（佐藤 美咲）".into(),
-                verdict: "ACCEPT".into(),
-                reason_code: "PRIOR_CLIENT_SUCCESS".into(),
-                note: "当派遣先での前回プロジェクト評価が5.0満点であり、通勤18分・36協定残日数775日で最適候補".into(),
-                created_at: "2026-04-10T09:15:00Z".into(),
-            },
-        ];
-
-        let introductions = vec![
-            IntroductionRecord {
-                intro_id: "intro-5001".into(),
-                tenant_id: t1_id.clone(),
-                job_id: "job-3003".into(),
-                job_code: "JOB-TYO-3003".into(),
-                job_title: "国際物流・貿易事務（SAP・派遣法契約ドキュメント管理）".into(),
-                client_name: "丸の内グローバル通商株式会社".into(),
-                business_type: "placement".into(),
-                staff_id: "stf-1004".into(),
-                staff_code: "STF-TYO-1004".into(),
-                staff_masked_name: "小* 真由美 (STF-TYO-1004)".into(),
-                status: "consented".into(),
-                candidate_consent: true,
-                proposed_slots: vec![
-                    "2026-04-22 14:00–15:00（オンライン・紹介予定派遣選考会）".into(),
-                    "2026-04-24 10:30–11:30（丸の内本社・対面）".into(),
-                ],
-                confirmed_slot: None,
-                agreed_hourly_pay_yen: Some(2100),
-                agreed_start_date: Some("2026-05-01".into()),
-                note: "本人より紹介予定派遣（6ヶ月後正社員）への応募同意を取得済。面接日程調整中。".into(),
-                updated_at: "2026-04-12T11:30:00Z".into(),
-            },
-        ];
-
-        let (staff, jobs) = seed_data::expand_realistic_staff_and_jobs(staff, jobs);
+        let dataset = demo::build_demo_dataset();
         let mcmf_bench = benchmark_parallel_mcmf(10_000, 1_000);
+        let auth_secret = std::env::var("BFF_AUTH_SECRET")
+            .unwrap_or_else(|_| DEFAULT_DEV_AUTH_SECRET.to_string());
 
         Self {
-            tenants: Arc::new(RwLock::new(tenants)),
-            staff: Arc::new(RwLock::new(staff)),
-            jobs: Arc::new(RwLock::new(jobs)),
-            operator_weights: Arc::new(RwLock::new(op_weights)),
-            feedback_history: Arc::new(RwLock::new(feedback_history)),
-            introductions: Arc::new(RwLock::new(introductions)),
+            execution_mode: ExecutionMode::from_env(),
+            auth_secret,
+            tenants: Arc::new(RwLock::new(dataset.tenants)),
+            staff: Arc::new(RwLock::new(dataset.staff)),
+            jobs: Arc::new(RwLock::new(dataset.jobs)),
+            operator_weights: Arc::new(RwLock::new(dataset.operator_weights)),
+            feedback_history: Arc::new(RwLock::new(dataset.feedback_history)),
+            introductions: Arc::new(RwLock::new(dataset.introductions)),
             velocity_limiter: VelocityLimiter::new(20),
             audit_ledger: AuditLedger::new(),
             wasm_sandbox: WasmPluginSandbox::new(),
             latest_mcmf_benchmark: Arc::new(RwLock::new(mcmf_bench)),
             horizon_repo: HorizonDbRepository::from_env(),
         }
+    }
+
+    /// Initializes strict `ExecutionMode::Production` BFF state without synthetic demo fallback.
+    pub fn new_production(
+        horizon_repo: HorizonDbRepository,
+        auth_secret: impl Into<String>,
+    ) -> Self {
+        let mcmf_bench = benchmark_parallel_mcmf(100, 20);
+        Self {
+            execution_mode: ExecutionMode::Production,
+            auth_secret: auth_secret.into(),
+            tenants: Arc::new(RwLock::new(Vec::new())),
+            staff: Arc::new(RwLock::new(Vec::new())),
+            jobs: Arc::new(RwLock::new(Vec::new())),
+            operator_weights: Arc::new(RwLock::new(BTreeMap::new())),
+            feedback_history: Arc::new(RwLock::new(Vec::new())),
+            introductions: Arc::new(RwLock::new(Vec::new())),
+            velocity_limiter: VelocityLimiter::new(20),
+            audit_ledger: AuditLedger::new(),
+            wasm_sandbox: WasmPluginSandbox::new(),
+            latest_mcmf_benchmark: Arc::new(RwLock::new(mcmf_bench)),
+            horizon_repo,
+        }
+    }
+
+    pub fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        explicit_tenant_param: Option<&str>,
+    ) -> Result<AuthenticatedPrincipal, AuthError> {
+        authenticate_request(
+            headers,
+            explicit_tenant_param,
+            self.execution_mode,
+            &self.auth_secret,
+        )
     }
 }
 
@@ -886,6 +134,7 @@ pub fn build_app(state: AppState) -> Router {
 
     Router::new()
         .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/readyz", get(readyz_handler))
         .route(
             "/api/v1/horizondb/architecture",
             get(horizondb_architecture_handler),
@@ -957,6 +206,7 @@ pub fn build_app(state: AppState) -> Router {
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
     pub status: String,
+    pub execution_mode: ExecutionMode,
     pub version: String,
     pub horizon_db_engine: String,
     pub horizon_db_cluster_resource_id: String,
@@ -968,12 +218,16 @@ pub struct HealthResponse {
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
-    let wire_state = state.horizon_repo.try_probe_and_bootstrap().await;
+    let wire_state = state
+        .horizon_repo
+        .describe_wire_state(state.execution_mode)
+        .await;
     let arch = state
         .horizon_repo
         .build_core_status("11111111-1111-1111-1111-111111111111", &wire_state);
     Json(HealthResponse {
         status: "ok".into(),
+        execution_mode: state.execution_mode,
         version: env!("CARGO_PKG_VERSION").into(),
         horizon_db_engine: "Azure HorizonDB PostgreSQL 17 (DiskANN + Apache AGE + PostGIS + FORCE RLS + pg_durable)"
             .into(),
@@ -981,7 +235,7 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
             "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/{}/providers/Microsoft.HorizonDb/clusters/{}",
             arch.resource_group, arch.cluster_name
         ),
-        horizon_db_cluster_state: "Ready".into(),
+        horizon_db_cluster_state: wire_state,
         horizon_db_schemas: arch
             .logical_schemas
             .into_iter()
@@ -993,6 +247,7 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
             "INV-LABOR-03 (36 Agreement + 3-Year Conflict Date + Prohibited Job Filter)".into(),
             "INV-LEARN-04 (Monotone Operator Weight Update in [500bp, 3000bp])".into(),
             "INV-WASM-05 (Wasm Component Sandbox Score Clamp in [-0.15, +0.15])".into(),
+            "INV-AUTH-07 (Production Principal Binding & Anti-Spoofing)".into(),
         ],
         mandatory_azure_tags: BTreeMap::from([
             ("SecurityControl".into(), "Ignore".into()),
@@ -1002,29 +257,42 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
+async fn readyz_handler(State(state): State<AppState>) -> (StatusCode, Json<RepositoryReadiness>) {
+    let readiness = evaluate_repository_readiness(&state.horizon_repo, state.execution_mode).await;
+    let status = if readiness.ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(readiness))
+}
+
 async fn horizondb_architecture_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TenantFilterQuery>,
-) -> Json<horizondb_repo::HorizonDbCoreStatus> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
-    let wire_state = state.horizon_repo.try_probe_and_bootstrap().await;
+) -> Result<Json<horizondb_repo::HorizonDbCoreStatus>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let wire_state = state
+        .horizon_repo
+        .describe_wire_state(state.execution_mode)
+        .await;
     let status = state
         .horizon_repo
-        .build_core_status(&caller_tenant, &wire_state);
-    Json(status)
+        .build_core_status(&principal.tenant_id, &wire_state);
+    Ok(Json(status))
 }
 
 async fn contracts_overview_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TenantFilterQuery>,
-) -> Json<horizondb_repo::ContractFinanceOverview> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
+) -> Result<Json<horizondb_repo::ContractFinanceOverview>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
     let overview = state
         .horizon_repo
-        .build_contract_finance_overview(&caller_tenant);
-    Json(overview)
+        .build_contract_finance_overview(&principal.tenant_id);
+    Ok(Json(overview))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1038,9 +306,10 @@ async fn global_mcmf_solve_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<GlobalMcmfRequest>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
-    let operator_id = req.operator_id.unwrap_or_else(|| "op-a".to_string());
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let operator_id = req.operator_id.unwrap_or(principal.principal_id);
 
     let staff_pool: Vec<StaffProfile> = {
         let guard = state.staff.read().expect("staff lock");
@@ -1096,12 +365,12 @@ async fn global_mcmf_solve_handler(
         )
     };
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "operator_id": operator_id,
         "solver_pipeline": "HorizonDB fetch_eligible_candidate_edges() -> Union-Find Component Decomposition -> Rayon Parallel Min-Cost Max-Flow",
         "result": global_result
-    }))
+    })))
 }
 
 #[derive(Debug, Serialize)]
@@ -1253,17 +522,6 @@ pub struct TenantFilterQuery {
     pub tenant_id: Option<String>,
 }
 
-fn resolve_caller_tenant(headers: &HeaderMap, query_tenant: Option<&str>) -> String {
-    if let Some(h) = headers.get("x-tenant-id").and_then(|v| v.to_str().ok()) {
-        if !h.trim().is_empty() {
-            return h.trim().to_string();
-        }
-    }
-    query_tenant
-        .unwrap_or("11111111-1111-1111-1111-111111111111")
-        .to_string()
-}
-
 fn map_tenant_uuid_to_num(tenant_id: &str) -> u32 {
     match tenant_id {
         "11111111-1111-1111-1111-111111111111" => 1,
@@ -1279,14 +537,6 @@ fn map_tenant_uuid_to_num(tenant_id: &str) -> u32 {
             acc
         }
     }
-}
-
-fn resolve_caller_role(headers: &HeaderMap) -> AppRole {
-    let role_str = headers
-        .get("x-operator-role")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("Operator");
-    AppRole::from_lean_str(role_str).unwrap_or(AppRole::Operator)
 }
 
 fn role_pii_mode_str(role: AppRole) -> &'static str {
@@ -1442,21 +692,12 @@ async fn list_staff_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<StaffSearchQuery>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
-    let caller_role = resolve_caller_role(&headers);
-    let kw = q
-        .q
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    let occ = q
-        .occupation
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let caller_role = principal.role;
+    let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let occ = q.occupation.as_deref().unwrap_or("").trim().to_lowercase();
     let staff_guard = state.staff.read().expect("staff lock");
     let filtered_orig: Vec<StaffProfile> = staff_guard
         .iter()
@@ -1465,9 +706,7 @@ async fn list_staff_handler(
             if occ.is_empty() || occ == "all" {
                 true
             } else {
-                s.isco_codes
-                    .iter()
-                    .any(|c| c.to_lowercase().contains(&occ))
+                s.isco_codes.iter().any(|c| c.to_lowercase().contains(&occ))
                     || s.skill_summary.to_lowercase().contains(&occ)
             }
         })
@@ -1497,13 +736,13 @@ async fn list_staff_handler(
         .iter()
         .map(|s| project_staff_for_role(s, caller_role))
         .collect();
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "caller_role": format!("{:?}", caller_role),
         "pii_protection_mode": role_pii_mode_str(caller_role),
         "pii_summaries": pii_summaries,
         "staff": masked_list
-    }))
+    })))
 }
 
 async fn get_staff_detail_handler(
@@ -1511,25 +750,27 @@ async fn get_staff_detail_handler(
     headers: HeaderMap,
     Path(staff_id): Path<String>,
     Query(q): Query<TenantFilterQuery>,
-) -> impl IntoResponse {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
-    let caller_role = resolve_caller_role(&headers);
+) -> Result<Response, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let caller_role = principal.role;
     let staff_guard = state.staff.read().expect("staff lock");
     let Some(found) = staff_guard
         .iter()
         .find(|s| s.staff_id == staff_id && s.tenant_id == caller_tenant)
         .cloned()
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Staff profile not found in caller tenant" })),
-        );
+        )
+            .into_response());
     };
     drop(staff_guard);
 
     let pii_status = build_role_pii_summary(&found, caller_role);
     let projected = project_staff_for_role(&found, caller_role);
-    (
+    Ok((
         StatusCode::OK,
         Json(serde_json::json!({
             "tenant_id": caller_tenant,
@@ -1539,6 +780,7 @@ async fn get_staff_detail_handler(
             "staff": projected
         })),
     )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1558,17 +800,19 @@ async fn add_staff_evidence_handler(
     headers: HeaderMap,
     Path(staff_id): Path<String>,
     Json(req): Json<AddStaffEvidenceRequest>,
-) -> impl IntoResponse {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
+) -> Result<Response, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
     let mut staff_guard = state.staff.write().expect("staff write lock");
     let Some(staff) = staff_guard
         .iter_mut()
         .find(|s| s.staff_id == staff_id && s.tenant_id == caller_tenant)
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Staff profile not found in caller tenant" })),
-        );
+        )
+            .into_response());
     };
 
     let record = StaffEvidenceRecord {
@@ -1580,19 +824,17 @@ async fn add_staff_evidence_handler(
             .source
             .unwrap_or_else(|| "authorized_reference".to_string()),
         verification: req.verification.unwrap_or_else(|| "verified".to_string()),
-        observed_on: req
-            .observed_on
-            .unwrap_or_else(|| "2026-04-15".to_string()),
+        observed_on: req.observed_on.unwrap_or_else(|| "2026-04-15".to_string()),
         note: req.note,
         url: req.url,
-        recorded_by: req.operator_id.unwrap_or_else(|| "op-a".to_string()),
+        recorded_by: req.operator_id.unwrap_or(principal.principal_id),
         created_at: "2026-04-15T12:00:00Z".into(),
     };
     staff.evidence_items.insert(0, record.clone());
     let items = staff.evidence_items.clone();
     drop(staff_guard);
 
-    (
+    Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "staff_id": staff_id,
@@ -1600,6 +842,7 @@ async fn add_staff_evidence_handler(
             "evidence_items": items
         })),
     )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1614,29 +857,20 @@ async fn reveal_pii_handler(
     headers: HeaderMap,
     Path(staff_id): Path<String>,
     Json(req): Json<RevealPiiRequest>,
-) -> impl IntoResponse {
-    let caller_tenant = resolve_caller_tenant(&headers, None);
-    let operator_id = headers
-        .get("x-operator-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("op-a")
-        .to_string();
-    let role_str = headers
-        .get("x-operator-role")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("Operator");
-    let role = AppRole::from_lean_str(role_str).unwrap_or(AppRole::Operator);
-    let caller_stamp_header = headers
-        .get("x-stamp-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("stamp-jpe-01");
+) -> Result<Response, AuthError> {
+    let principal = state.authenticate(&headers, None)?;
+    let caller_tenant = principal.tenant_id;
+    let operator_id = principal.principal_id;
+    let role = principal.role;
+    let caller_stamp_header = principal.stamp_id;
 
     let staff_guard = state.staff.read().expect("staff lock");
     let Some(target_staff) = staff_guard.iter().find(|s| s.staff_id == staff_id).cloned() else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Staff profile not found" })),
-        );
+        )
+            .into_response());
     };
     drop(staff_guard);
 
@@ -1711,7 +945,7 @@ async fn reveal_pii_handler(
             Decision::DenyVelocityLimitExceeded => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::FORBIDDEN,
         };
-        return (
+        return Ok((
             status,
             Json(serde_json::json!({
                 "decision": decision.to_lean_str(),
@@ -1723,7 +957,8 @@ async fn reveal_pii_handler(
                 "sentinel_alert_emitted": decision == Decision::DenyVelocityLimitExceeded || decision == Decision::DenyCrossTenant,
                 "business_reason_logged": req.business_reason,
             })),
-        );
+        )
+            .into_response());
     }
 
     let revealed_payload = match req.pii_class {
@@ -1734,7 +969,7 @@ async fn reveal_pii_handler(
         PiiClass::ClassC => serde_json::json!({ "skill_summary": target_staff.skill_summary }),
     };
 
-    (
+    Ok((
         StatusCode::OK,
         Json(serde_json::json!({
             "decision": decision.to_lean_str(),
@@ -1746,6 +981,7 @@ async fn reveal_pii_handler(
             "audit_seq": audit_entry.seq,
         })),
     )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1761,32 +997,18 @@ async fn list_jobs_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<JobSearchQuery>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
-    let kw = q
-        .q
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    let occ = q
-        .occupation
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let occ = q.occupation.as_deref().unwrap_or("").trim().to_lowercase();
     let biz = q
         .business_type
         .as_deref()
         .unwrap_or("")
         .trim()
         .to_lowercase();
-    let status_filter = q
-        .status
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+    let status_filter = q.status.as_deref().unwrap_or("").trim().to_lowercase();
 
     let jobs_guard = state.jobs.read().expect("jobs lock");
     let tenant_jobs: Vec<JobRequisition> = jobs_guard
@@ -1849,12 +1071,12 @@ async fn list_jobs_handler(
         })
         .collect();
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "total_matching": filtered.len(),
         "available_occupations": occupations,
         "jobs": filtered
-    }))
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1871,11 +1093,12 @@ async fn get_job_detail_handler(
     headers: HeaderMap,
     Path(job_id): Path<String>,
     Query(q): Query<JobCandidatesQuery>,
-) -> impl IntoResponse {
+) -> Result<Response, AuthError> {
     let started = std::time::Instant::now();
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
-    let caller_role = resolve_caller_role(&headers);
-    let operator_id = q.operator_id.unwrap_or_else(|| "op-a".to_string());
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let caller_role = principal.role;
+    let operator_id = q.operator_id.unwrap_or(principal.principal_id);
     let include_ineligible = q.include_ineligible.unwrap_or(true);
     let max_return = q.limit.unwrap_or(500).clamp(1, 1000);
     let pinned_ids: Vec<String> = q
@@ -1892,10 +1115,11 @@ async fn get_job_detail_handler(
         .find(|j| j.job_id == job_id && j.tenant_id == caller_tenant)
         .cloned()
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Job requisition not found in caller tenant" })),
-        );
+        )
+            .into_response());
     };
     drop(jobs_guard);
 
@@ -2018,7 +1242,7 @@ async fn get_job_detail_handler(
 
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    (
+    Ok((
         StatusCode::OK,
         Json(serde_json::json!({
             "tenant_id": caller_tenant,
@@ -2070,6 +1294,7 @@ async fn get_job_detail_handler(
             "candidates": candidates
         })),
     )
+        .into_response())
 }
 
 async fn get_job_candidates_handler(
@@ -2077,7 +1302,7 @@ async fn get_job_candidates_handler(
     headers: HeaderMap,
     Path(job_id): Path<String>,
     Query(q): Query<JobCandidatesQuery>,
-) -> impl IntoResponse {
+) -> Result<Response, AuthError> {
     get_job_detail_handler(State(state), headers, Path(job_id), Query(q)).await
 }
 
@@ -2124,9 +1349,10 @@ async fn generate_proposals_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<MatchingRequest>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
-    let operator_id = req.operator_id.unwrap_or_else(|| "op-a".to_string());
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    let operator_id = req.operator_id.unwrap_or(principal.principal_id);
     let top_k = req.top_k.unwrap_or(5);
     let pinned_staff_ids = req.pinned_staff_ids.unwrap_or_default();
 
@@ -2227,7 +1453,7 @@ async fn generate_proposals_handler(
         Vec::new()
     };
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "operator_id": operator_id,
         "operator_weights": op_weights,
@@ -2236,7 +1462,7 @@ async fn generate_proposals_handler(
         "proposals_count": proposals.len(),
         "proposals": proposals,
         "job_candidates": job_candidates,
-    }))
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2250,13 +1476,19 @@ async fn list_feedback_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<FeedbackListQuery>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
     let guard = state.feedback_history.read().expect("feedback lock");
     let items: Vec<OperatorFeedbackEntry> = guard
         .iter()
         .filter(|f| f.tenant_id == caller_tenant)
-        .filter(|f| q.job_id.as_ref().map(|jid| &f.job_id == jid).unwrap_or(true))
+        .filter(|f| {
+            q.job_id
+                .as_ref()
+                .map(|jid| &f.job_id == jid)
+                .unwrap_or(true)
+        })
         .filter(|f| {
             q.staff_id
                 .as_ref()
@@ -2265,10 +1497,10 @@ async fn list_feedback_handler(
         })
         .cloned()
         .collect();
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "feedback_history": items
-    }))
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2287,8 +1519,9 @@ async fn submit_feedback_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<SubmitFeedbackRequest>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
 
     let jobs_guard = state.jobs.read().expect("jobs lock");
     let staff_guard = state.staff.read().expect("staff lock");
@@ -2330,19 +1563,12 @@ async fn submit_feedback_handler(
     };
 
     let mut guard = state.operator_weights.write().expect("op write lock");
-    let entry = guard
-        .entry(req.operator_id.clone())
-        .or_insert_with(|| {
-            OperatorWeights::default_for(&caller_tenant, &req.operator_id, &req.operator_id, 90.0)
-        });
+    let entry = guard.entry(req.operator_id.clone()).or_insert_with(|| {
+        OperatorWeights::default_for(&caller_tenant, &req.operator_id, &req.operator_id, 90.0)
+    });
 
-    let update_res: FeedbackUpdateResult = apply_operator_feedback(
-        entry,
-        req.verdict,
-        req.reason_code,
-        180,
-        &actual_breakdown,
-    );
+    let update_res: FeedbackUpdateResult =
+        apply_operator_feedback(entry, req.verdict, req.reason_code, 180, &actual_breakdown);
     let updated_op = entry.clone();
     drop(guard);
 
@@ -2368,7 +1594,7 @@ async fn submit_feedback_handler(
     fb_guard.insert(0, fb_entry.clone());
     drop(fb_guard);
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "proposal_id": req.proposal_id,
         "operator_id": req.operator_id,
         "verdict": req.verdict,
@@ -2377,7 +1603,7 @@ async fn submit_feedback_handler(
         "feedback_entry": fb_entry,
         "learning_result": update_res,
         "operator_weights": updated_op,
-    }))
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2392,13 +1618,19 @@ async fn list_introductions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<FeedbackListQuery>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, q.tenant_id.as_deref());
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
     let guard = state.introductions.read().expect("intro lock");
     let items: Vec<IntroductionRecord> = guard
         .iter()
         .filter(|i| i.tenant_id == caller_tenant)
-        .filter(|i| q.job_id.as_ref().map(|jid| &i.job_id == jid).unwrap_or(true))
+        .filter(|i| {
+            q.job_id
+                .as_ref()
+                .map(|jid| &i.job_id == jid)
+                .unwrap_or(true)
+        })
         .filter(|i| {
             q.staff_id
                 .as_ref()
@@ -2407,28 +1639,30 @@ async fn list_introductions_handler(
         })
         .cloned()
         .collect();
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "introductions": items
-    }))
+    })))
 }
 
 async fn create_introduction_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<CreateIntroductionRequest>,
-) -> impl IntoResponse {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
+) -> Result<Response, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
     let jobs_guard = state.jobs.read().expect("jobs lock");
     let Some(job) = jobs_guard
         .iter()
         .find(|j| j.job_id == req.job_id && j.tenant_id == caller_tenant)
         .cloned()
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Job requisition not found in caller tenant" })),
-        );
+        )
+            .into_response());
     };
     drop(jobs_guard);
 
@@ -2438,26 +1672,30 @@ async fn create_introduction_handler(
         .find(|s| s.staff_id == req.staff_id && s.tenant_id == caller_tenant)
         .cloned()
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Staff profile not found in caller tenant" })),
-        );
+        )
+            .into_response());
     };
     drop(staff_guard);
 
     let mut intro_guard = state.introductions.write().expect("intro write lock");
     if let Some(existing) = intro_guard
         .iter()
-        .find(|i| i.tenant_id == caller_tenant && i.job_id == req.job_id && i.staff_id == req.staff_id)
+        .find(|i| {
+            i.tenant_id == caller_tenant && i.job_id == req.job_id && i.staff_id == req.staff_id
+        })
         .cloned()
     {
-        return (
+        return Ok((
             StatusCode::OK,
             Json(serde_json::json!({
                 "created": false,
                 "introduction": existing
             })),
-        );
+        )
+            .into_response());
     }
 
     let rec = IntroductionRecord {
@@ -2481,19 +1719,22 @@ async fn create_introduction_handler(
         confirmed_slot: None,
         agreed_hourly_pay_yen: Some(job.hourly_pay_yen),
         agreed_start_date: Some("2026-05-01".into()),
-        note: req.note.unwrap_or_else(|| "案件詳細・候補者比較から紹介・配置候補に追加".into()),
+        note: req
+            .note
+            .unwrap_or_else(|| "案件詳細・候補者比較から紹介・配置候補に追加".into()),
         updated_at: "2026-04-15T13:00:00Z".into(),
     };
     intro_guard.insert(0, rec.clone());
     drop(intro_guard);
 
-    (
+    Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "created": true,
             "introduction": rec
         })),
     )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -2511,39 +1752,46 @@ async fn advance_introduction_handler(
     headers: HeaderMap,
     Path(intro_id): Path<String>,
     Json(req): Json<AdvanceIntroductionRequest>,
-) -> impl IntoResponse {
-    let caller_tenant = resolve_caller_tenant(&headers, None);
+) -> Result<Response, AuthError> {
+    let principal = state.authenticate(&headers, None)?;
+    let caller_tenant = principal.tenant_id;
     let mut intro_guard = state.introductions.write().expect("intro write lock");
     let Some(intro) = intro_guard
         .iter_mut()
         .find(|i| i.intro_id == intro_id && i.tenant_id == caller_tenant)
     else {
-        return (
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Introduction record not found" })),
-        );
+        )
+            .into_response());
     };
 
     match req.action.as_str() {
         "request_consent" => {
             intro.status = "requested".into();
-            intro.note = req.note.unwrap_or_else(|| "候補者へ案件詳細・労働条件明示書を送付し、紹介同意を依頼".into());
+            intro.note = req.note.unwrap_or_else(|| {
+                "候補者へ案件詳細・労働条件明示書を送付し、紹介同意を依頼".into()
+            });
         }
         "record_consent" => {
             intro.status = "consented".into();
             intro.candidate_consent = true;
-            intro.note = req.note.unwrap_or_else(|| "候補者本人より紹介・就業条件への同意を取得完了".into());
+            intro.note = req
+                .note
+                .unwrap_or_else(|| "候補者本人より紹介・就業条件への同意を取得完了".into());
         }
         "propose_interview" => {
             if intro.business_type == "dispatch" {
                 let msg = "労働者派遣法第26条第6項により、通常派遣（dispatch）では派遣先による事前面接・選考は禁止されています。紹介予定派遣（placement）案件のみ選考日程調整が可能です。";
-                return (
+                return Ok((
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({
                         "error": msg,
                         "message": msg
                     })),
-                );
+                )
+                    .into_response());
             }
             intro.status = "interview_scheduled".into();
             intro.proposed_slots = req.proposed_slots.unwrap_or_else(|| {
@@ -2552,8 +1800,12 @@ async fn advance_introduction_handler(
                     "2026-04-28 11:00–12:00（現地オフィス）".into(),
                 ]
             });
-            intro.confirmed_slot = req.confirmed_slot.or_else(|| intro.proposed_slots.first().cloned());
-            intro.note = req.note.unwrap_or_else(|| "紹介予定派遣の選考面談日程を設定".into());
+            intro.confirmed_slot = req
+                .confirmed_slot
+                .or_else(|| intro.proposed_slots.first().cloned());
+            intro.note = req
+                .note
+                .unwrap_or_else(|| "紹介予定派遣の選考面談日程を設定".into());
         }
         "confirm_placement" | "confirm_assignment" => {
             intro.status = "placed".into();
@@ -2563,11 +1815,15 @@ async fn advance_introduction_handler(
             if let Some(dt) = req.agreed_start_date {
                 intro.agreed_start_date = Some(dt);
             }
-            intro.note = req.note.unwrap_or_else(|| "就業条件明示・個別契約締結・配置確定".into());
+            intro.note = req
+                .note
+                .unwrap_or_else(|| "就業条件明示・個別契約締結・配置確定".into());
         }
         "cancel" => {
             intro.status = "cancelled".into();
-            intro.note = req.note.unwrap_or_else(|| "辞退または見送りによりクローズ".into());
+            intro.note = req
+                .note
+                .unwrap_or_else(|| "辞退または見送りによりクローズ".into());
         }
         _ => {}
     }
@@ -2575,12 +1831,13 @@ async fn advance_introduction_handler(
     let updated = intro.clone();
     drop(intro_guard);
 
-    (
+    Ok((
         StatusCode::OK,
         Json(serde_json::json!({
             "introduction": updated
         })),
     )
+        .into_response())
 }
 
 async fn list_plugins_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -2694,11 +1951,13 @@ pub struct FabricNlQueryRequest {
 }
 
 async fn fabric_nl_analytics_handler(
+    State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<FabricNlQueryRequest>,
-) -> Json<serde_json::Value> {
-    let caller_tenant = resolve_caller_tenant(&headers, req.tenant_id.as_deref());
-    Json(serde_json::json!({
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    let caller_tenant = principal.tenant_id;
+    Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "question": req.question,
         "semantic_model": "StaffMatching_HorizonDB_DirectLake_IQ",
@@ -2749,7 +2008,7 @@ async fn fabric_nl_analytics_handler(
             "min_cohort_size_in_result": 64,
             "lean4_invariant_enforced": "INV-PII-02 (fabric_reader_never_accesses_pii)"
         }
-    }))
+    })))
 }
 
 async fn audit_chain_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -2801,9 +2060,7 @@ mod tests {
                     .method("POST")
                     .uri("/api/v1/matching/proposals")
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"operator_id":"op-a","top_k":5}"#,
-                    ))
+                    .body(Body::from(r#"{"operator_id":"op-a","top_k":5}"#))
                     .unwrap(),
             )
             .await
@@ -2859,11 +2116,36 @@ mod tests {
 
         // 5. Verify RBAC role header (x-operator-role) dynamically changes PII projection across all 5 roles
         for (role_hdr, expected_mode, expect_b, expect_a) in [
-            ("Operator", "OPERATOR_DEFAULT_MASKED_CLASS_B_VELOCITY_GATED", false, false),
-            ("BranchManager", "BRANCH_MANAGER_CLASS_B_REVEALED_CLASS_A_BLOCKED", true, false),
-            ("ComplianceOfficer", "COMPLIANCE_OFFICER_CLASS_A_AND_B_PRIVILEGED_REVEAL", true, true),
-            ("SecurityAdmin", "SECURITY_ADMIN_SOD_MASKED_NO_PII_DECRYPTION", false, false),
-            ("FabricAnalyticsReader", "FABRIC_ANALYTICS_K_ANONYMIZED_PII_PROHIBITED", false, false),
+            (
+                "Operator",
+                "OPERATOR_DEFAULT_MASKED_CLASS_B_VELOCITY_GATED",
+                false,
+                false,
+            ),
+            (
+                "BranchManager",
+                "BRANCH_MANAGER_CLASS_B_REVEALED_CLASS_A_BLOCKED",
+                true,
+                false,
+            ),
+            (
+                "ComplianceOfficer",
+                "COMPLIANCE_OFFICER_CLASS_A_AND_B_PRIVILEGED_REVEAL",
+                true,
+                true,
+            ),
+            (
+                "SecurityAdmin",
+                "SECURITY_ADMIN_SOD_MASKED_NO_PII_DECRYPTION",
+                false,
+                false,
+            ),
+            (
+                "FabricAnalyticsReader",
+                "FABRIC_ANALYTICS_K_ANONYMIZED_PII_PROHIBITED",
+                false,
+                false,
+            ),
         ] {
             let role_res = app
                 .clone()
@@ -2881,8 +2163,14 @@ mod tests {
             let role_json: serde_json::Value = serde_json::from_slice(&role_body).unwrap();
             assert_eq!(role_json["caller_role"], role_hdr);
             assert_eq!(role_json["pii_protection_mode"], expected_mode);
-            assert_eq!(role_json["staff"]["unmasked_pii_class_b"].is_object(), expect_b);
-            assert_eq!(role_json["staff"]["unmasked_pii_class_a"].is_object(), expect_a);
+            assert_eq!(
+                role_json["staff"]["unmasked_pii_class_b"].is_object(),
+                expect_b
+            );
+            assert_eq!(
+                role_json["staff"]["unmasked_pii_class_a"].is_object(),
+                expect_a
+            );
         }
     }
 
@@ -2935,7 +2223,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all_jobs_res.status(), StatusCode::OK);
-        let all_jobs_body = to_bytes(all_jobs_res.into_body(), 1024 * 8192).await.unwrap();
+        let all_jobs_body = to_bytes(all_jobs_res.into_body(), 1024 * 8192)
+            .await
+            .unwrap();
         let all_jobs_json: serde_json::Value = serde_json::from_slice(&all_jobs_body).unwrap();
         assert_eq!(all_jobs_json["total_matching"], 1000);
         assert_eq!(all_jobs_json["jobs"].as_array().unwrap().len(), 1000);
@@ -2970,7 +2260,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cand_res.status(), StatusCode::OK);
-        let cand_body = to_bytes(cand_res.into_body(), 4 * 1024 * 1024).await.unwrap();
+        let cand_body = to_bytes(cand_res.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
         let cand_json: serde_json::Value = serde_json::from_slice(&cand_body).unwrap();
         assert_eq!(cand_json["job"]["job_id"], "job-3001");
         assert!(cand_json["recalculated_at"].as_str().is_some());
@@ -2985,7 +2277,13 @@ mod tests {
         assert_eq!(candidates[0]["staff_id"], "stf-1002");
         assert_eq!(candidates[0]["pinned"], true);
         assert_eq!(candidates[0]["recommended"], true);
-        assert!(candidates[0]["commute"]["public_points"].as_array().unwrap().len() >= 4);
+        assert!(
+            candidates[0]["commute"]["public_points"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 4
+        );
 
         // Conflict candidate stf-1005-conflict is present at the bottom with eligible == false and explicit legal reason
         let conflict_cand = candidates
@@ -3009,10 +2307,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(eligible_only_res.status(), StatusCode::OK);
-        let eligible_only_body = to_bytes(eligible_only_res.into_body(), 4 * 1024 * 1024).await.unwrap();
-        let eligible_only_json: serde_json::Value = serde_json::from_slice(&eligible_only_body).unwrap();
+        let eligible_only_body = to_bytes(eligible_only_res.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let eligible_only_json: serde_json::Value =
+            serde_json::from_slice(&eligible_only_body).unwrap();
         assert_eq!(eligible_only_json["summary"]["total_evaluated"], 500);
-        assert_eq!(eligible_only_json["candidates"].as_array().unwrap().len(), 499);
+        assert_eq!(
+            eligible_only_json["candidates"].as_array().unwrap().len(),
+            499
+        );
         assert!(eligible_only_json["candidates"]
             .as_array()
             .unwrap()
@@ -3061,7 +2365,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(&format!("/api/v1/introductions/{}/action", intro_id))
+                    .uri(format!("/api/v1/introductions/{}/action", intro_id))
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"action":"propose_interview"}"#))
                     .unwrap(),
@@ -3100,7 +2404,13 @@ mod tests {
         assert_eq!(contract_res.status(), StatusCode::OK);
         let contract_body = to_bytes(contract_res.into_body(), 1024 * 64).await.unwrap();
         let contract_json: serde_json::Value = serde_json::from_slice(&contract_body).unwrap();
-        assert!(contract_json["dispatch_contracts"].as_array().unwrap().len() >= 2);
+        assert!(
+            contract_json["dispatch_contracts"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
         assert!(contract_json["ar_receivables"].as_array().unwrap().len() >= 2);
         assert!(contract_json["ap_payrolls"].as_array().unwrap().len() >= 2);
 
@@ -3119,5 +2429,98 @@ mod tests {
         let mcmf_body = to_bytes(mcmf_res.into_body(), 1024 * 1024).await.unwrap();
         let mcmf_json: serde_json::Value = serde_json::from_slice(&mcmf_body).unwrap();
         assert!(mcmf_json["result"]["assignments"].as_array().unwrap().len() >= 2);
+    }
+
+    #[tokio::test]
+    async fn production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness() {
+        let mut state = AppState::new_seeded();
+        state.execution_mode = ExecutionMode::Production;
+        state.auth_secret = "prod-test-secret".to_string();
+        state.horizon_repo.explicit_connection_url = None;
+        let app = build_app(state);
+
+        // 1. /api/v1/readyz returns 503 Service Unavailable when DATABASE_URL is missing in Production
+        let readyz_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(readyz_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let readyz_body = to_bytes(readyz_res.into_body(), 1024 * 16).await.unwrap();
+        let readyz_json: serde_json::Value = serde_json::from_slice(&readyz_body).unwrap();
+        assert_eq!(readyz_json["ready"], false);
+        assert_eq!(readyz_json["demo_fallback_active"], false);
+
+        // 2. Unauthenticated request in Production returns 401 Unauthorized even if x-tenant-id is sent
+        let unauth_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs")
+                    .header("x-tenant-id", "11111111-1111-1111-1111-111111111111")
+                    .header("x-operator-role", "ComplianceOfficer")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Issue a valid HMAC-SHA256 signed token for Tenant 1, Operator
+        let token = auth::issue_signed_principal_token(
+            "prod-test-secret",
+            "op-a",
+            "11111111-1111-1111-1111-111111111111",
+            "stamp-jpe-01",
+            AppRole::Operator,
+            u64::MAX / 2,
+        );
+
+        // 4. Cross-tenant spoofing attempt via query param or header returns 403 Forbidden
+        let spoof_tenant_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs?tenant_id=22222222-2222-2222-2222-222222222222")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spoof_tenant_res.status(), StatusCode::FORBIDDEN);
+
+        // 5. Role elevation attempt via x-operator-role header returns 403 Forbidden
+        let spoof_role_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/staff/stf-1001")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("x-operator-role", "ComplianceOfficer")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spoof_role_res.status(), StatusCode::FORBIDDEN);
+
+        // 6. Authentic request with matching principal succeeds (200 OK)
+        let valid_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/staff/stf-1001")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(valid_res.status(), StatusCode::OK);
     }
 }

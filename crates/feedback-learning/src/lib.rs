@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
-use staff_matching_domain::{
-    FeedbackReasonCode, FeedbackVerdict, OperatorWeights, ScoreBreakdown,
-};
+use staff_matching_domain::{FeedbackReasonCode, FeedbackVerdict, OperatorWeights, ScoreBreakdown};
 
 pub const MIN_WEIGHT_BP: u32 = 500;
 pub const MAX_WEIGHT_BP: u32 = 3000;
@@ -20,10 +18,7 @@ pub fn update_weight_bp(current_bp: u32, verdict: FeedbackVerdict, step_bp: u32)
 }
 
 /// Computes the personalized score in `[0.0, 1.0]` for a candidate-job pair using operator weights.
-pub fn compute_personalized_score(
-    weights: &OperatorWeights,
-    breakdown: &ScoreBreakdown,
-) -> f64 {
+pub fn compute_personalized_score(weights: &OperatorWeights, breakdown: &ScoreBreakdown) -> f64 {
     let norm = weights.normalized_weights();
     let feats = breakdown.as_array();
     let score: f64 = norm.iter().zip(feats.iter()).map(|(w, f)| w * f).sum();
@@ -63,8 +58,7 @@ pub fn apply_operator_feedback(
         FeedbackReasonCode::RetentionRisk => (4, "predicted_retention"),
     };
 
-    weights.weights_bp[axis_idx] =
-        update_weight_bp(weights.weights_bp[axis_idx], verdict, step_bp);
+    weights.weights_bp[axis_idx] = update_weight_bp(weights.weights_bp[axis_idx], verdict, step_bp);
     weights.feedback_count += 1;
 
     let updated_score = compute_personalized_score(weights, sample_breakdown);
@@ -183,5 +177,47 @@ mod tests {
         );
         assert!(res_reject.monotone_verified);
         assert_eq!(res_reject.updated_weights_bp[2], 1300);
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn prop_lean4_monotone_shift_positive_and_negative(
+                w_bp in -100_000i64..=100_000,
+                eta_bp in 1i64..=10_000,
+                feature_bp in 1i64..=10_000,
+            ) {
+                let base = score_with_weight(w_bp, feature_bp);
+                let pos_w = update_weight_positive(w_bp, eta_bp, feature_bp);
+                let neg_w = update_weight_negative(w_bp, eta_bp, feature_bp);
+                let pos_s = score_with_weight(pos_w, feature_bp);
+                let neg_s = score_with_weight(neg_w, feature_bp);
+
+                // Theorem 4 & 4b: feedback_monotone_shift_positive / feedback_monotone_shift_negative
+                prop_assert!(neg_s < base);
+                prop_assert!(base < pos_s);
+            }
+
+            #[test]
+            fn prop_update_weight_bp_stays_within_bounds_and_monotone(
+                current_bp in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                step_bp in 1u32..=2_000,
+            ) {
+                let w_accept = update_weight_bp(current_bp, FeedbackVerdict::Accept, step_bp);
+                let w_modify = update_weight_bp(current_bp, FeedbackVerdict::Modify, step_bp);
+                let w_reject = update_weight_bp(current_bp, FeedbackVerdict::Reject, step_bp);
+
+                prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w_accept));
+                prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w_modify));
+                prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w_reject));
+
+                prop_assert!(w_accept >= current_bp);
+                prop_assert!(w_modify <= current_bp);
+                prop_assert!(w_reject <= w_modify);
+            }
+        }
     }
 }

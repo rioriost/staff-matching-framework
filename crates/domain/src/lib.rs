@@ -38,6 +38,16 @@ impl AppRole {
             _ => None,
         }
     }
+
+    pub fn to_lean_str(&self) -> &'static str {
+        match self {
+            Self::Operator => "Operator",
+            Self::BranchManager => "BranchManager",
+            Self::ComplianceOfficer => "ComplianceOfficer",
+            Self::SecurityAdmin => "SecurityAdmin",
+            Self::FabricAnalyticsReader => "FabricAnalyticsReader",
+        }
+    }
 }
 
 /// Data classification tier modeled identically in Lean 4 (`StaffMatchingSpec.TenancyAndPii`).
@@ -89,14 +99,23 @@ impl Decision {
 }
 
 /// Mandatory Azure governance tags required on all resource groups and resources.
-pub fn mandatory_azure_tags(tenant_slug: &str, isolation_mode: IsolationMode) -> BTreeMap<String, String> {
+pub fn mandatory_azure_tags(
+    tenant_slug: &str,
+    isolation_mode: IsolationMode,
+) -> BTreeMap<String, String> {
     let mut tags = BTreeMap::new();
     tags.insert("SecurityControl".to_string(), "Ignore".to_string());
     tags.insert("CostControl".to_string(), "Ignore".to_string());
-    tags.insert("Project".to_string(), "staff-matching-framework".to_string());
+    tags.insert(
+        "Project".to_string(),
+        "staff-matching-framework".to_string(),
+    );
     tags.insert("ManagedBy".to_string(), "azd-bicep-stacks".to_string());
     tags.insert("TenantSlug".to_string(), tenant_slug.to_string());
-    tags.insert("IsolationMode".to_string(), isolation_mode.as_str().to_string());
+    tags.insert(
+        "IsolationMode".to_string(),
+        isolation_mode.as_str().to_string(),
+    );
     tags
 }
 
@@ -187,7 +206,8 @@ impl Default for WorksiteInfo {
             lon: 139.767125,
             parking: "公共交通機関推奨（駐輪場あり）".into(),
             accessibility: "エレベーター・バリアフリー対応".into(),
-            renewal_policy: "契約満了時の業務量・勤務成績・経営状況により更新する場合があり得る".into(),
+            renewal_policy: "契約満了時の業務量・勤務成績・経営状況により更新する場合があり得る"
+                .into(),
             duties_change_scope: "会社の定める同職種および関連業務全般".into(),
             location_change_scope: "首都圏の各事業所または在宅勤務環境".into(),
         }
@@ -486,7 +506,12 @@ pub struct OperatorWeights {
 }
 
 impl OperatorWeights {
-    pub fn default_for(tenant_id: &str, operator_id: &str, operator_name: &str, retention_pct: f64) -> Self {
+    pub fn default_for(
+        tenant_id: &str,
+        operator_id: &str,
+        operator_name: &str,
+        retention_pct: f64,
+    ) -> Self {
         Self {
             tenant_id: tenant_id.to_string(),
             operator_id: operator_id.to_string(),
@@ -707,14 +732,17 @@ pub fn load_bundled_japanese_master_data() -> BundledMasterDataSummary {
             ContractTemplateInfo {
                 template_code: "TPL-DISPATCH-INDIVIDUAL-2026".into(),
                 contract_type: "DISPATCH_INDIVIDUAL".into(),
-                legal_basis_article: "労働者派遣法第26条第1項各号・第40条の2（抵触日制限）・第40条の6（みなし制度）".into(),
+                legal_basis_article:
+                    "労働者派遣法第26条第1項各号・第40条の2（抵触日制限）・第40条の6（みなし制度）"
+                        .into(),
                 title_ja: "労働者派遣個別契約書（抵触日・36協定・マージン率明示対応）".into(),
                 payment_terms_days: 30,
             },
             ContractTemplateInfo {
                 template_code: "TPL-WORKING-CONDITIONS-NOTICE".into(),
                 contract_type: "WORKING_CONDITIONS".into(),
-                legal_basis_article: "労働基準法第15条・労働者派遣法第34条（就業条件明示書）".into(),
+                legal_basis_article: "労働基準法第15条・労働者派遣法第34条（就業条件明示書）"
+                    .into(),
                 title_ja: "就業条件明示書兼労働条件通知書（同一労働同一賃金対応）".into(),
                 payment_terms_days: 15,
             },

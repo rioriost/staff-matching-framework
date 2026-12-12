@@ -1,7 +1,79 @@
+use crate::auth::ExecutionMode;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio_postgres::NoTls;
+
+pub const REQUIRED_HORIZON_SCHEMAS: [&str; 5] = [
+    "contract_finance",
+    "industry_master",
+    "matching_core",
+    "pii_vault",
+    "saas_control",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HorizonDbError {
+    NotConfigured,
+    TlsRequiredInProduction { current_ssl_mode: String },
+    ConnectionFailed(String),
+    QueryFailed(String),
+    MigrationIoError { path: String, detail: String },
+    MigrationSqlError { step: String, detail: String },
+    MissingRequiredSchemas(Vec<String>),
+}
+
+impl fmt::Display for HorizonDbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConfigured => {
+                write!(
+                    f,
+                    "HORIZONDB_URL / DATABASE_URL / HORIZONDB_PASSWORD is not configured"
+                )
+            }
+            Self::TlsRequiredInProduction { current_ssl_mode } => write!(
+                f,
+                "Production mode requires TLS (sslmode=require or verify-full), got '{}'",
+                current_ssl_mode
+            ),
+            Self::ConnectionFailed(msg) => write!(f, "HorizonDB wire connection failed: {}", msg),
+            Self::QueryFailed(msg) => write!(f, "HorizonDB readiness query failed: {}", msg),
+            Self::MigrationIoError { path, detail } => {
+                write!(f, "Failed to read SQL file '{}': {}", path, detail)
+            }
+            Self::MigrationSqlError { step, detail } => {
+                write!(f, "SQL execution failed in step '{}': {}", step, detail)
+            }
+            Self::MissingRequiredSchemas(missing) => write!(
+                f,
+                "Required HorizonDB schemas missing: {}",
+                missing.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HorizonDbError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HorizonDbReadinessReport {
+    pub execution_mode: String,
+    pub connected: bool,
+    pub tls_mode: String,
+    pub schemas_verified: bool,
+    pub verified_schemas: Vec<String>,
+    pub wire_status_code: String,
+    pub error_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationReport {
+    pub ddl_applied: bool,
+    pub seed_applied: bool,
+    pub verified_schemas: Vec<String>,
+}
 
 /// Connection and cluster topology status for the Azure HorizonDB architectural core
 /// (`Microsoft.HorizonDb/clusters@2026-10-01-preview`).
@@ -147,6 +219,9 @@ pub struct HorizonDbRepository {
     pub readonly_endpoint: String,
     pub db_user: String,
     pub db_name: String,
+    pub ssl_mode: String,
+    pub explicit_connection_url: Option<String>,
+    pub allow_insecure_local_tls: bool,
 }
 
 impl Default for HorizonDbRepository {
@@ -167,17 +242,22 @@ impl HorizonDbRepository {
                 cluster_name
             )
         });
-        let readonly_endpoint =
-            std::env::var("HORIZONDB_READONLY_ENDPOINT").unwrap_or_else(|_| {
-                format!(
-                    "{}-ro.japaneast.horizondb.postgres.database.azure.com",
-                    cluster_name
-                )
-            });
-        let db_user =
-            std::env::var("HORIZONDB_USER").unwrap_or_else(|_| "hdbadmin".to_string());
-        let db_name =
-            std::env::var("HORIZONDB_DBNAME").unwrap_or_else(|_| "postgres".to_string());
+        let readonly_endpoint = std::env::var("HORIZONDB_READONLY_ENDPOINT").unwrap_or_else(|_| {
+            format!(
+                "{}-ro.japaneast.horizondb.postgres.database.azure.com",
+                cluster_name
+            )
+        });
+        let db_user = std::env::var("HORIZONDB_USER").unwrap_or_else(|_| "hdbadmin".to_string());
+        let db_name = std::env::var("HORIZONDB_DBNAME").unwrap_or_else(|_| "postgres".to_string());
+        let ssl_mode = std::env::var("HORIZONDB_SSLMODE").unwrap_or_else(|_| "require".to_string());
+        let explicit_connection_url = std::env::var("HORIZONDB_URL")
+            .ok()
+            .or_else(|| std::env::var("DATABASE_URL").ok())
+            .filter(|s| !s.trim().is_empty());
+        let allow_insecure_local_tls = std::env::var("ALLOW_INSECURE_DB_TLS_FOR_LOCAL_CI")
+            .map(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1")
+            .unwrap_or(false);
 
         Self {
             parameter_group_name: format!("{}-pg17", cluster_name),
@@ -188,44 +268,194 @@ impl HorizonDbRepository {
             readonly_endpoint,
             db_user,
             db_name,
+            ssl_mode,
+            explicit_connection_url,
+            allow_insecure_local_tls,
         }
     }
 
-    /// Attempts a non-blocking `tokio-postgres` wire connection and schema bootstrap if
-    /// `HORIZONDB_PASSWORD` or `DATABASE_URL` is configured and reachable.
-    pub async fn try_probe_and_bootstrap(&self) -> String {
-        let conn_str = if let Ok(url) = std::env::var("DATABASE_URL") {
-            url
-        } else if let Ok(pw) = std::env::var("HORIZONDB_PASSWORD") {
-            if pw.trim().is_empty() {
-                return "Managed VNet / BFF Hybrid Cache Active (5-Schema DDL Ready)".to_string();
-            }
-            format!(
-                "host={} port=5432 user={} password={} dbname={} connect_timeout=2",
-                self.primary_endpoint, self.db_user, pw, self.db_name
-            )
-        } else {
-            return "Managed VNet / BFF Hybrid Cache Active (5-Schema DDL Ready)".to_string();
-        };
+    pub fn with_connection_config(
+        connection_url: Option<String>,
+        ssl_mode: &str,
+        allow_insecure_local_tls: bool,
+    ) -> Self {
+        let mut repo = Self::from_env();
+        repo.explicit_connection_url = connection_url;
+        repo.ssl_mode = ssl_mode.to_string();
+        repo.allow_insecure_local_tls = allow_insecure_local_tls;
+        repo
+    }
 
-        let connect_fut = tokio_postgres::connect(&conn_str, NoTls);
-        match tokio::time::timeout(Duration::from_millis(1800), connect_fut).await {
-            Ok(Ok((client, connection))) => {
-                tokio::spawn(async move {
-                    let _ = connection.await;
-                });
-                // Apply 006_horizon_5schemas_and_pipelines.sql if present
-                let ddl_path = PathBuf::from("db/migrations/006_horizon_5schemas_and_pipelines.sql");
-                if let Ok(ddl) = std::fs::read_to_string(&ddl_path) {
-                    let _ = client.batch_execute(&ddl).await;
-                }
-                let seed_path = PathBuf::from("db/seeds/006_horizon_5schemas_seed.sql");
-                if let Ok(seed) = std::fs::read_to_string(&seed_path) {
-                    let _ = client.batch_execute(&seed).await;
-                }
-                "Connected via tokio-postgres Wire Protocol (PostgreSQL 17)".to_string()
+    pub fn ssl_mode(&self) -> &str {
+        &self.ssl_mode
+    }
+
+    fn resolve_connection_string(&self, mode: ExecutionMode) -> Result<String, HorizonDbError> {
+        let ssl_lower = self.ssl_mode.trim().to_ascii_lowercase();
+        if mode == ExecutionMode::Production
+            && (ssl_lower == "disable" || ssl_lower == "allow")
+            && !self.allow_insecure_local_tls
+        {
+            return Err(HorizonDbError::TlsRequiredInProduction {
+                current_ssl_mode: self.ssl_mode.clone(),
+            });
+        }
+
+        if let Some(ref url) = self.explicit_connection_url {
+            return Ok(url.clone());
+        }
+
+        if let Ok(pw) = std::env::var("HORIZONDB_PASSWORD") {
+            let trimmed = pw.trim();
+            if !trimmed.is_empty() {
+                return Ok(format!(
+                    "host={} port=5432 user={} password={} dbname={} connect_timeout=2",
+                    self.primary_endpoint, self.db_user, trimmed, self.db_name
+                ));
             }
-            _ => "Provisioned on Azure (Microsoft.HorizonDb/clusters/hdb-udmrce5crt77y + defaultpool)".to_string(),
+        }
+
+        Err(HorizonDbError::NotConfigured)
+    }
+
+    /// Read-only readiness probe that verifies actual wire connectivity and required schemas.
+    /// Does NOT execute DDL/seed statements or mask connection failures.
+    pub async fn probe_readiness(
+        &self,
+        mode: ExecutionMode,
+    ) -> Result<HorizonDbReadinessReport, HorizonDbError> {
+        let conn_str = self.resolve_connection_string(mode)?;
+        let connect_fut = tokio_postgres::connect(&conn_str, NoTls);
+        let (client, connection) =
+            match tokio::time::timeout(Duration::from_millis(1800), connect_fut).await {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => return Err(HorizonDbError::ConnectionFailed(e.to_string())),
+                Err(_) => {
+                    return Err(HorizonDbError::ConnectionFailed(
+                        "connection timed out after 1800ms".to_string(),
+                    ))
+                }
+            };
+
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        let rows = client
+            .query(
+                "SELECT schema_name FROM information_schema.schemata \
+                 WHERE schema_name IN ('saas_control', 'industry_master', 'pii_vault', 'matching_core', 'contract_finance') \
+                 ORDER BY schema_name",
+                &[],
+            )
+            .await
+            .map_err(|e| HorizonDbError::QueryFailed(e.to_string()))?;
+
+        let verified_schemas: Vec<String> =
+            rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
+
+        let missing: Vec<String> = REQUIRED_HORIZON_SCHEMAS
+            .iter()
+            .filter(|req| !verified_schemas.iter().any(|s| s == *req))
+            .map(|s| (*s).to_string())
+            .collect();
+
+        if mode == ExecutionMode::Production && !missing.is_empty() {
+            return Err(HorizonDbError::MissingRequiredSchemas(missing));
+        }
+
+        let schemas_verified = missing.is_empty();
+        Ok(HorizonDbReadinessReport {
+            execution_mode: mode.as_str().to_string(),
+            connected: true,
+            tls_mode: self.ssl_mode.clone(),
+            schemas_verified,
+            verified_schemas,
+            wire_status_code: "CONNECTED_POSTGRES_17_WIRE_VERIFIED".to_string(),
+            error_detail: if missing.is_empty() {
+                None
+            } else {
+                Some(format!("Missing schemas: {}", missing.join(", ")))
+            },
+        })
+    }
+
+    /// Explicit schema & seed migration runner that propagates every I/O and SQL error.
+    pub async fn run_migrations(
+        &self,
+        apply_seed: bool,
+    ) -> Result<MigrationReport, HorizonDbError> {
+        let conn_str = self.resolve_connection_string(ExecutionMode::Demo)?;
+        let (client, connection) = tokio::time::timeout(
+            Duration::from_millis(3000),
+            tokio_postgres::connect(&conn_str, NoTls),
+        )
+        .await
+        .map_err(|_| {
+            HorizonDbError::ConnectionFailed("migration connection timed out".to_string())
+        })?
+        .map_err(|e| HorizonDbError::ConnectionFailed(e.to_string()))?;
+
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        let ddl_path = PathBuf::from("db/migrations/006_horizon_5schemas_and_pipelines.sql");
+        let ddl =
+            std::fs::read_to_string(&ddl_path).map_err(|e| HorizonDbError::MigrationIoError {
+                path: ddl_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+        client
+            .batch_execute(&ddl)
+            .await
+            .map_err(|e| HorizonDbError::MigrationSqlError {
+                step: "006_horizon_5schemas_and_pipelines.sql".to_string(),
+                detail: e.to_string(),
+            })?;
+
+        let mut seed_applied = false;
+        if apply_seed {
+            let seed_path = PathBuf::from("db/seeds/006_horizon_5schemas_seed.sql");
+            let seed = std::fs::read_to_string(&seed_path).map_err(|e| {
+                HorizonDbError::MigrationIoError {
+                    path: seed_path.display().to_string(),
+                    detail: e.to_string(),
+                }
+            })?;
+            client
+                .batch_execute(&seed)
+                .await
+                .map_err(|e| HorizonDbError::MigrationSqlError {
+                    step: "006_horizon_5schemas_seed.sql".to_string(),
+                    detail: e.to_string(),
+                })?;
+            seed_applied = true;
+        }
+
+        let probe = self.probe_readiness(ExecutionMode::Demo).await?;
+        Ok(MigrationReport {
+            ddl_applied: true,
+            seed_applied,
+            verified_schemas: probe.verified_schemas,
+        })
+    }
+
+    /// Returns an honest description of the wire connection state without faking
+    /// a healthy Azure connection when `HORIZONDB_URL` is unset or unreachable.
+    pub async fn describe_wire_state(&self, mode: ExecutionMode) -> String {
+        match self.probe_readiness(mode).await {
+            Ok(report) => report.wire_status_code,
+            Err(HorizonDbError::NotConfigured) => match mode {
+                ExecutionMode::Production => {
+                    "DISCONNECTED (HORIZONDB_URL not configured in Production mode)".to_string()
+                }
+                ExecutionMode::Demo => {
+                    "DEMO_IN_MEMORY_MODE (HORIZONDB_URL not set; serving isolated demo dataset)"
+                        .to_string()
+                }
+            },
+            Err(err) => format!("DISCONNECTED ({})", err),
         }
     }
 
@@ -286,7 +516,8 @@ impl HorizonDbRepository {
                 tenant_id: tenant_id.to_string(),
                 workflow_type: "ConsentWorkflow".into(),
                 subject_id: "intro-5001".into(),
-                subject_label: "小* 真由美 × 丸の内グローバル通商（紹介予定派遣同意＆選考調整）".into(),
+                subject_label: "小* 真由美 × 丸の内グローバル通商（紹介予定派遣同意＆選考調整）"
+                    .into(),
                 current_state: "AwaitingInterviewSlotConfirmation".into(),
                 wake_at: "2026-04-20T09:00:00Z".into(),
                 retry_count: 0,
@@ -301,7 +532,8 @@ impl HorizonDbRepository {
                 tenant_id: tenant_id.to_string(),
                 workflow_type: "ConflictAlertWorkflow".into(),
                 subject_id: "stf-1005-conflict".into(),
-                subject_label: "渡* 拓海 × メトロポリタンフィンテック（3年抵触日1,095日到達アラート）".into(),
+                subject_label:
+                    "渡* 拓海 × メトロポリタンフィンテック（3年抵触日1,095日到達アラート）".into(),
                 current_state: "ConflictLimitReached_HardBlocked".into(),
                 wake_at: "2026-04-16T00:00:00Z".into(),
                 retry_count: 0,
@@ -316,7 +548,9 @@ impl HorizonDbRepository {
                 tenant_id: tenant_id.to_string(),
                 workflow_type: "DocumentAuditWorkflow".into(),
                 subject_id: "CNT-DSP-2026-0001".into(),
-                subject_label: "個別契約書 CNT-DSP-2026-0001 & 就業条件明示書 CNT-EMP-2026-0001 整合性監査".into(),
+                subject_label:
+                    "個別契約書 CNT-DSP-2026-0001 & 就業条件明示書 CNT-EMP-2026-0001 整合性監査"
+                        .into(),
                 current_state: "Verified_ZeroDiscrepancy".into(),
                 wake_at: "2026-05-01T00:00:00Z".into(),
                 retry_count: 0,
@@ -446,7 +680,8 @@ impl HorizonDbRepository {
                 wage_hourly_yen: 3350,
                 margin_ratio_pct: 30.2,
                 max_overtime_hours_month: 30.0,
-                safety_hygiene_terms: "VDT作業連続1時間につき10分小休止・メンタルヘルス窓口設置".into(),
+                safety_hygiene_terms: "VDT作業連続1時間につき10分小休止・メンタルヘルス窓口設置"
+                    .into(),
                 contract_status: "active".into(),
                 employment_contract_number: "CNT-EMP-2026-0001".into(),
                 conflict_date_notice_confirmed: true,
@@ -465,7 +700,8 @@ impl HorizonDbRepository {
                 wage_hourly_yen: 2100,
                 margin_ratio_pct: 32.3,
                 max_overtime_hours_month: 15.0,
-                safety_hygiene_terms: "OA機器作業衛生基準準拠・紹介予定派遣6ヶ月満了時直接採用審査".into(),
+                safety_hygiene_terms: "OA機器作業衛生基準準拠・紹介予定派遣6ヶ月満了時直接採用審査"
+                    .into(),
                 contract_status: "active".into(),
                 employment_contract_number: "CNT-EMP-2026-0002".into(),
                 conflict_date_notice_confirmed: true,
@@ -549,5 +785,53 @@ impl HorizonDbRepository {
             total_ap_gross_yen,
             gross_profit_yen: total_ar_subtotal - total_ap_gross_yen,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn production_mode_rejects_missing_db_and_disabled_tls() {
+        let unconfigured = HorizonDbRepository::with_connection_config(None, "require", false);
+        let res = unconfigured
+            .probe_readiness(ExecutionMode::Production)
+            .await;
+        assert_eq!(res, Err(HorizonDbError::NotConfigured));
+
+        let insecure_tls = HorizonDbRepository::with_connection_config(
+            Some("host=127.0.0.1 port=1 user=postgres dbname=postgres".to_string()),
+            "disable",
+            false,
+        );
+        let tls_res = insecure_tls
+            .probe_readiness(ExecutionMode::Production)
+            .await;
+        assert_eq!(
+            tls_res,
+            Err(HorizonDbError::TlsRequiredInProduction {
+                current_ssl_mode: "disable".to_string()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn unreachable_db_returns_connection_failed_error_never_fake_provisioned_string() {
+        let unreachable = HorizonDbRepository::with_connection_config(
+            Some(
+                "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1".to_string(),
+            ),
+            "require",
+            false,
+        );
+        let probe = unreachable.probe_readiness(ExecutionMode::Production).await;
+        assert!(matches!(probe, Err(HorizonDbError::ConnectionFailed(_))));
+
+        let wire_desc = unreachable
+            .describe_wire_state(ExecutionMode::Production)
+            .await;
+        assert!(wire_desc.starts_with("DISCONNECTED"));
+        assert!(!wire_desc.contains("Provisioned on Azure"));
     }
 }

@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
 use staff_matching_domain::{
-    EmploymentEvaluation, EmploymentRecord, IsolationMode, JobRequisition, OperatorWeights,
-    StaffEvidenceRecord, StaffProfile, TenantSummary, UnmaskedClassAPii, UnmaskedClassBPii,
-    WorksiteInfo, mandatory_azure_tags,
+    mandatory_azure_tags, EmploymentEvaluation, EmploymentRecord, IsolationMode, JobRequisition,
+    OperatorWeights, StaffEvidenceRecord, StaffProfile, TenantSummary, UnmaskedClassAPii,
+    UnmaskedClassBPii, WorksiteInfo,
 };
+use std::collections::BTreeMap;
 
 pub const TENANT_1_ID: &str = "11111111-1111-1111-1111-111111111111";
 pub const TENANT_2_ID: &str = "22222222-2222-2222-2222-222222222222";
@@ -703,46 +703,32 @@ fn build_distance_map(work_station: &StationSeed) -> BTreeMap<String, f64> {
     m
 }
 
-/// Expands `staff` and `jobs` so that EVERY one of the 5 tenants has exactly:
+/// Expands `staff` and `jobs` so that EVERY one of the 5 tenants has:
 /// - `STAFF_PER_TENANT` (500) realistic staff profiles
 /// - `JOBS_PER_TENANT` (1,000) realistic job requisitions
-/// while keeping all core verified seed IDs (`stf-1001`..`stf-1005-conflict`, `stf-2001`,
+///
+/// Keeps all core verified seed IDs (`stf-1001`..`stf-1005-conflict`, `stf-2001`,
 /// `job-3001`..`job-3004-prohibited`, `job-4001`) at the front of their respective tenants.
 pub fn expand_realistic_staff_and_jobs(
     mut staff: Vec<StaffProfile>,
     mut jobs: Vec<JobRequisition>,
 ) -> (Vec<StaffProfile>, Vec<JobRequisition>) {
     let tenant_configs: &[(&str, Option<&str>, &str, &[usize])] = &[
-        (
-            TENANT_1_ID,
-            None,
-            "TYO",
-            &[0, 1, 2, 3, 4, 5, 6, 9, 10, 11],
-        ),
+        (TENANT_1_ID, None, "TYO", &[0, 1, 2, 3, 4, 5, 6, 9, 10, 11]),
         (
             TENANT_2_ID,
             Some("stamp-jpe-01"),
             "MED",
             &[7, 8, 10, 3, 6, 1],
         ),
-        (
-            TENANT_3_ID,
-            None,
-            "MFG",
-            &[9, 10, 2, 0, 5, 3],
-        ),
+        (TENANT_3_ID, None, "MFG", &[9, 10, 2, 0, 5, 3]),
         (
             TENANT_4_ID,
             Some("stamp-jpe-02"),
             "DIG",
             &[11, 0, 1, 2, 3, 6],
         ),
-        (
-            TENANT_5_ID,
-            None,
-            "BPO",
-            &[4, 5, 6, 3, 1, 0],
-        ),
+        (TENANT_5_ID, None, "BPO", &[4, 5, 6, 3, 1, 0]),
     ];
 
     for (t_idx, &(tenant_id, stamp_id, code_prefix, preferred_occ_indices)) in
@@ -756,7 +742,8 @@ pub fn expand_realistic_staff_and_jobs(
             let occ_idx = preferred_occ_indices[(i + t_idx) % preferred_occ_indices.len()];
             let occ = &OCCUPATION_TEMPLATES[occ_idx];
             let station = &STATIONS[(i + t_idx * 2) % STATIONS.len()];
-            let (last_kanji, last_kana, last_masked) = LAST_NAMES[(i + t_idx * 3) % LAST_NAMES.len()];
+            let (last_kanji, last_kana, last_masked) =
+                LAST_NAMES[(i + t_idx * 3) % LAST_NAMES.len()];
             let (first_kanji, first_kana) = FIRST_NAMES[(i * 3 + t_idx + 1) % FIRST_NAMES.len()];
 
             let staff_id = format!("stf-{}-{:04}", t_idx + 1, 1000 + seq);
@@ -783,8 +770,8 @@ pub fn expand_realistic_staff_and_jobs(
                 }
             }
 
-            let desired_hourly_yen = (occ.base_hourly_yen.saturating_sub(150)
-                + ((i % 7) as u32) * 50) as i32;
+            let desired_hourly_yen =
+                (occ.base_hourly_yen.saturating_sub(150) + ((i % 7) as u32) * 50) as i32;
             let rating_score = ((430 + (i % 68)) as f64) / 100.0;
             let retention_rate_6m = ((84 + (i % 15)) as f64) / 100.0;
 
@@ -816,13 +803,31 @@ pub fn expand_realistic_staff_and_jobs(
                 unmasked_pii_class_b: Some(UnmaskedClassBPii {
                     legal_full_name: full_name,
                     legal_kana: full_kana,
-                    mobile_phone: format!("090-{:04}-{:04}", 2000 + (i % 7999), 1000 + ((i * 17) % 8999)),
-                    email: format!("staff.{}.{}@example.jp", code_prefix.to_lowercase(), 1000 + seq),
-                    address_line: format!("{}{}-{}-{}", station.address_prefix, (i % 5) + 1, (i % 12) + 1, (i % 20) + 1),
+                    mobile_phone: format!(
+                        "090-{:04}-{:04}",
+                        2000 + (i % 7999),
+                        1000 + ((i * 17) % 8999)
+                    ),
+                    email: format!(
+                        "staff.{}.{}@example.jp",
+                        code_prefix.to_lowercase(),
+                        1000 + seq
+                    ),
+                    address_line: format!(
+                        "{}{}-{}-{}",
+                        station.address_prefix,
+                        (i % 5) + 1,
+                        (i % 12) + 1,
+                        (i % 20) + 1
+                    ),
                 }),
                 unmasked_pii_class_a: Some(UnmaskedClassAPii {
                     my_number_last4: format!("****-****-{:04}", 1000 + ((i * 37) % 8999)),
-                    bank_account_summary: format!("みずほ銀行 {}支店 普通 ***{:04}", station.name, 1000 + ((i * 23) % 8999)),
+                    bank_account_summary: format!(
+                        "みずほ銀行 {}支店 普通 ***{:04}",
+                        station.name,
+                        1000 + ((i * 23) % 8999)
+                    ),
                     jit_ticket_verified: "REQUIRED".into(),
                 }),
                 home_station_code: station.code.to_string(),
@@ -972,7 +977,8 @@ pub fn expand_realistic_staff_and_jobs(
                     "月〜金 09:30–18:00（実働7.5時間・休憩60分 / 土日祝休み）".into()
                 },
                 contract_period: if business_type == "placement" {
-                    "2026-05-01 〜 2026-10-31（6ヶ月紹介予定派遣後、双方合意で正社員・常勤登用）".into()
+                    "2026-05-01 〜 2026-10-31（6ヶ月紹介予定派遣後、双方合意で正社員・常勤登用）"
+                        .into()
                 } else {
                     "2026-05-01 〜 2026-10-31（3ヶ月毎更新・長期予定）".into()
                 },
@@ -982,15 +988,25 @@ pub fn expand_realistic_staff_and_jobs(
                 worksite: WorksiteInfo {
                     site_name: site_name.to_string(),
                     area_label: station.area_label.to_string(),
-                    address: format!("{}{}-{}-1", station.address_prefix, (j % 4) + 1, (j % 9) + 1),
+                    address: format!(
+                        "{}{}-{}-1",
+                        station.address_prefix,
+                        (j % 4) + 1,
+                        (j % 9) + 1
+                    ),
                     walking_minutes: 3 + ((j % 6) as u32),
                     lat: station.lat,
                     lon: station.lon,
                     parking: "なし（公共交通機関通勤・交通費全額支給）".into(),
                     accessibility: "エレベーター・バリアフリー対応オフィス".into(),
-                    renewal_policy: "契約満了時の業務量・勤務評価により更新する場合があり得る（抵触日管理対象）".into(),
+                    renewal_policy:
+                        "契約満了時の業務量・勤務評価により更新する場合があり得る（抵触日管理対象）"
+                            .into(),
                     duties_change_scope: format!("{}における関連業務全般", occ.isco_label_ja),
-                    location_change_scope: format!("{}オフィスおよび会社が認めるリモート環境", station.name),
+                    location_change_scope: format!(
+                        "{}オフィスおよび会社が認めるリモート環境",
+                        station.name
+                    ),
                 },
             });
         }
