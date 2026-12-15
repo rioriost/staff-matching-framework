@@ -418,6 +418,65 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MatchResponse"
+  /api/v1/matching/feedback:
+    get:
+      operationId: listMatchingFeedback
+      summary: List operator matching feedback history (including natural-language notes and NLP-extracted 5-axis learning signals)
+      parameters:
+        - name: job_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: staff_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Recorded operator feedback entries
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: submitMatchingFeedback
+      summary: Submit operator matching verdict (ACCEPT / MODIFY / REJECT) with optional dropdown reason and natural-language feedback note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operator_id, proposal_id, verdict]
+              properties:
+                tenant_id: { type: string }
+                operator_id: { type: string }
+                proposal_id: { type: string }
+                job_id: { type: string }
+                staff_id: { type: string }
+                verdict: { type: string, enum: [ACCEPT, MODIFY, REJECT] }
+                reason_code:
+                  type: string
+                  enum:
+                    - NATURAL_LANGUAGE_AUTO
+                    - SKILL_MISMATCH
+                    - COMMUTE_TOO_FAR
+                    - TARIFF_GAP
+                    - CULTURE_FIT_HIGH
+                    - PRIOR_CLIENT_SUCCESS
+                    - RETENTION_RISK
+                note:
+                  type: string
+                  description: Free-text natural-language feedback analyzed across the 5 matching axes
+      responses:
+        "200":
+          description: Updated operator weights, NLP-extracted axis signals, and persisted feedback entry
+          content:
+            application/json:
+              schema:
+                type: object
   /api/v1/tenants/{tenant_id}/evaluations:
     post:
       operationId: submitOperatorEvaluation

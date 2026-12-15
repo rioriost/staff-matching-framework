@@ -25,6 +25,46 @@ pub fn compute_personalized_score(weights: &OperatorWeights, breakdown: &ScoreBr
     score.clamp(0.0, 1.0)
 }
 
+const AXIS_NAMES: [&str; 5] = [
+    "skill_similarity",
+    "graph_credential_fit",
+    "commute_ergonomics",
+    "tariff_margin_fit",
+    "predicted_retention",
+];
+
+const AXIS_LABELS_JA: [&str; 5] = [
+    "専門スキル・実務",
+    "資格・派遣先実績・社風",
+    "通勤経路・乗換負荷",
+    "希望時給・単価条件",
+    "定着予測・稼働負荷",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ClausePolarity {
+    Positive,
+    Concern,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedAxisSignal {
+    pub axis_index: usize,
+    pub axis_name: String,
+    pub axis_label_ja: String,
+    pub polarity: ClausePolarity,
+    pub matched_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NaturalLanguageFeedbackAnalysis {
+    pub sanitized_note: String,
+    pub pii_masked: bool,
+    pub signals: Vec<DetectedAxisSignal>,
+    pub extracted_tags: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedbackUpdateResult {
     pub previous_weights_bp: [u32; 5],
@@ -33,7 +73,478 @@ pub struct FeedbackUpdateResult {
     pub updated_score: f64,
     pub targeted_axis_index: usize,
     pub targeted_axis_name: String,
+    pub resolved_reason_code: FeedbackReasonCode,
+    pub sanitized_note: String,
+    pub extracted_axes: Vec<String>,
+    pub extracted_tags: Vec<String>,
     pub monotone_verified: bool,
+}
+
+/// Scrubs accidental raw PII (phone numbers, email addresses, 12-digit numbers) from free-text
+/// operator notes before persistence or analytics indexing.
+pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), false);
+    }
+
+    let mut masked = false;
+    let tokens: Vec<String> = trimmed
+        .split_whitespace()
+        .map(|tok| {
+            if tok.contains('@') && tok.contains('.') && tok.len() >= 5 {
+                masked = true;
+                return "[メールPIIマスク済]".to_string();
+            }
+            tok.to_string()
+        })
+        .collect();
+    let joined = tokens.join(" ");
+
+    // Mask hyphenated phone / MyNumber-like digit sequences (10-12 digits total)
+    let mut out = String::with_capacity(joined.len());
+    let chars: Vec<char> = joined.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            let mut digit_count = 0usize;
+            let mut hyphen_count = 0usize;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '-') {
+                if chars[i].is_ascii_digit() {
+                    digit_count += 1;
+                } else {
+                    hyphen_count += 1;
+                }
+                i += 1;
+            }
+            if (10..=13).contains(&digit_count) && hyphen_count <= 3 {
+                masked = true;
+                out.push_str("[番号PIIマスク済]");
+            } else {
+                for ch in &chars[start..i] {
+                    out.push(*ch);
+                }
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+
+    (out, masked)
+}
+
+fn detect_clause_polarity(clause: &str, default_verdict: FeedbackVerdict) -> ClausePolarity {
+    let concern_cues = [
+        "不足",
+        "不一致",
+        "弱い",
+        "未経験",
+        "浅い",
+        "遠い",
+        "長い",
+        "乗換",
+        "乗り換え",
+        "満員",
+        "負担",
+        "負荷",
+        "厳しい",
+        "難しい",
+        "乖離",
+        "超過",
+        "合わない",
+        "懸念",
+        "リスク",
+        "離職",
+        "交渉",
+        "見送り",
+        "不可",
+        "ネック",
+        "課題",
+        "時給差",
+        "単価差",
+        "希望時給が高",
+        "単価が高",
+        "希望額が高",
+        "残業が多",
+    ];
+    let positive_cues = [
+        "合致",
+        "十分",
+        "申し分",
+        "豊富",
+        "高評価",
+        "高い評価",
+        "即戦力",
+        "マッチ",
+        "良好",
+        "近い",
+        "駅近",
+        "安心",
+        "安定",
+        "問題なし",
+        "問題ない",
+        "クリア",
+        "満点",
+        "得意",
+        "強み",
+        "適任",
+        "最適",
+        "良い",
+        "スムーズ",
+        "予算内",
+        "好印象",
+    ];
+
+    let has_concern = concern_cues.iter().any(|k| clause.contains(k));
+    let has_positive = positive_cues.iter().any(|k| clause.contains(k));
+
+    if has_concern && !has_positive {
+        ClausePolarity::Concern
+    } else if has_positive && !has_concern {
+        ClausePolarity::Positive
+    } else {
+        match default_verdict {
+            FeedbackVerdict::Accept => ClausePolarity::Positive,
+            FeedbackVerdict::Modify | FeedbackVerdict::Reject => ClausePolarity::Concern,
+        }
+    }
+}
+
+/// Analyzes natural-language operator feedback in Japanese/English and extracts 5-axis signals
+/// (`[skill, graph, commute, tariff, retention]`) with clause-level polarity.
+pub fn analyze_natural_language_feedback(
+    note: &str,
+    verdict: FeedbackVerdict,
+) -> NaturalLanguageFeedbackAnalysis {
+    let (sanitized_note, pii_masked) = sanitize_operator_note(note);
+    if sanitized_note.is_empty() {
+        return NaturalLanguageFeedbackAnalysis {
+            sanitized_note,
+            pii_masked,
+            signals: Vec::new(),
+            extracted_tags: Vec::new(),
+        };
+    }
+
+    let axis_keywords: [&[&str]; 5] = [
+        &[
+            "スキル",
+            "技術",
+            "実務",
+            "経験",
+            "開発",
+            "言語",
+            "設計",
+            "要件",
+            "即戦力",
+            "未経験",
+            "習熟",
+            "フレームワーク",
+            "rust",
+            "python",
+            "typescript",
+            "java",
+            "sql",
+            "sap",
+            "経理",
+            "簿記",
+            "貿易",
+            "cad",
+            "看護",
+            "医療",
+            "インフラ",
+            "クラウド",
+            "azure",
+            "aws",
+        ],
+        &[
+            "資格",
+            "免許",
+            "認定",
+            "実績",
+            "派遣先",
+            "前職",
+            "同業",
+            "業界",
+            "職場",
+            "社風",
+            "カルチャー",
+            "チーム",
+            "コミュニケーション",
+            "人柄",
+            "協調",
+            "リーダー",
+            "リピート",
+            "指名",
+        ],
+        &[
+            "通勤",
+            "駅",
+            "路線",
+            "電車",
+            "満員",
+            "乗換",
+            "乗り換え",
+            "遠い",
+            "近い",
+            "自宅",
+            "エリア",
+            "徒歩",
+            "片道",
+            "所要時間",
+            "在宅",
+            "リモート",
+            "テレワーク",
+            "出社",
+            "アクセス",
+        ],
+        &[
+            "時給",
+            "単価",
+            "マージン",
+            "給与",
+            "賃金",
+            "予算",
+            "金額",
+            "コスト",
+            "請求",
+            "条件面",
+            "希望額",
+            "交渉",
+            "昇給",
+            "交通費",
+        ],
+        &[
+            "定着",
+            "残業",
+            "シフト",
+            "夜勤",
+            "休日",
+            "離職",
+            "長期",
+            "短期",
+            "継続",
+            "稼働",
+            "36協定",
+            "負荷",
+            "体調",
+            "家庭",
+            "育児",
+            "介護",
+            "時短",
+            "ワークライフ",
+            "勤怠",
+            "欠勤",
+            "安定",
+        ],
+    ];
+
+    // Normalize contrastive conjunctions into clause boundaries
+    let normalized = sanitized_note
+        .replace("が、", "｜")
+        .replace("だが", "｜")
+        .replace("けれど", "｜")
+        .replace("けど", "｜")
+        .replace("ものの", "｜")
+        .replace("一方", "｜")
+        .replace("ただし", "｜")
+        .replace("ただ、", "｜")
+        .replace("しかし", "｜")
+        .replace(['。', '\n', '／', '/'], "｜");
+
+    let mut per_axis: [Option<(ClausePolarity, Vec<String>)>; 5] = [None, None, None, None, None];
+
+    for raw_clause in normalized.split('｜') {
+        let clause = raw_clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        let lower = clause.to_lowercase();
+        let polarity = detect_clause_polarity(clause, verdict);
+
+        for (axis_idx, kw_list) in axis_keywords.iter().enumerate() {
+            let mut matched: Vec<String> = Vec::new();
+            for &kw in *kw_list {
+                if lower.contains(kw) && !matched.iter().any(|m| m == kw) {
+                    matched.push(kw.to_string());
+                }
+            }
+            if !matched.is_empty() {
+                match &mut per_axis[axis_idx] {
+                    Some((existing_pol, existing_terms)) => {
+                        // Concern takes precedence if mentioned again as a blocker
+                        if polarity == ClausePolarity::Concern {
+                            *existing_pol = ClausePolarity::Concern;
+                        }
+                        for term in matched {
+                            if !existing_terms.contains(&term) {
+                                existing_terms.push(term);
+                            }
+                        }
+                    }
+                    None => {
+                        per_axis[axis_idx] = Some((polarity, matched));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut signals = Vec::new();
+    let mut extracted_tags = Vec::new();
+    for (idx, slot) in per_axis.into_iter().enumerate() {
+        if let Some((polarity, matched_terms)) = slot {
+            let pol_ja = match polarity {
+                ClausePolarity::Positive => "高評価",
+                ClausePolarity::Concern => "要調整・懸念",
+            };
+            extracted_tags.push(format!("{}: {}", AXIS_LABELS_JA[idx], pol_ja));
+            signals.push(DetectedAxisSignal {
+                axis_index: idx,
+                axis_name: AXIS_NAMES[idx].to_string(),
+                axis_label_ja: AXIS_LABELS_JA[idx].to_string(),
+                polarity,
+                matched_terms,
+            });
+        }
+    }
+
+    NaturalLanguageFeedbackAnalysis {
+        sanitized_note,
+        pii_masked,
+        signals,
+        extracted_tags,
+    }
+}
+
+fn axis_to_reason_code(axis_idx: usize, verdict: FeedbackVerdict) -> FeedbackReasonCode {
+    match axis_idx {
+        0 => FeedbackReasonCode::SkillMismatch,
+        1 => match verdict {
+            FeedbackVerdict::Accept => FeedbackReasonCode::PriorClientSuccess,
+            FeedbackVerdict::Modify | FeedbackVerdict::Reject => FeedbackReasonCode::CultureFitHigh,
+        },
+        2 => FeedbackReasonCode::CommuteTooFar,
+        3 => FeedbackReasonCode::TariffGap,
+        _ => FeedbackReasonCode::RetentionRisk,
+    }
+}
+
+/// Maps a reason code + optional natural-language operator note to the 5 feature axes
+/// `[skill, graph, commute, tariff, retention]` and applies the Lean 4–verified weight update (`INV-LEARN-04`).
+pub fn apply_operator_feedback_with_note(
+    weights: &mut OperatorWeights,
+    verdict: FeedbackVerdict,
+    reason_code: FeedbackReasonCode,
+    note: &str,
+    step_bp: u32,
+    sample_breakdown: &ScoreBreakdown,
+) -> FeedbackUpdateResult {
+    let prev_weights = weights.weights_bp;
+    let prev_score = compute_personalized_score(weights, sample_breakdown);
+    let nl = analyze_natural_language_feedback(note, verdict);
+
+    let desired_polarity = match verdict {
+        FeedbackVerdict::Accept => ClausePolarity::Positive,
+        FeedbackVerdict::Modify | FeedbackVerdict::Reject => ClausePolarity::Concern,
+    };
+
+    let (axis_idx, resolved_reason_code) = match reason_code {
+        FeedbackReasonCode::SkillMismatch => (0, reason_code),
+        FeedbackReasonCode::CultureFitHigh | FeedbackReasonCode::PriorClientSuccess => {
+            (1, reason_code)
+        }
+        FeedbackReasonCode::CommuteTooFar => (2, reason_code),
+        FeedbackReasonCode::TariffGap => (3, reason_code),
+        FeedbackReasonCode::RetentionRisk => (4, reason_code),
+        FeedbackReasonCode::NaturalLanguageAuto => {
+            // Prefer first NL signal aligned with the verdict's polarity, else first NL signal,
+            // else fallback to strongest/weakest axis in `sample_breakdown`.
+            if let Some(sig) = nl
+                .signals
+                .iter()
+                .find(|s| s.polarity == desired_polarity)
+                .or_else(|| nl.signals.first())
+            {
+                (sig.axis_index, axis_to_reason_code(sig.axis_index, verdict))
+            } else {
+                let feats = sample_breakdown.as_array();
+                let fallback_idx = match verdict {
+                    FeedbackVerdict::Accept => feats
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0),
+                    FeedbackVerdict::Modify | FeedbackVerdict::Reject => feats
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0),
+                };
+                (fallback_idx, axis_to_reason_code(fallback_idx, verdict))
+            }
+        }
+    };
+
+    let axis_name = AXIS_NAMES[axis_idx];
+    weights.weights_bp[axis_idx] = update_weight_bp(weights.weights_bp[axis_idx], verdict, step_bp);
+
+    let mut extracted_axes = vec![format!(
+        "{} ({}→{}bp)",
+        axis_name, prev_weights[axis_idx], weights.weights_bp[axis_idx]
+    )];
+
+    // Apply proportional secondary updates for additional axes detected in the natural-language note
+    let secondary_step = (step_bp / 2).max(40);
+    for sig in &nl.signals {
+        if sig.axis_index == axis_idx {
+            continue;
+        }
+        let sec_verdict = match sig.polarity {
+            ClausePolarity::Positive => FeedbackVerdict::Accept,
+            ClausePolarity::Concern => match verdict {
+                FeedbackVerdict::Reject => FeedbackVerdict::Reject,
+                _ => FeedbackVerdict::Modify,
+            },
+        };
+        let before = weights.weights_bp[sig.axis_index];
+        let after = update_weight_bp(before, sec_verdict, secondary_step);
+        weights.weights_bp[sig.axis_index] = after;
+        extracted_axes.push(format!("{} ({}→{}bp)", sig.axis_name, before, after));
+    }
+
+    weights.feedback_count += 1;
+
+    let updated_score = compute_personalized_score(weights, sample_breakdown);
+    let monotone_verified = match verdict {
+        FeedbackVerdict::Accept => weights.weights_bp[axis_idx] >= prev_weights[axis_idx],
+        FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
+            weights.weights_bp[axis_idx] <= prev_weights[axis_idx]
+        }
+    };
+
+    let mut extracted_tags = nl.extracted_tags;
+    if extracted_tags.is_empty() {
+        extracted_tags.push(format!("主評価軸: {}", AXIS_LABELS_JA[axis_idx]));
+    }
+
+    FeedbackUpdateResult {
+        previous_weights_bp: prev_weights,
+        updated_weights_bp: weights.weights_bp,
+        previous_score: prev_score,
+        updated_score,
+        targeted_axis_index: axis_idx,
+        targeted_axis_name: axis_name.to_string(),
+        resolved_reason_code,
+        sanitized_note: nl.sanitized_note,
+        extracted_axes,
+        extracted_tags,
+        monotone_verified,
+    }
 }
 
 /// Maps a reason code to the primary feature axis in `[skill, graph, commute, tariff, retention]`
@@ -45,39 +556,7 @@ pub fn apply_operator_feedback(
     step_bp: u32,
     sample_breakdown: &ScoreBreakdown,
 ) -> FeedbackUpdateResult {
-    let prev_weights = weights.weights_bp;
-    let prev_score = compute_personalized_score(weights, sample_breakdown);
-
-    let (axis_idx, axis_name) = match reason_code {
-        FeedbackReasonCode::SkillMismatch => (0, "skill_similarity"),
-        FeedbackReasonCode::CultureFitHigh | FeedbackReasonCode::PriorClientSuccess => {
-            (1, "graph_credential_fit")
-        }
-        FeedbackReasonCode::CommuteTooFar => (2, "commute_ergonomics"),
-        FeedbackReasonCode::TariffGap => (3, "tariff_margin_fit"),
-        FeedbackReasonCode::RetentionRisk => (4, "predicted_retention"),
-    };
-
-    weights.weights_bp[axis_idx] = update_weight_bp(weights.weights_bp[axis_idx], verdict, step_bp);
-    weights.feedback_count += 1;
-
-    let updated_score = compute_personalized_score(weights, sample_breakdown);
-    let monotone_verified = match verdict {
-        FeedbackVerdict::Accept => weights.weights_bp[axis_idx] >= prev_weights[axis_idx],
-        FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
-            weights.weights_bp[axis_idx] <= prev_weights[axis_idx]
-        }
-    };
-
-    FeedbackUpdateResult {
-        previous_weights_bp: prev_weights,
-        updated_weights_bp: weights.weights_bp,
-        previous_score: prev_score,
-        updated_score,
-        targeted_axis_index: axis_idx,
-        targeted_axis_name: axis_name.to_string(),
-        monotone_verified,
-    }
+    apply_operator_feedback_with_note(weights, verdict, reason_code, "", step_bp, sample_breakdown)
 }
 
 /// Exact Lean 4 fixed-point functions from `LaborLawAndMatching.lean` (`INV-LEARN-04`).
@@ -179,6 +658,58 @@ mod tests {
         assert_eq!(res_reject.updated_weights_bp[2], 1300);
     }
 
+    #[test]
+    fn natural_language_feedback_extracts_multi_axis_signals_and_masks_pii() {
+        let mut weights = OperatorWeights::default_for(
+            "11111111-1111-1111-1111-111111111111",
+            "op-a",
+            "佐藤 美咲",
+            94.2,
+        );
+        let sample = ScoreBreakdown {
+            skill_similarity: 0.94,
+            graph_credential_fit: 0.88,
+            commute_ergonomics: 0.62,
+            tariff_margin_fit: 0.68,
+            predicted_retention: 0.90,
+        };
+
+        // Contrastive Japanese feedback: positive on Rust/Azure skill, concern on commute & hourly pay,
+        // plus accidental raw phone/email that must be scrubbed.
+        let note = "RustとAzureの実務経験は申し分ないが、渋谷まで乗換2回で通勤時間が長く希望時給3400円も予算超過。連絡先 090-3812-5678 taro@example.jp";
+        let res = apply_operator_feedback_with_note(
+            &mut weights,
+            FeedbackVerdict::Modify,
+            FeedbackReasonCode::NaturalLanguageAuto,
+            note,
+            180,
+            &sample,
+        );
+
+        assert!(res.monotone_verified);
+        // Commute or tariff concern inferred automatically as primary axis
+        assert!(
+            res.targeted_axis_index == 2 || res.targeted_axis_index == 3,
+            "expected commute (2) or tariff (3) as primary concern axis, got {}",
+            res.targeted_axis_index
+        );
+        // Skill axis (0) received positive secondary reinforcement (> 1500)
+        assert!(
+            res.updated_weights_bp[0] > 1500,
+            "expected skill axis to increase from positive clause, got {}",
+            res.updated_weights_bp[0]
+        );
+        // Commute (2) and tariff (3) both decreased (< 1500)
+        assert!(res.updated_weights_bp[2] < 1500);
+        assert!(res.updated_weights_bp[3] < 1500);
+        // Accidental phone & email masked while 3400円 and 2回 remain intact
+        assert!(!res.sanitized_note.contains("090-3812-5678"));
+        assert!(!res.sanitized_note.contains("taro@example.jp"));
+        assert!(res.sanitized_note.contains("3400円"));
+        assert!(res.sanitized_note.contains("乗換2回"));
+        assert!(res.extracted_tags.len() >= 3);
+    }
+
     mod proptests {
         use super::*;
         use proptest::prelude::*;
@@ -217,6 +748,51 @@ mod tests {
                 prop_assert!(w_accept >= current_bp);
                 prop_assert!(w_modify <= current_bp);
                 prop_assert!(w_reject <= w_modify);
+            }
+
+            #[test]
+            fn prop_natural_language_feedback_preserves_bounds_and_primary_monotonicity(
+                w0 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                w1 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                w2 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                w3 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                w4 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
+                step_bp in 40u32..=600,
+                verdict_idx in 0usize..3,
+                note in ".*",
+            ) {
+                let mut weights = OperatorWeights {
+                    tenant_id: "11111111-1111-1111-1111-111111111111".into(),
+                    operator_id: "op-prop".into(),
+                    operator_name: "Prop Operator".into(),
+                    weights_bp: [w0, w1, w2, w3, w4],
+                    feedback_count: 0,
+                    historical_6m_retention_pct: 90.0,
+                };
+                let verdict = match verdict_idx {
+                    0 => FeedbackVerdict::Accept,
+                    1 => FeedbackVerdict::Modify,
+                    _ => FeedbackVerdict::Reject,
+                };
+                let sample = ScoreBreakdown {
+                    skill_similarity: 0.85,
+                    graph_credential_fit: 0.80,
+                    commute_ergonomics: 0.75,
+                    tariff_margin_fit: 0.70,
+                    predicted_retention: 0.90,
+                };
+                let res = apply_operator_feedback_with_note(
+                    &mut weights,
+                    verdict,
+                    FeedbackReasonCode::NaturalLanguageAuto,
+                    &note,
+                    step_bp,
+                    &sample,
+                );
+                prop_assert!(res.monotone_verified);
+                for w in res.updated_weights_bp {
+                    prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w));
+                }
             }
         }
     }

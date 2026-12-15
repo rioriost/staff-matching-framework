@@ -23,7 +23,7 @@ use staff_matching_domain::{
     JobCandidateEvaluation, JobRequisition, OperatorFeedbackEntry, OperatorWeights, PiiClass,
     StaffEvidenceRecord, StaffProfile, TenantSummary,
 };
-use staff_matching_feedback_learning::{apply_operator_feedback, FeedbackUpdateResult};
+use staff_matching_feedback_learning::{apply_operator_feedback_with_note, FeedbackUpdateResult};
 use staff_matching_security_guard::{
     build_tenant_stack_plan, evaluate_pii_access, AccessContext, AuditChainRecord, AuditLedger,
     TenantStackCommandPlan, VelocityLimiter,
@@ -1503,6 +1503,10 @@ async fn list_feedback_handler(
     })))
 }
 
+fn default_feedback_reason_code() -> FeedbackReasonCode {
+    FeedbackReasonCode::NaturalLanguageAuto
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SubmitFeedbackRequest {
     pub tenant_id: Option<String>,
@@ -1511,6 +1515,7 @@ pub struct SubmitFeedbackRequest {
     pub job_id: Option<String>,
     pub staff_id: Option<String>,
     pub verdict: FeedbackVerdict,
+    #[serde(default = "default_feedback_reason_code")]
     pub reason_code: FeedbackReasonCode,
     pub note: Option<String>,
 }
@@ -1562,15 +1567,31 @@ async fn submit_feedback_handler(
         },
     };
 
+    let raw_note = req.note.as_deref().unwrap_or("");
     let mut guard = state.operator_weights.write().expect("op write lock");
     let entry = guard.entry(req.operator_id.clone()).or_insert_with(|| {
         OperatorWeights::default_for(&caller_tenant, &req.operator_id, &req.operator_id, 90.0)
     });
 
-    let update_res: FeedbackUpdateResult =
-        apply_operator_feedback(entry, req.verdict, req.reason_code, 180, &actual_breakdown);
+    let update_res: FeedbackUpdateResult = apply_operator_feedback_with_note(
+        entry,
+        req.verdict,
+        req.reason_code,
+        raw_note,
+        180,
+        &actual_breakdown,
+    );
     let updated_op = entry.clone();
     drop(guard);
+
+    let resolved_reason_str = serde_json::to_value(update_res.resolved_reason_code)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "NATURAL_LANGUAGE_AUTO".to_string());
+    let verdict_str = serde_json::to_value(req.verdict)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| format!("{:?}", req.verdict).to_uppercase());
 
     let mut fb_guard = state.feedback_history.write().expect("feedback write lock");
     let fb_entry = OperatorFeedbackEntry {
@@ -1586,10 +1607,12 @@ async fn submit_feedback_handler(
             .unwrap_or_else(|| "stf-1001".to_string()),
         operator_id: req.operator_id.clone(),
         operator_name: updated_op.operator_name.clone(),
-        verdict: format!("{:?}", req.verdict).to_uppercase(),
-        reason_code: format!("{:?}", req.reason_code).to_uppercase(),
-        note: req.note.clone().unwrap_or_default(),
-        created_at: "2026-04-15T12:30:00Z".into(),
+        verdict: verdict_str,
+        reason_code: resolved_reason_str.clone(),
+        note: update_res.sanitized_note.clone(),
+        extracted_axes: update_res.extracted_axes.clone(),
+        extracted_tags: update_res.extracted_tags.clone(),
+        created_at: chrono::Utc::now().to_rfc3339(),
     };
     fb_guard.insert(0, fb_entry.clone());
     drop(fb_guard);
@@ -1598,8 +1621,8 @@ async fn submit_feedback_handler(
         "proposal_id": req.proposal_id,
         "operator_id": req.operator_id,
         "verdict": req.verdict,
-        "reason_code": req.reason_code,
-        "note": req.note,
+        "reason_code": resolved_reason_str,
+        "note": update_res.sanitized_note,
         "feedback_entry": fb_entry,
         "learning_result": update_res,
         "operator_weights": updated_op,
@@ -2522,5 +2545,136 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(valid_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn natural_language_feedback_updates_multi_axis_weights_and_reranks_for_same_operator() {
+        let app = build_app(AppState::new_seeded());
+
+        // 1. Check baseline score of stf-1002 on job-3001 for op-a and op-b
+        let before_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs/job-3001/candidates?operator_id=op-a")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(before_res.status(), StatusCode::OK);
+        let before_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(before_res.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let stf1002_before = before_json["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["staff_id"] == "stf-1002")
+            .unwrap()["final_score"]
+            .as_f64()
+            .unwrap();
+
+        // 2. Submit natural-language REJECT feedback without hardcoding a legacy reason_code
+        let fb_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/matching/feedback")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{
+                            "operator_id": "op-a",
+                            "proposal_id": "prop-JOB-TYO-3001-STF-TYO-1002",
+                            "job_id": "job-3001",
+                            "staff_id": "stf-1002",
+                            "verdict": "REJECT",
+                            "reason_code": "NATURAL_LANGUAGE_AUTO",
+                            "note": "スキル経験は十分だが、自宅駅から東京駅まで乗換負担が大きく希望時給も予算と乖離しているため見送り"
+                        }"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fb_res.status(), StatusCode::OK);
+        let fb_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(fb_res.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(fb_json["learning_result"]["monotone_verified"], true);
+        assert!(
+            fb_json["feedback_entry"]["extracted_tags"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
+        assert_eq!(fb_json["feedback_entry"]["staff_id"], "stf-1002");
+
+        // 3. Re-evaluate candidates for op-a: stf-1002 score drops and natural-language note appears in reasons & feedback_history
+        let after_opa_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs/job-3001/candidates?operator_id=op-a")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let after_opa_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(after_opa_res.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let stf1002_after_opa = after_opa_json["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["staff_id"] == "stf-1002")
+            .unwrap();
+        assert!(
+            stf1002_after_opa["final_score"].as_f64().unwrap() < stf1002_before,
+            "REJECT feedback by op-a must lower stf-1002 final_score for op-a"
+        );
+        assert!(serde_json::to_string(&stf1002_after_opa["reasons"])
+            .unwrap()
+            .contains("乗換負担が大きく"));
+        assert_eq!(
+            stf1002_after_opa["feedback_history"][0]["verdict"],
+            "REJECT"
+        );
+
+        // 4. Verify op-b's direct pair delta is isolated from op-a's REJECT
+        let after_opb_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs/job-3001/candidates?operator_id=op-b")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let after_opb_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(after_opb_res.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let stf1002_after_opb = after_opb_json["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["staff_id"] == "stf-1002")
+            .unwrap();
+        assert!(
+            stf1002_after_opb["final_score"].as_f64().unwrap()
+                > stf1002_after_opa["final_score"].as_f64().unwrap()
+        );
     }
 }

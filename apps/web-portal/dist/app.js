@@ -19,6 +19,8 @@ const state = {
   lastSummary: null,
   selectedCandidateStaffId: null,
   pinnedByJob: {},
+  feedbackDrafts: {},
+  deepDiveReqSeq: 0,
   recalcCount: 0,
 };
 
@@ -35,6 +37,150 @@ const SHORT_AXIS_LABELS = ["スキル", "資格・実績", "通勤利便", "単�
 function setToast(msg) {
   const el = document.getElementById("status-toast");
   if (el) el.textContent = msg;
+}
+
+function escapeHtml(raw) {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatFeedbackVerdictMeta(verdict) {
+  switch (String(verdict || "").toUpperCase()) {
+    case "ACCEPT":
+      return { label: "👍 妥当", bg: "#dcfce7", color: "#166534" };
+    case "MODIFY":
+      return { label: "✏️ 調整", bg: "#fef3c7", color: "#92400e" };
+    case "REJECT":
+      return { label: "👎 見送り", bg: "#ffe4e6", color: "#be123c" };
+    default:
+      return { label: String(verdict || "評価済"), bg: "#e2e8f0", color: "#334155" };
+  }
+}
+
+function formatReasonCodeJa(code) {
+  const map = {
+    NATURAL_LANGUAGE_AUTO: "自然文から評価軸を自動解析",
+    PRIOR_CLIENT_SUCCESS: "経験・資格・過去実績が合致",
+    CULTURE_FIT_HIGH: "職場適性・チーム相性",
+    COMMUTE_TOO_FAR: "通勤距離・乗換負担",
+    SKILL_MISMATCH: "スキル要件の過不足",
+    TARIFF_GAP: "希望時給・単価差",
+    RETENTION_RISK: "勤務条件・残業・定着懸念",
+  };
+  return map[code] || code || "総合評価";
+}
+
+function renderFeedbackHistoryStrip(feedbackHistory) {
+  if (!Array.isArray(feedbackHistory) || feedbackHistory.length === 0) {
+    return "";
+  }
+  const latest = feedbackHistory[0];
+  const meta = formatFeedbackVerdictMeta(latest.verdict);
+  const tags = Array.isArray(latest.extracted_tags) ? latest.extracted_tags : [];
+  const tagsHtml =
+    tags.length > 0
+      ? `<div>${tags.map((t) => `<span class="feedback-tag-pill">${escapeHtml(t)}</span>`).join("")}</div>`
+      : "";
+  const noteHtml = latest.note
+    ? `<div style="margin-top:3px;color:#0f172a">💬 「${escapeHtml(latest.note)}」</div>`
+    : "";
+  const countBadge =
+    feedbackHistory.length > 1 ? ` <span style="color:#64748b;font-size:11px">(他${feedbackHistory.length - 1}件の履歴)</span>` : "";
+
+  return `
+    <div class="feedback-history-strip">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+        <div>
+          <span class="badge" style="background:${meta.bg};color:${meta.color}">${meta.label}</span>
+          <strong style="margin-left:4px">${escapeHtml(latest.operator_name || latest.operator_id)}</strong>
+          <span style="color:#475569;font-size:11.5px;margin-left:4px">（${escapeHtml(formatReasonCodeJa(latest.reason_code))}）</span>${countBadge}
+        </div>
+      </div>
+      ${noteHtml}
+      ${tagsHtml}
+    </div>
+  `;
+}
+
+function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
+  const draftKey = `${job.job_id}::${c.staff_id}`;
+  const draft = state.feedbackDrafts[draftKey] || {
+    reasonCode: "NATURAL_LANGUAGE_AUTO",
+    note: "",
+  };
+  const sel = (val) => (draft.reasonCode === val ? "selected" : "");
+
+  const pinLabel = demoMode
+    ? c.pinned
+      ? "📌 ピン留め解除"
+      : "📌 優先ピン留め"
+    : c.pinned
+    ? "📌 ピン留め解除"
+    : "📌 ピン留め";
+
+  const inspectLabel = demoMode
+    ? isSelected
+      ? "✅ 右ペインに詳細表示中"
+      : "🔍 通勤経路・履歴・紹介手続を右ペインに表示"
+    : isSelected
+    ? "✅ 選択中（右ペイン表示中）"
+    : "📋 詳細・通勤経路・紹介手続";
+
+  return `
+    <div class="feedback-bar">
+      <div class="feedback-card-actions-row">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn btn-secondary btn-pin-cand" data-staff="${c.staff_id}">
+            ${pinLabel}
+          </button>
+          <button type="button" class="btn btn-secondary btn-inspect-cand ${isSelected ? "active" : ""}" data-staff="${c.staff_id}">
+            ${inspectLabel}
+          </button>
+        </div>
+        <span style="font-size:11.5px;color:${isSelected ? "#1d4ed8" : "#64748b"};font-weight:${isSelected ? "700" : "500"}">
+          ${isSelected ? "● 選択中カード" : "カードをクリックして選択"}
+        </span>
+      </div>
+
+      <div class="feedback-nl-composer">
+        <div class="feedback-nl-label-row">
+          <span>✍️ オペレーター評価コメント（自然文フィードバック・複数軸学習対応）</span>
+          ${
+            demoMode
+              ? `<span style="font-weight:500;color:#64748b">自由記述から5軸シグナルを抽出し次回採点へ反映</span>`
+              : ""
+          }
+        </div>
+        <textarea
+          class="feedback-note-input"
+          rows="2"
+          data-staff="${c.staff_id}"
+          aria-label="自然文フィードバック入力"
+          placeholder="自然文で妥当性・懸念点・条件交渉メモを入力（例：実務スキルは申し分ないが渋谷まで乗換2回で通勤負荷あり／時給+150円交渉で提案可）"
+        >${escapeHtml(draft.note)}</textarea>
+        <div class="feedback-submit-row">
+          <select class="reason-select" data-staff="${c.staff_id}" aria-label="評価理由コード">
+            <option value="NATURAL_LANGUAGE_AUTO" ${sel("NATURAL_LANGUAGE_AUTO")}>🤖 自然文から評価軸を自動解析（自由記述優先）</option>
+            <option value="PRIOR_CLIENT_SUCCESS" ${sel("PRIOR_CLIENT_SUCCESS")}>経験・資格・過去実績が合致</option>
+            <option value="CULTURE_FIT_HIGH" ${sel("CULTURE_FIT_HIGH")}>職場適性・チーム相性が良好</option>
+            <option value="COMMUTE_TOO_FAR" ${sel("COMMUTE_TOO_FAR")}>通勤時間・乗換負担の懸念</option>
+            <option value="SKILL_MISMATCH" ${sel("SKILL_MISMATCH")}>スキル要件の過不足</option>
+            <option value="TARIFF_GAP" ${sel("TARIFF_GAP")}>希望時給・請求単価の乖離</option>
+            <option value="RETENTION_RISK" ${sel("RETENTION_RISK")}>勤務条件・残業・定着懸念</option>
+          </select>
+          <div class="feedback-verdict-btns">
+            <button type="button" class="btn btn-accept fb-btn" data-verdict="ACCEPT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">${demoMode ? "👍 妥当・採用" : "👍 妥当"}</button>
+            <button type="button" class="btn btn-modify fb-btn" data-verdict="MODIFY" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">${demoMode ? "✏️ 条件調整" : "✏️ 調整"}</button>
+            <button type="button" class="btn btn-reject fb-btn" data-verdict="REJECT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">👎 見送り</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function formatSkillList(skills, fallback = "指定なし") {
@@ -544,6 +690,26 @@ async function loadSelectedJobCandidates(jobId, opts = {}) {
   ) {
     const firstCand = candidates.find((c) => c.eligible) || candidates[0];
     state.selectedCandidateStaffId = firstCand ? firstCand.staff_id : null;
+  } else if (opts.afterFeedbackVerdict === "REJECT") {
+    const pageStart = state.candidatePage * state.candidatePageSize;
+    const pageSlice = candidates.slice(pageStart, pageStart + state.candidatePageSize);
+    if (
+      pageSlice.length > 0 &&
+      !pageSlice.some((c) => c.staff_id === state.selectedCandidateStaffId)
+    ) {
+      const nextCand = pageSlice.find((c) => c.eligible) || pageSlice[0];
+      if (nextCand) {
+        state.selectedCandidateStaffId = nextCand.staff_id;
+      }
+    }
+  } else if (
+    opts.afterFeedbackVerdict === "ACCEPT" ||
+    opts.afterFeedbackVerdict === "MODIFY"
+  ) {
+    const idx = candidates.findIndex((c) => c.staff_id === state.selectedCandidateStaffId);
+    if (idx >= 0) {
+      state.candidatePage = Math.floor(idx / state.candidatePageSize);
+    }
   }
 
   renderSelectedJobBanner(job);
@@ -949,6 +1115,9 @@ function renderCandidateCards(job, candidates, globalMcmf) {
           class="proposal-card ${isSelected ? "selected-candidate" : ""} ${
             c.pinned ? "pinned-candidate" : ""
           } ${!c.eligible ? "ineligible-candidate" : ""}"
+          role="option"
+          tabindex="0"
+          aria-selected="${isSelected ? "true" : "false"}"
           data-proposal-id="${c.proposal_id}"
           data-staff-id="${c.staff_id}"
         >
@@ -987,28 +1156,8 @@ function renderCandidateCards(job, candidates, globalMcmf) {
               : ""
           }
 
-          <div class="feedback-bar" style="justify-content:space-between">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <button type="button" class="btn btn-secondary btn-pin-cand" data-staff="${c.staff_id}">
-                ${c.pinned ? "📌 ピン留め解除" : "📌 ピン留め"}
-              </button>
-              <button type="button" class="btn btn-secondary btn-inspect-cand ${isSelected ? "active" : ""}" data-staff="${c.staff_id}">
-                📋 詳細・通勤経路・紹介手続
-              </button>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <select class="reason-select" aria-label="評価理由コード">
-                <option value="PRIOR_CLIENT_SUCCESS">経験・資格が合致</option>
-                <option value="COMMUTE_TOO_FAR">通勤時間が長い</option>
-                <option value="SKILL_MISMATCH">スキル要件の過不足</option>
-                <option value="TARIFF_GAP">希望時給の乖離</option>
-                <option value="RETENTION_RISK">勤務条件・残業懸念</option>
-              </select>
-              <button type="button" class="btn btn-accept fb-btn" data-verdict="ACCEPT" data-prop="${c.proposal_id}">👍 妥当</button>
-              <button type="button" class="btn btn-modify fb-btn" data-verdict="MODIFY" data-prop="${c.proposal_id}">✏️ 調整</button>
-              <button type="button" class="btn btn-reject fb-btn" data-verdict="REJECT" data-prop="${c.proposal_id}">👎 見送り</button>
-            </div>
-          </div>
+          ${renderFeedbackHistoryStrip(c.feedback_history)}
+          ${renderFeedbackComposerHtml(job, c, isSelected, false)}
         </article>
         `;
       }
@@ -1018,6 +1167,9 @@ function renderCandidateCards(job, candidates, globalMcmf) {
         class="proposal-card ${isSelected ? "selected-candidate" : ""} ${
           c.pinned ? "pinned-candidate" : ""
         } ${!c.eligible ? "ineligible-candidate" : ""}"
+        role="option"
+        tabindex="0"
+        aria-selected="${isSelected ? "true" : "false"}"
         data-proposal-id="${c.proposal_id}"
         data-staff-id="${c.staff_id}"
       >
@@ -1070,28 +1222,8 @@ function renderCandidateCards(job, candidates, globalMcmf) {
           ${(c.applied_plugins || []).map((pl) => `<span class="comp-tag">🧩 Wasm: ${pl}</span>`).join("")}
         </div>
 
-        <div class="feedback-bar" style="justify-content:space-between">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="btn btn-secondary btn-pin-cand" data-staff="${c.staff_id}">
-              ${c.pinned ? "📌 ピン留め解除" : "📌 優先ピン留め"}
-            </button>
-            <button type="button" class="btn btn-secondary btn-inspect-cand ${isSelected ? "active" : ""}" data-staff="${c.staff_id}">
-              🔍 通勤経路・履歴・紹介手続を右ペインに表示
-            </button>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            <select class="reason-select" aria-label="評価理由コード">
-              <option value="PRIOR_CLIENT_SUCCESS">過去派遣先・資格高評価 (グラフ重み強化)</option>
-              <option value="COMMUTE_TOO_FAR">通勤距離・路線負担懸念 (通勤重み調整)</option>
-              <option value="SKILL_MISMATCH">実務スキル要件の過不足 (スキル重み調整)</option>
-              <option value="TARIFF_GAP">希望時給・請求単価ギャップ (単価重み調整)</option>
-              <option value="RETENTION_RISK">長期定着リスク・残業負荷懸念 (定着重み調整)</option>
-            </select>
-            <button type="button" class="btn btn-accept fb-btn" data-verdict="ACCEPT" data-prop="${c.proposal_id}">👍 妥当・採用</button>
-            <button type="button" class="btn btn-modify fb-btn" data-verdict="MODIFY" data-prop="${c.proposal_id}">✏️ 条件調整</button>
-            <button type="button" class="btn btn-reject fb-btn" data-verdict="REJECT" data-prop="${c.proposal_id}">👎 見送り</button>
-          </div>
-        </div>
+        ${renderFeedbackHistoryStrip(c.feedback_history)}
+        ${renderFeedbackComposerHtml(job, c, isSelected, true)}
       </article>
     `;
     })
@@ -1154,8 +1286,106 @@ function renderCandidateCards(job, candidates, globalMcmf) {
     }
   });
 
+  // Helper to update card selection highlight in-place without losing input focus
+  const syncCardSelectionInPlace = (nextStaffId) => {
+    propContainer.querySelectorAll(".proposal-card").forEach((cardEl) => {
+      const sid = cardEl.getAttribute("data-staff-id");
+      const active = sid === nextStaffId;
+      if (active) {
+        cardEl.classList.add("selected-candidate");
+      } else {
+        cardEl.classList.remove("selected-candidate");
+      }
+      cardEl.setAttribute("aria-selected", active ? "true" : "false");
+      const inspectBtn = cardEl.querySelector(".btn-inspect-cand");
+      if (inspectBtn) {
+        if (active) inspectBtn.classList.add("active");
+        else inspectBtn.classList.remove("active");
+      }
+    });
+  };
+
+  propContainer.querySelectorAll(".proposal-card").forEach((card) => {
+    card.addEventListener("click", async (ev) => {
+      if (
+        ev &&
+        ev.target &&
+        typeof ev.target.closest === "function" &&
+        ev.target.closest("button, select, input, textarea, label, a")
+      ) {
+        return;
+      }
+      const staffId = card.getAttribute("data-staff-id");
+      if (staffId) {
+        await selectCandidateForDeepDive(staffId);
+      }
+    });
+
+    card.addEventListener("keydown", async (ev) => {
+      if (ev.target !== card) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        const staffId = card.getAttribute("data-staff-id");
+        if (staffId) {
+          await selectCandidateForDeepDive(staffId);
+        }
+      }
+    });
+  });
+
+  propContainer.querySelectorAll(".feedback-note-input").forEach((textarea) => {
+    textarea.addEventListener("input", (ev) => {
+      const staffId = ev.currentTarget.getAttribute("data-staff");
+      if (!staffId) return;
+      const draftKey = `${job.job_id}::${staffId}`;
+      const existing = state.feedbackDrafts[draftKey] || {
+        reasonCode: "NATURAL_LANGUAGE_AUTO",
+        note: "",
+      };
+      state.feedbackDrafts[draftKey] = {
+        ...existing,
+        note: ev.currentTarget.value,
+      };
+    });
+    textarea.addEventListener("focus", async (ev) => {
+      const staffId = ev.currentTarget.getAttribute("data-staff");
+      if (staffId && state.selectedCandidateStaffId !== staffId) {
+        state.selectedCandidateStaffId = staffId;
+        syncCardSelectionInPlace(staffId);
+        renderCandidateRadarChart(state.jobCandidates);
+        await renderCandidateDeepDive(job, staffId);
+      }
+    });
+  });
+
+  propContainer.querySelectorAll(".reason-select").forEach((selEl) => {
+    selEl.addEventListener("change", (ev) => {
+      const staffId = ev.currentTarget.getAttribute("data-staff");
+      if (!staffId) return;
+      const draftKey = `${job.job_id}::${staffId}`;
+      const existing = state.feedbackDrafts[draftKey] || {
+        reasonCode: "NATURAL_LANGUAGE_AUTO",
+        note: "",
+      };
+      state.feedbackDrafts[draftKey] = {
+        ...existing,
+        reasonCode: ev.currentTarget.value,
+      };
+    });
+    selEl.addEventListener("focus", async (ev) => {
+      const staffId = ev.currentTarget.getAttribute("data-staff");
+      if (staffId && state.selectedCandidateStaffId !== staffId) {
+        state.selectedCandidateStaffId = staffId;
+        syncCardSelectionInPlace(staffId);
+        renderCandidateRadarChart(state.jobCandidates);
+        await renderCandidateDeepDive(job, staffId);
+      }
+    });
+  });
+
   propContainer.querySelectorAll(".btn-pin-cand").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
       const staffId = ev.currentTarget.getAttribute("data-staff");
       await togglePinCandidate(job.job_id, staffId);
     });
@@ -1163,6 +1393,7 @@ function renderCandidateCards(job, candidates, globalMcmf) {
 
   propContainer.querySelectorAll(".btn-inspect-cand").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
       const staffId = ev.currentTarget.getAttribute("data-staff");
       await selectCandidateForDeepDive(staffId);
     });
@@ -1170,12 +1401,18 @@ function renderCandidateCards(job, candidates, globalMcmf) {
 
   propContainer.querySelectorAll(".fb-btn").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
       const target = ev.currentTarget;
       const card = target.closest(".proposal-card");
-      const reasonSelect = card.querySelector(".reason-select");
+      const reasonSelect = card ? card.querySelector(".reason-select") : null;
+      const noteInput = card ? card.querySelector(".feedback-note-input") : null;
       const verdict = target.getAttribute("data-verdict");
       const proposalId = target.getAttribute("data-prop");
-      const reasonCode = reasonSelect ? reasonSelect.value : "PRIOR_CLIENT_SUCCESS";
+      const staffId =
+        target.getAttribute("data-staff") ||
+        (card ? card.getAttribute("data-staff-id") : null);
+      const reasonCode = reasonSelect ? reasonSelect.value : "NATURAL_LANGUAGE_AUTO";
+      const noteText = noteInput && typeof noteInput.value === "string" ? noteInput.value.trim() : "";
 
       const res = await apiFetch("/api/v1/matching/feedback", {
         method: "POST",
@@ -1183,17 +1420,28 @@ function renderCandidateCards(job, candidates, globalMcmf) {
           tenant_id: state.currentTenantId,
           operator_id: state.currentOperatorId,
           proposal_id: proposalId,
+          job_id: job.job_id,
+          staff_id: staffId,
           verdict,
           reason_code: reasonCode,
+          note: noteText,
         }),
       });
+      if (staffId) {
+        delete state.feedbackDrafts[`${job.job_id}::${staffId}`];
+        state.selectedCandidateStaffId = staffId;
+      }
       if (res.data.operator_weights) {
         renderOperatorWeights(res.data.operator_weights);
       }
+      const lr = res.data.learning_result || {};
+      const tagsSummary = Array.isArray(lr.extracted_tags) && lr.extracted_tags.length > 0
+        ? `［抽出シグナル: ${lr.extracted_tags.join(" / ")}］`
+        : "";
       setToast(
-        `フィードバック反映完了 (${verdict} / ${reasonCode}): 軸 ${res.data.learning_result.targeted_axis_name} の重みを更新し選択案件の候補者を再採点しました`
+        `✅ フィードバック反映完了 (${verdict}${noteText ? "・自然文コメント記録済" : ""}): ${tagsSummary || `主軸 ${lr.targeted_axis_name || ""}`} の重みを更新し候補人材を再採点しました`
       );
-      await loadSelectedJobCandidates(job.job_id);
+      await loadSelectedJobCandidates(job.job_id, { afterFeedbackVerdict: verdict });
     });
   });
 }
@@ -1212,19 +1460,29 @@ async function togglePinCandidate(jobId, staffId) {
 
 async function selectCandidateForDeepDive(staffId) {
   state.selectedCandidateStaffId = staffId;
+  const selectedCand = state.jobCandidates.find((c) => c.staff_id === staffId);
   renderCandidateRadarChart(state.jobCandidates);
   if (state.selectedJob) {
     renderCandidateCards(state.selectedJob, state.jobCandidates, state.globalMcmfSummary);
+    if (selectedCand) {
+      setToast(
+        `候補人材を選択: ${selectedCand.staff_masked_name} (${selectedCand.staff_code}) — 右ペインに詳細・通勤経路を表示しました`
+      );
+    }
     await renderCandidateDeepDive(state.selectedJob, staffId);
   }
 }
 
 async function renderCandidateDeepDive(job, staffId) {
+  const reqSeq = ++state.deepDiveReqSeq;
   const candEval = state.jobCandidates.find((c) => c.staff_id === staffId);
   const [staffRes, introRes] = await Promise.all([
     apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}`),
     apiFetch(`/api/v1/introductions?job_id=${encodeURIComponent(job.job_id)}`),
   ]);
+  if (reqSeq !== state.deepDiveReqSeq) {
+    return;
+  }
 
   const staff = staffRes.data.staff;
   const piiStatus = staffRes.data.pii_status || (candEval && candEval.pii_status) || {
@@ -1272,6 +1530,7 @@ async function renderCandidateDeepDive(job, staffId) {
       <div style="margin-top:2px;color:#475569;font-size:12px">
         🛠️ スキル習熟度: ${skillLevelsText} | 📜 保有資格: ${qualsText}
       </div>
+      ${candEval ? renderFeedbackHistoryStrip(candEval.feedback_history) : ""}
     `;
 
     headerBox.querySelectorAll(".btn-deepdive-reveal").forEach((btn) => {

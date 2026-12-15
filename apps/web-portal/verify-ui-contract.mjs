@@ -99,20 +99,145 @@ if (appJs.includes("(job.required_skills || []).join") || appJs.includes("★${h
 import vm from "node:vm";
 
 const elements = new Map();
-function makeEl(id) {
+function makeClassList(initial = []) {
+  const set = new Set(initial);
   return {
+    add(c) {
+      set.add(c);
+    },
+    remove(c) {
+      set.delete(c);
+    },
+    toggle(c, force) {
+      const shouldAdd = force !== undefined ? Boolean(force) : !set.has(c);
+      if (shouldAdd) set.add(c);
+      else set.delete(c);
+      return shouldAdd;
+    },
+    contains(c) {
+      return set.has(c);
+    },
+  };
+}
+
+function makeProposalCardMocks(container) {
+  const cards = [];
+  const cardRegex = /<article[\s\S]*?class="proposal-card([^"]*)"[\s\S]*?aria-selected="([^"]+)"[\s\S]*?data-proposal-id="([^"]+)"[\s\S]*?data-staff-id="([^"]+)"/g;
+  let match;
+  while ((match = cardRegex.exec(container.innerHTML)) !== null) {
+    const [, extraCls, ariaSelected, propId, staffId] = match;
+    const clsList = makeClassList(
+      ["proposal-card", ...extraCls.trim().split(/\s+/).filter(Boolean)]
+    );
+    const attrs = new Map([
+      ["data-staff-id", staffId],
+      ["data-proposal-id", propId],
+      ["aria-selected", ariaSelected],
+    ]);
+    let cardObj;
+    const reasonSelect = {
+      value: "NATURAL_LANGUAGE_AUTO",
+      getAttribute(a) {
+        if (a === "data-prop") return propId;
+        if (a === "data-staff") return staffId;
+        return "";
+      },
+      addEventListener(type, fn) {
+        this[`_on_${type}`] = fn;
+      },
+      closest(sel) {
+        if (sel === ".proposal-card") return cardObj;
+        if (sel.includes("select")) return this;
+        return null;
+      },
+    };
+    const noteInput = {
+      value: "",
+      getAttribute(a) {
+        if (a === "data-prop") return propId;
+        if (a === "data-staff") return staffId;
+        return "";
+      },
+      addEventListener(type, fn) {
+        this[`_on_${type}`] = fn;
+      },
+      closest(sel) {
+        if (sel === ".proposal-card") return cardObj;
+        if (sel.includes("textarea")) return this;
+        return null;
+      },
+    };
+    const makeFbBtn = (verdict) => ({
+      disabled: false,
+      getAttribute(a) {
+        if (a === "data-verdict") return verdict;
+        if (a === "data-prop") return propId;
+        if (a === "data-staff") return staffId;
+        return "";
+      },
+      addEventListener(type, fn) {
+        this[`_on_${type}`] = fn;
+      },
+      closest(sel) {
+        if (sel === ".proposal-card") return cardObj;
+        if (sel.includes("button")) return this;
+        return null;
+      },
+    });
+    const fbBtns = [makeFbBtn("ACCEPT"), makeFbBtn("MODIFY"), makeFbBtn("REJECT")];
+    cardObj = {
+      staffId,
+      propId,
+      classList: clsList,
+      reasonSelect,
+      noteInput,
+      fbBtns,
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.get(k) || "";
+      },
+      addEventListener(type, fn) {
+        this[`_on_${type}`] = fn;
+      },
+      querySelector(sel) {
+        if (sel === ".reason-select") return reasonSelect;
+        if (sel === ".feedback-note-input") return noteInput;
+        return null;
+      },
+      closest(sel) {
+        if (sel === ".proposal-card") return cardObj;
+        return null;
+      },
+    };
+    cards.push(cardObj);
+  }
+  container._mockCards = cards;
+  return cards;
+}
+
+function makeEl(id) {
+  let htmlValue = "";
+  const el = {
     id,
-    innerHTML: "",
+    get innerHTML() {
+      return htmlValue;
+    },
+    set innerHTML(v) {
+      htmlValue = String(v);
+      if (id === "proposals-container") {
+        makeProposalCardMocks(el);
+      }
+    },
     textContent: "",
     value: id === "job-filter-status" ? "open" : id === "job-filter-business-type" ? "all" : "",
     checked: true,
     disabled: false,
     style: {},
     offsetWidth: 100,
-    classList: {
-      add() {},
-      remove() {},
-    },
+    _mockCards: [],
+    classList: makeClassList(),
     setAttribute() {},
     getAttribute(attr) {
       if (attr === "data-job-id") return "job-3002";
@@ -124,16 +249,29 @@ function makeEl(id) {
     addEventListener(type, fn) {
       this[`_on_${type}`] = fn;
     },
-    querySelectorAll() {
+    querySelectorAll(sel) {
+      if (id === "proposals-container") {
+        if (sel === ".proposal-card") return el._mockCards;
+        if (sel === ".feedback-note-input") return el._mockCards.map((c) => c.noteInput);
+        if (sel === ".reason-select") return el._mockCards.map((c) => c.reasonSelect);
+        if (sel === ".fb-btn") return el._mockCards.flatMap((c) => c.fbBtns);
+        if (sel === ".btn-inspect-cand" || sel === ".btn-pin-cand") return [];
+      }
       return [makeEl("child")];
     },
-    querySelector() {
+    querySelector(sel) {
+      if (id === "candidate-deepdive-header") {
+        if (sel === ".reason-select") return el._deepReasonSelect || (el._deepReasonSelect = makeEl("deep-reason"));
+        if (sel === ".feedback-note-input") return el._deepNoteInput || (el._deepNoteInput = makeEl("deep-note"));
+      }
       return makeEl("child");
     },
-    closest() {
-      return makeEl("card");
+    closest(sel) {
+      if (sel === ".proposal-card") return el._mockCards[0] || makeEl("card");
+      return null;
     },
   };
+  return el;
 }
 for (const id of [
   ...requiredIds,
@@ -229,6 +367,23 @@ const mockCandidate = {
   reasons: ["必須資格をすべて充足"],
   applied_plugins: ["it-cloud-cert-accelerator"],
 };
+
+const mockCandidate2 = Object.assign({}, mockCandidate, {
+  proposal_id: "PROP-JOB-TYO-3001-STF-TYO-1002",
+  staff_id: "stf-1002",
+  staff_code: "STF-TYO-1002",
+  staff_masked_name: "佐* 美咲 (STF-TYO-1002)",
+  home_station_name: "池袋",
+  final_score: 0.91,
+  personalized_score: 0.89,
+  commute: Object.assign({}, mockCandidate.commute, {
+    duration_minutes: 34,
+    summary: "池袋駅 → 東京駅 (片道34分)",
+  }),
+});
+
+const mockFeedbackHistory = [];
+let lastPostedFeedbackBody = null;
 
 const mockStaffProfile = {
   staff_id: "stf-1001",
@@ -407,19 +562,60 @@ const sandbox = {
           Object.assign({}, mockCandidate, {
             staff_masked_name: roleDisplayName,
             pii_status: mockPiiStatus,
+            feedback_history: mockFeedbackHistory.filter((f) => f.staff_id === "stf-1001"),
+          }),
+          Object.assign({}, mockCandidate2, {
+            staff_masked_name:
+              roleHdr === "FabricAnalyticsReader"
+                ? "[k≥5 統計匿名化] COHORT-東京都 (PII完全遮断)"
+                : "佐* 美咲 (STF-TYO-1002)",
+            pii_status: mockPiiStatus,
+            feedback_history: mockFeedbackHistory.filter((f) => f.staff_id === "stf-1002"),
           }),
         ],
       };
+    } else if (url.startsWith("/api/v1/matching/feedback")) {
+      if (options.method === "POST") {
+        lastPostedFeedbackBody = JSON.parse(options.body || "{}");
+        const entry = {
+          feedback_id: `fb-${mockFeedbackHistory.length + 1}`,
+          proposal_id: lastPostedFeedbackBody.proposal_id,
+          job_id: lastPostedFeedbackBody.job_id,
+          staff_id: lastPostedFeedbackBody.staff_id,
+          operator_id: lastPostedFeedbackBody.operator_id,
+          verdict: lastPostedFeedbackBody.verdict,
+          reason_code: "COMMUTE_TOO_LONG",
+          note: lastPostedFeedbackBody.note || null,
+          extracted_axes: ["skill", "commute"],
+          extracted_tags: ["スキル・経験 (+評価)", "通勤負荷 (-評価)"],
+          recorded_at: "2026-04-20T09:30:00Z",
+        };
+        mockFeedbackHistory.unshift(entry);
+        payload = {
+          learning_result: {
+            targeted_axis_name: "commute",
+            extracted_axes: ["skill", "commute"],
+            extracted_tags: ["スキル・経験 (+評価)", "通勤負荷 (-評価)"],
+            sanitized_note: lastPostedFeedbackBody.note,
+          },
+          feedback_history: mockFeedbackHistory,
+        };
+      } else {
+        payload = { feedback_history: mockFeedbackHistory };
+      }
     } else if (url.startsWith("/api/v1/jobs")) {
       payload = { jobs: [mockJob] };
     } else if (url.startsWith("/api/v1/matching/proposals")) {
       payload = { proposals: [] };
     } else if (url.startsWith("/api/v1/staff/")) {
+      const isSecond = url.includes("stf-1002");
       payload = {
         caller_role: roleHdr,
         pii_status: mockPiiStatus,
         staff: Object.assign({}, mockStaffProfile, {
-          masked_display_name: roleDisplayName,
+          staff_id: isSecond ? "stf-1002" : "stf-1001",
+          staff_code: isSecond ? "STF-TYO-1002" : "STF-TYO-1001",
+          masked_display_name: isSecond ? "佐* 美咲 (STF-TYO-1002)" : roleDisplayName,
         }),
       };
     } else if (url.startsWith("/api/v1/staff")) {
@@ -639,5 +835,52 @@ if (!elements.get("status-toast").textContent.includes("50件/ページ")) {
   throw new Error("Changing candidate-page-size-select to 50 did not update candidate page size");
 }
 
-console.log("[OK] Web Portal UI Contract, Demo Mode ON/OFF Toggle, 10/20/50 Job & Candidate Pagination, Responsive Breakpoints (1440px / 1024px / 640px), BFF bindings, and DOM runtime execution verified.");
+// Verify Center Column Candidate Card Selection Switching (stf-1001 -> stf-1002) in Demo: OFF operator mode
+await roleSelect._on_change({ target: { value: "Operator" } });
+await demoToggle._on_change({ target: { checked: false } });
+const initialCards = elements.get("proposals-container")._mockCards;
+if (initialCards.length < 2) {
+  throw new Error(`Expected >=2 proposal cards in proposals-container, found ${initialCards.length}`);
+}
+if (!initialCards[0].classList.contains("selected-candidate") || initialCards[1].classList.contains("selected-candidate")) {
+  throw new Error("Expected first candidate card (stf-1001) to be initially selected");
+}
+await initialCards[1]._on_click({
+  target: { closest: () => null },
+});
+const updatedCards = elements.get("proposals-container")._mockCards;
+if (updatedCards[0].classList.contains("selected-candidate") || !updatedCards[1].classList.contains("selected-candidate")) {
+  throw new Error("Clicking 2nd candidate card (stf-1002) did not move .selected-candidate class from card 1 to card 2");
+}
+if (updatedCards[1].getAttribute("aria-selected") !== "true" || updatedCards[0].getAttribute("aria-selected") !== "false") {
+  throw new Error("Clicking 2nd candidate card did not update aria-selected attributes");
+}
+if (!elements.get("selected-candidate-badge").textContent.includes("STF-TYO-1002")) {
+  throw new Error(`Expected selected-candidate-badge to update to STF-TYO-1002, got: ${elements.get("selected-candidate-badge").textContent}`);
+}
+if (!elements.get("candidate-deepdive-header").innerHTML.includes("STF-TYO-1002")) {
+  throw new Error("Clicking 2nd candidate card did not update right-pane candidate-deepdive-header to STF-TYO-1002");
+}
+
+// Verify Natural-Language Feedback Input & Submission on Candidate Card
+updatedCards[1].noteInput.value = "Rustのスキルは十分だが通勤時間が長いため要調整";
+const modifyBtn = updatedCards[1].fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
+await modifyBtn._on_click({ currentTarget: modifyBtn });
+if (!lastPostedFeedbackBody || lastPostedFeedbackBody.staff_id !== "stf-1002") {
+  throw new Error("Submitting feedback on 2nd candidate card did not send staff_id=stf-1002");
+}
+if (lastPostedFeedbackBody.note !== "Rustのスキルは十分だが通勤時間が長いため要調整") {
+  throw new Error(`Expected natural-language note in POST /api/v1/matching/feedback, got: ${JSON.stringify(lastPostedFeedbackBody)}`);
+}
+if (lastPostedFeedbackBody.reason_code !== "NATURAL_LANGUAGE_AUTO") {
+  throw new Error(`Expected default reason_code NATURAL_LANGUAGE_AUTO, got: ${lastPostedFeedbackBody.reason_code}`);
+}
+if (!elements.get("proposals-container").innerHTML.includes("Rustのスキルは十分だが通勤時間が長いため要調整")) {
+  throw new Error("proposals-container did not render recorded natural-language feedback comment");
+}
+if (!elements.get("proposals-container").innerHTML.includes("通勤負荷 (-評価)")) {
+  throw new Error("proposals-container did not render extracted NLP axis tags");
+}
+
+console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");
 

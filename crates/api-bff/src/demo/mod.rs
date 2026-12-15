@@ -862,6 +862,14 @@ pub fn build_demo_dataset() -> DemoDataset {
         note:
             "当派遣先での前回プロジェクト評価が5.0満点であり、通勤18分・36協定残日数775日で最適候補"
                 .into(),
+        extracted_axes: vec![
+            "graph_credential_fit (1500→1680bp)".into(),
+            "commute_ergonomics (1500→1590bp)".into(),
+        ],
+        extracted_tags: vec![
+            "資格・派遣先実績・社風: 高評価".into(),
+            "通勤経路・乗換負荷: 高評価".into(),
+        ],
         created_at: "2026-04-10T09:15:00Z".into(),
     }];
 

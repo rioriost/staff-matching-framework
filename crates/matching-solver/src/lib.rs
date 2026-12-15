@@ -540,13 +540,46 @@ pub fn evaluate_job_candidates(
         } else {
             0.0
         };
+        let pair_feedback: Vec<OperatorFeedbackEntry> = feedback_history
+            .iter()
+            .rev()
+            .filter(|f| {
+                f.tenant_id == job.tenant_id
+                    && f.job_id == job.job_id
+                    && f.staff_id == staff.staff_id
+            })
+            .cloned()
+            .collect();
+
+        // Same-operator direct evaluation memory (Requirement 4):
+        // The latest evaluation by the same operator on this (job, staff) pair nudges
+        // personalized/final score up for ACCEPT and down for MODIFY/REJECT, while never
+        // overriding hard legal eligibility (`INV-LABOR-03`).
+        let latest_same_op_fb = pair_feedback
+            .iter()
+            .find(|f| f.operator_id == operator_weights.operator_id);
+        let operator_fb_delta = if eligible {
+            match latest_same_op_fb.map(|f| f.verdict.as_str()) {
+                Some("ACCEPT") => 0.06,
+                Some("MODIFY") => -0.05,
+                Some("REJECT") => -0.22,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+
         let base_score = if eligible {
             (compute_personalized_score(&equal_weights, &breakdown) * 1000.0).round() / 1000.0
         } else {
             0.0
         };
         let personalized_score = if eligible {
-            (compute_personalized_score(operator_weights, &breakdown) * 1000.0).round() / 1000.0
+            ((compute_personalized_score(operator_weights, &breakdown) + operator_fb_delta)
+                .clamp(0.0, 1.0)
+                * 1000.0)
+                .round()
+                / 1000.0
         } else {
             0.0
         };
@@ -560,6 +593,23 @@ pub fn evaluate_job_candidates(
         if eligible {
             if pinned {
                 reasons.push("📌 オペレーターにより優先候補（ピン留め）に指定されています".into());
+            }
+            if let Some(fb) = latest_same_op_fb {
+                let verdict_ja = match fb.verdict.as_str() {
+                    "ACCEPT" => "妥当（上位優先反映）",
+                    "MODIFY" => "要調整（条件確認反映）",
+                    "REJECT" => "見送り（順位引下げ反映）",
+                    other => other,
+                };
+                if fb.note.trim().is_empty() {
+                    reasons.push(format!("💬 担当オペレーター評価履歴: [{}]", verdict_ja));
+                } else {
+                    reasons.push(format!(
+                        "💬 担当オペレーター評価 [{}]: 「{}」",
+                        verdict_ja,
+                        fb.note.trim()
+                    ));
+                }
             }
             if staff.isco_codes.contains(&job.isco_code) {
                 reasons.push(format!(
@@ -626,12 +676,6 @@ pub fn evaluate_job_candidates(
                 staff.retention_rate_6m * 100.0
             ));
         }
-
-        let pair_feedback: Vec<OperatorFeedbackEntry> = feedback_history
-            .iter()
-            .filter(|f| f.job_id == job.job_id && f.staff_id == staff.staff_id)
-            .cloned()
-            .collect();
 
         results.push(JobCandidateEvaluation {
             proposal_id: format!("prop-{}-{}", job.job_code, staff.staff_code),

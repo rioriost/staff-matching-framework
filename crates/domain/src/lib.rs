@@ -438,6 +438,10 @@ pub struct OperatorFeedbackEntry {
     pub verdict: String,
     pub reason_code: String,
     pub note: String,
+    #[serde(default)]
+    pub extracted_axes: Vec<String>,
+    #[serde(default)]
+    pub extracted_tags: Vec<String>,
     pub created_at: String,
 }
 
@@ -491,6 +495,7 @@ pub enum FeedbackReasonCode {
     CultureFitHigh,
     PriorClientSuccess,
     RetentionRisk,
+    NaturalLanguageAuto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
