@@ -254,6 +254,8 @@ BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RA
 ./scripts/gates/verify-gate.sh G3-4 allocation-benchmark.json
 ```
 
+UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
+
 ---
 
 ### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択

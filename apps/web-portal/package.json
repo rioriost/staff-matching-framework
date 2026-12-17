@@ -4,6 +4,7 @@
   "private": true,
   "description": "Responsive Headless BFF Web Portal for Multi-Tenant Staffing Agency SaaS Framework",
   "scripts": {
-    "test:ui": "node verify-ui-contract.mjs"
+    "test:ui": "node verify-ui-contract.mjs",
+    "test:ui:coverage": "node --test --experimental-test-coverage --test-coverage-include=dist/app.js --test-coverage-include-all verify-ui-contract.mjs"
   }
 }

@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const distDir = path.resolve(import.meta.dirname, "dist");
 const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
 const stylesCss = fs.readFileSync(path.join(distDir, "styles.css"), "utf8");
-const appJs = fs.readFileSync(path.join(distDir, "app.js"), "utf8");
+const appJsPath = path.join(distDir, "app.js");
+const appJs = fs.readFileSync(appJsPath, "utf8");
 
 const requiredIds = [
   "demo-mode-toggle",
@@ -720,7 +722,7 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
-vm.runInContext(appJs, sandbox);
+vm.runInContext(appJs, sandbox, { filename: pathToFileURL(appJsPath).href });
 
 if (!docReadyHandler) {
   throw new Error("app.js did not register a DOMContentLoaded handler");
