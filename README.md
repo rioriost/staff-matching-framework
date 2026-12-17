@@ -256,6 +256,8 @@ BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RA
 
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 
+Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、または v24 以降で `npm --prefix apps/web-portal ci --ignore-scripts` を実行し、続けて `npm --prefix apps/web-portal run test:ui:coverage:vitest` を実行します。ポータルの行 85%・分岐 80% のどちらかに届かない場合は終了コードが非ゼロになります。結果は `apps/web-portal/coverage/coverage-summary.json` に保存されます。この結果だけでは G6-1 の他レイヤーの基準を満たしたことにはなりません。
+
 ---
 
 ### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択

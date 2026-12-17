@@ -5,6 +5,11 @@
   "description": "Responsive Headless BFF Web Portal for Multi-Tenant Staffing Agency SaaS Framework",
   "scripts": {
     "test:ui": "node verify-ui-contract.mjs",
-    "test:ui:coverage": "node --test --experimental-test-coverage --test-coverage-include=dist/app.js --test-coverage-include-all verify-ui-contract.mjs"
+    "test:ui:coverage": "node --test --experimental-test-coverage --test-coverage-include=dist/app.js --test-coverage-include-all verify-ui-contract.mjs",
+    "test:ui:coverage:vitest": "vitest run verify-ui-contract.test.mjs --coverage --coverage.include=dist/app.js --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.lines=85 --coverage.thresholds.branches=80"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "4.1.12",
+    "vitest": "4.1.12"
   }
 }
