@@ -202,6 +202,8 @@ azd env get-value SERVICE_API_BFF_URI
 
 以下は明示的に `STAFFMATCH_EXECUTION_MODE=demo` を指定した環境の画面です。画面のトグルは表示切替であり、サーバーの実行モードや認可を切り替えません。本番モードはデモ UI を配信しません。
 
+デモ UI では、所見の保存中は同じ候補カードの評価ボタンを無効にします。保存中に加えた編集や、保存の成功を確認できなかった入力は下書きに残ります。保存後に再採点の表示だけが失敗した場合は、保存失敗とは区別して表示します。
+
 ![Azure Container Apps を開いた際の画面 (images/UI.webp)](./images/UI.webp)
 
 ---

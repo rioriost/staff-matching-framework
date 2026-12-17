@@ -124,10 +124,10 @@ function makeClassList(initial = []) {
 
 function makeProposalCardMocks(container) {
   const cards = [];
-  const cardRegex = /<article[\s\S]*?class="proposal-card([^"]*)"[\s\S]*?aria-selected="([^"]+)"[\s\S]*?data-proposal-id="([^"]+)"[\s\S]*?data-staff-id="([^"]+)"/g;
+  const cardRegex = /<article[\s\S]*?class="proposal-card([^"]*)"[\s\S]*?aria-selected="([^"]+)"[\s\S]*?data-proposal-id="([^"]+)"[\s\S]*?data-staff-id="([^"]+)"([\s\S]*?)<\/article>/g;
   let match;
   while ((match = cardRegex.exec(container.innerHTML)) !== null) {
-    const [, extraCls, ariaSelected, propId, staffId] = match;
+    const [, extraCls, ariaSelected, propId, staffId, cardHtml] = match;
     const clsList = makeClassList(
       ["proposal-card", ...extraCls.trim().split(/\s+/).filter(Boolean)]
     );
@@ -138,7 +138,7 @@ function makeProposalCardMocks(container) {
     ]);
     let cardObj;
     const reasonSelect = {
-      value: "NATURAL_LANGUAGE_AUTO",
+      value: cardHtml.match(/<option value="([^"]+)" selected>/)?.[1] || "NATURAL_LANGUAGE_AUTO",
       getAttribute(a) {
         if (a === "data-prop") return propId;
         if (a === "data-staff") return staffId;
@@ -154,7 +154,7 @@ function makeProposalCardMocks(container) {
       },
     };
     const noteInput = {
-      value: "",
+      value: cardHtml.match(/class="feedback-note-input"[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "",
       getAttribute(a) {
         if (a === "data-prop") return propId;
         if (a === "data-staff") return staffId;
@@ -170,7 +170,9 @@ function makeProposalCardMocks(container) {
       },
     };
     const makeFbBtn = (verdict) => ({
-      disabled: false,
+      disabled: /(?:^|\s)disabled(?:\s|>)/.test(
+        cardHtml.match(new RegExp(`<button[^>]*data-verdict="${verdict}"[^>]*>`))?.[0] || ""
+      ),
       getAttribute(a) {
         if (a === "data-verdict") return verdict;
         if (a === "data-prop") return propId;
@@ -207,6 +209,9 @@ function makeProposalCardMocks(container) {
         if (sel === ".reason-select") return reasonSelect;
         if (sel === ".feedback-note-input") return noteInput;
         return null;
+      },
+      querySelectorAll(sel) {
+        return sel === ".fb-btn" ? fbBtns : [];
       },
       closest(sel) {
         if (sel === ".proposal-card") return cardObj;
@@ -387,6 +392,11 @@ const mockCandidate2 = Object.assign({}, mockCandidate, {
 const mockFeedbackHistory = [];
 let lastPostedFeedbackBody = null;
 let rejectFeedback = false;
+let failFeedbackNetwork = false;
+let feedbackPostCount = 0;
+let feedbackResponseGate = null;
+let candidateRequestCount = 0;
+let rejectCandidateRefresh = false;
 
 const mockStaffProfile = {
   staff_id: "stf-1001",
@@ -528,9 +538,20 @@ const sandbox = {
             feedback_count: 1,
             historical_6m_retention_pct: 91.8,
           },
+          {
+            operator_id: "op-b",
+            operator_name: "オペレータB",
+            weights_bp: [2000, 2000, 2000, 2000, 2000],
+            feedback_count: 0,
+            historical_6m_retention_pct: 90.0,
+          },
         ],
       };
     } else if (url.includes("/candidates")) {
+      candidateRequestCount++;
+      if (rejectCandidateRefresh) {
+        return { status: 503, json: async () => ({ error: "CANDIDATES_UNAVAILABLE" }) };
+      }
       payload = {
         caller_role: roleHdr,
         job: mockJob,
@@ -582,19 +603,23 @@ const sandbox = {
       };
     } else if (url.startsWith("/api/v1/matching/feedback")) {
       if (options.method === "POST") {
-        lastPostedFeedbackBody = JSON.parse(options.body || "{}");
+        const body = JSON.parse(options.body || "{}");
+        lastPostedFeedbackBody = body;
+        feedbackPostCount++;
+        if (failFeedbackNetwork) throw new TypeError("Failed to fetch");
         if (rejectFeedback) {
           return { status: 404, json: async () => ({ error: "MATCH_PROPOSAL_NOT_FOUND" }) };
         }
+        if (feedbackResponseGate) await feedbackResponseGate;
         const entry = {
           feedback_id: `fb-${mockFeedbackHistory.length + 1}`,
-          proposal_id: lastPostedFeedbackBody.proposal_id,
-          job_id: lastPostedFeedbackBody.job_id,
-          staff_id: lastPostedFeedbackBody.staff_id,
-          operator_id: lastPostedFeedbackBody.operator_id,
-          verdict: lastPostedFeedbackBody.verdict,
+          proposal_id: body.proposal_id,
+          job_id: body.job_id,
+          staff_id: body.staff_id,
+          operator_id: body.operator_id,
+          verdict: body.verdict,
           reason_code: "COMMUTE_TOO_LONG",
-          note: lastPostedFeedbackBody.note || null,
+          note: body.note || null,
           extracted_axes: ["skill", "commute"],
           extracted_tags: ["スキル・経験 (+評価)", "通勤負荷 (-評価)"],
           recorded_at: "2026-04-20T09:30:00Z",
@@ -605,7 +630,7 @@ const sandbox = {
             targeted_axis_name: "commute",
             extracted_axes: ["skill", "commute"],
             extracted_tags: ["スキル・経験 (+評価)", "通勤負荷 (-評価)"],
-            sanitized_note: lastPostedFeedbackBody.note,
+            sanitized_note: body.note,
           },
           feedback_history: mockFeedbackHistory,
         };
@@ -876,31 +901,106 @@ if (!elements.get("candidate-deepdive-header").innerHTML.includes("STF-TYO-1002"
 }
 
 // Verify Natural-Language Feedback Input & Submission on Candidate Card
-updatedCards[1].noteInput.value = "Rustのスキルは十分だが通勤時間が長いため要調整";
+const firstNote = "Rustのスキルは十分だが通勤時間が長いため要調整";
+updatedCards[1].noteInput.value = firstNote;
+updatedCards[1].noteInput._on_input({ currentTarget: updatedCards[1].noteInput });
 const modifyBtn = updatedCards[1].fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
-rejectFeedback = true;
-await modifyBtn._on_click({ currentTarget: modifyBtn });
-if (!elements.get("status-toast").textContent.includes("所見を保存できませんでした")
-    || updatedCards[1].noteInput.value !== "Rustのスキルは十分だが通勤時間が長いため要調整"
-    || mockFeedbackHistory.length !== 0) {
-  throw new Error("Rejected feedback must preserve the draft and must not show a success notification");
+for (const failure of ["HTTP", "network"]) {
+  rejectFeedback = failure === "HTTP";
+  failFeedbackNetwork = failure === "network";
+  await modifyBtn._on_click({ currentTarget: modifyBtn });
+  const expectedToast = rejectFeedback ? "所見を保存できませんでした" : "所見の保存を確認できませんでした";
+  if (!elements.get("status-toast").textContent.includes(expectedToast)
+      || updatedCards[1].noteInput.value !== firstNote
+      || updatedCards[1].fbBtns.some((b) => b.disabled)
+      || mockFeedbackHistory.length !== 0) {
+    throw new Error(`${failure} feedback failure must preserve the draft, allow retry, and not show success`);
+  }
 }
 rejectFeedback = false;
-await modifyBtn._on_click({ currentTarget: modifyBtn });
+failFeedbackNetwork = false;
+
+let releaseFeedback;
+feedbackResponseGate = new Promise((resolve) => { releaseFeedback = resolve; });
+const postsBeforeSave = feedbackPostCount;
+const save = modifyBtn._on_click({ currentTarget: modifyBtn });
+const disabledOnSubmit = updatedCards[1].fbBtns.every((b) => b.disabled)
+  && updatedCards[0].fbBtns.every((b) => !b.disabled);
+const doubleClick = modifyBtn._on_click({ currentTarget: modifyBtn });
+await updatedCards[1]._on_click({ target: { closest: () => null } });
+const pendingCard = elements.get("proposals-container")._mockCards[1];
+const disabledAfterRender = pendingCard.fbBtns.every((b) => b.disabled);
+const pendingNote = "次の所見：条件を再確認する";
+pendingCard.noteInput.value = pendingNote;
+pendingCard.noteInput._on_input({ currentTarget: pendingCard.noteInput });
+pendingCard.reasonSelect.value = "TARIFF_GAP";
+pendingCard.reasonSelect._on_change({ currentTarget: pendingCard.reasonSelect });
+const otherVerdict = pendingCard.fbBtns.find((b) => b.getAttribute("data-verdict") === "ACCEPT");
+const repeat = otherVerdict._on_click({ currentTarget: otherVerdict });
+releaseFeedback();
+await Promise.all([save, doubleClick, repeat]);
+feedbackResponseGate = null;
+
+const savedCard = elements.get("proposals-container")._mockCards[1];
+const pendingErrors = [];
+if (feedbackPostCount !== postsBeforeSave + 1 || mockFeedbackHistory.length !== 1) {
+  pendingErrors.push("saving feedback must prevent duplicate POSTs even after a card redraw");
+}
+if (!disabledOnSubmit || !disabledAfterRender || savedCard.fbBtns.some((b) => b.disabled)) {
+  pendingErrors.push("verdict buttons must be disabled only while this card is saving");
+}
+if (savedCard.noteInput.value !== pendingNote || savedCard.reasonSelect.value !== "TARIFF_GAP") {
+  pendingErrors.push("saving older feedback must not clear edits made while it was pending");
+}
+if (pendingErrors.length) throw new Error(pendingErrors.join("; "));
+
 if (!lastPostedFeedbackBody || lastPostedFeedbackBody.staff_id !== "stf-1002") {
   throw new Error("Submitting feedback on 2nd candidate card did not send staff_id=stf-1002");
 }
-if (lastPostedFeedbackBody.note !== "Rustのスキルは十分だが通勤時間が長いため要調整") {
+if (lastPostedFeedbackBody.note !== firstNote) {
   throw new Error(`Expected natural-language note in POST /api/v1/matching/feedback, got: ${JSON.stringify(lastPostedFeedbackBody)}`);
 }
 if (lastPostedFeedbackBody.reason_code !== "NATURAL_LANGUAGE_AUTO") {
   throw new Error(`Expected default reason_code NATURAL_LANGUAGE_AUTO, got: ${lastPostedFeedbackBody.reason_code}`);
 }
-if (!elements.get("proposals-container").innerHTML.includes("Rustのスキルは十分だが通勤時間が長いため要調整")) {
+if (!elements.get("proposals-container").innerHTML.includes(firstNote)) {
   throw new Error("proposals-container did not render recorded natural-language feedback comment");
 }
 if (!elements.get("proposals-container").innerHTML.includes("通勤負荷 (-評価)")) {
   throw new Error("proposals-container did not render extracted NLP axis tags");
+}
+if (!elements.get("status-toast").textContent.includes("フィードバック反映完了")) {
+  throw new Error("A confirmed save and successful candidate refresh must report success");
+}
+const submitNext = savedCard.fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
+rejectCandidateRefresh = true;
+await submitNext._on_click({ currentTarget: submitNext });
+rejectCandidateRefresh = false;
+const resetCard = elements.get("proposals-container")._mockCards[1];
+if (lastPostedFeedbackBody.note !== pendingNote || lastPostedFeedbackBody.reason_code !== "TARIFF_GAP"
+    || resetCard?.noteInput.value !== "" || resetCard.reasonSelect.value !== "NATURAL_LANGUAGE_AUTO"
+    || resetCard.fbBtns.some((b) => b.disabled)
+    || !elements.get("status-toast").textContent.includes("所見は保存しましたが、再採点結果を表示できませんでした")) {
+  throw new Error("A refresh failure must report that feedback was saved, clear the unchanged draft, and keep the card usable");
+}
+
+resetCard.noteInput.value = "オペレーターAの所見";
+resetCard.noteInput._on_input({ currentTarget: resetCard.noteInput });
+feedbackResponseGate = new Promise((resolve) => { releaseFeedback = resolve; });
+const operatorABtn = resetCard.fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
+const saveAsOperatorA = operatorABtn._on_click({ currentTarget: operatorABtn });
+await elements.get("operator-select")._on_change({ target: { value: "op-b" } });
+const otherOperatorCard = elements.get("proposals-container")._mockCards[1];
+if (otherOperatorCard.noteInput.value !== "" || otherOperatorCard.fbBtns.some((b) => b.disabled)) {
+  throw new Error("Changing operator must not carry over the previous operator's draft or pending state");
+}
+const readsAfterOperatorChange = candidateRequestCount;
+releaseFeedback();
+await saveAsOperatorA;
+feedbackResponseGate = null;
+if (candidateRequestCount !== readsAfterOperatorChange
+    || !elements.get("status-toast").textContent.includes("オペレーター切替: op-b")) {
+  throw new Error("A feedback response must not refresh candidates or replace the notification for another operator");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

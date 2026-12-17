@@ -20,6 +20,7 @@ const state = {
   selectedCandidateStaffId: null,
   pinnedByJob: {},
   feedbackDrafts: {},
+  pendingFeedback: new Set(),
   deepDiveReqSeq: 0,
   recalcCount: 0,
 };
@@ -106,13 +107,18 @@ function renderFeedbackHistoryStrip(feedbackHistory) {
   `;
 }
 
+function feedbackContextKey(jobId) {
+  return `${state.currentTenantId}::${state.currentOperatorId}::${jobId}`;
+}
+
 function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
-  const draftKey = `${job.job_id}::${c.staff_id}`;
+  const draftKey = `${feedbackContextKey(job.job_id)}::${c.staff_id}`;
   const draft = state.feedbackDrafts[draftKey] || {
     reasonCode: "NATURAL_LANGUAGE_AUTO",
     note: "",
   };
   const sel = (val) => (draft.reasonCode === val ? "selected" : "");
+  const disabled = state.pendingFeedback.has(draftKey) ? " disabled" : "";
 
   const pinLabel = demoMode
     ? c.pinned
@@ -173,9 +179,9 @@ function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
             <option value="RETENTION_RISK" ${sel("RETENTION_RISK")}>勤務条件・残業・定着懸念</option>
           </select>
           <div class="feedback-verdict-btns">
-            <button type="button" class="btn btn-accept fb-btn" data-verdict="ACCEPT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">${demoMode ? "👍 妥当・採用" : "👍 妥当"}</button>
-            <button type="button" class="btn btn-modify fb-btn" data-verdict="MODIFY" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">${demoMode ? "✏️ 条件調整" : "✏️ 調整"}</button>
-            <button type="button" class="btn btn-reject fb-btn" data-verdict="REJECT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}">👎 見送り</button>
+            <button type="button" class="btn btn-accept fb-btn" data-verdict="ACCEPT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}"${disabled}>${demoMode ? "👍 妥当・採用" : "👍 妥当"}</button>
+            <button type="button" class="btn btn-modify fb-btn" data-verdict="MODIFY" data-staff="${c.staff_id}" data-prop="${c.proposal_id}"${disabled}>${demoMode ? "✏️ 条件調整" : "✏️ 調整"}</button>
+            <button type="button" class="btn btn-reject fb-btn" data-verdict="REJECT" data-staff="${c.staff_id}" data-prop="${c.proposal_id}"${disabled}>👎 見送り</button>
           </div>
         </div>
       </div>
@@ -662,6 +668,11 @@ async function loadSelectedJobCandidates(jobId, opts = {}) {
       }),
     }),
   ]);
+
+  if (opts.isCurrent && !opts.isCurrent()) return;
+  if (opts.afterFeedbackVerdict && (candRes.status !== 200 || !candRes.data?.job)) {
+    throw new Error(`候補人材の再取得エラー (${candRes.data?.error || candRes.status})`);
+  }
 
   if (candRes.data.operator_weights) {
     renderOperatorWeights(candRes.data.operator_weights);
@@ -1336,11 +1347,14 @@ function renderCandidateCards(job, candidates, globalMcmf) {
     });
   });
 
+  const feedbackContext = feedbackContextKey(job.job_id);
+  const isCurrentFeedbackView = () => feedbackContext === feedbackContextKey(state.selectedJobId);
+  const feedbackDraftKey = (staffId) => `${feedbackContext}::${staffId}`;
   propContainer.querySelectorAll(".feedback-note-input").forEach((textarea) => {
     textarea.addEventListener("input", (ev) => {
       const staffId = ev.currentTarget.getAttribute("data-staff");
       if (!staffId) return;
-      const draftKey = `${job.job_id}::${staffId}`;
+      const draftKey = feedbackDraftKey(staffId);
       const existing = state.feedbackDrafts[draftKey] || {
         reasonCode: "NATURAL_LANGUAGE_AUTO",
         note: "",
@@ -1365,7 +1379,7 @@ function renderCandidateCards(job, candidates, globalMcmf) {
     selEl.addEventListener("change", (ev) => {
       const staffId = ev.currentTarget.getAttribute("data-staff");
       if (!staffId) return;
-      const draftKey = `${job.job_id}::${staffId}`;
+      const draftKey = feedbackDraftKey(staffId);
       const existing = state.feedbackDrafts[draftKey] || {
         reasonCode: "NATURAL_LANGUAGE_AUTO",
         note: "",
@@ -1414,12 +1428,25 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       const staffId =
         target.getAttribute("data-staff") ||
         (card ? card.getAttribute("data-staff-id") : null);
+      const draftKey = feedbackDraftKey(staffId);
+      if (!isCurrentFeedbackView() || state.pendingFeedback.has(draftKey)) return;
+
       const reasonCode = reasonSelect ? reasonSelect.value : "NATURAL_LANGUAGE_AUTO";
       const noteText = noteInput && typeof noteInput.value === "string" ? noteInput.value.trim() : "";
+      const submittedDraft = state.feedbackDrafts[draftKey];
+      const currentCard = () => Array.from(propContainer.querySelectorAll(".proposal-card"))
+        .find((candidate) => candidate.getAttribute("data-staff-id") === staffId);
+      const setVerdictsDisabled = (disabled) => {
+        currentCard()?.querySelectorAll(".fb-btn").forEach((button) => {
+          button.disabled = disabled;
+        });
+      };
 
-      let res;
+      state.pendingFeedback.add(draftKey);
+      setVerdictsDisabled(true);
+      let saved = false;
       try {
-        res = await apiFetch("/api/v1/matching/feedback", {
+        const res = await apiFetch("/api/v1/matching/feedback", {
           method: "POST",
           body: JSON.stringify({
             tenant_id: state.currentTenantId,
@@ -1432,29 +1459,54 @@ function renderCandidateCards(job, candidates, globalMcmf) {
             note: noteText,
           }),
         });
+        if (res.status < 200 || res.status >= 300) {
+          if (isCurrentFeedbackView()) {
+            setToast(`⛔ 所見を保存できませんでした (${res.data?.error || res.status})。入力内容は保持しています。`);
+          }
+          return;
+        }
+        saved = true;
+        // Each edit replaces the draft, even if the user re-enters the same text.
+        const draftUnchanged = state.feedbackDrafts[draftKey] === submittedDraft;
+        if (draftUnchanged) delete state.feedbackDrafts[draftKey];
+        if (!isCurrentFeedbackView()) return;
+
+        if (draftUnchanged) {
+          const renderedCard = currentCard();
+          const note = renderedCard?.querySelector(".feedback-note-input");
+          const reason = renderedCard?.querySelector(".reason-select");
+          if (note) note.value = "";
+          if (reason) reason.value = "NATURAL_LANGUAGE_AUTO";
+        }
+        if (staffId) state.selectedCandidateStaffId = staffId;
+        if (res.data.operator_weights) {
+          renderOperatorWeights(res.data.operator_weights);
+        }
+        const refreshRole = state.currentRole;
+        const isCurrentRefresh = () => isCurrentFeedbackView() && state.currentRole === refreshRole;
+        await loadSelectedJobCandidates(job.job_id, {
+          afterFeedbackVerdict: verdict,
+          isCurrent: isCurrentRefresh,
+        });
+        if (!isCurrentRefresh()) return;
+
+        const lr = res.data.learning_result || {};
+        const tagsSummary = Array.isArray(lr.extracted_tags) && lr.extracted_tags.length > 0
+          ? `［抽出シグナル: ${lr.extracted_tags.join(" / ")}］`
+          : "";
+        setToast(
+          `✅ フィードバック反映完了 (${verdict}${noteText ? "・自然文コメント記録済" : ""}): ${tagsSummary || `主軸 ${lr.targeted_axis_name || ""}`} の重みを更新し候補人材を再採点しました`
+        );
       } catch {
-        setToast("⛔ 所見を保存できませんでした。入力内容は保持しています。");
-        return;
+        if (isCurrentFeedbackView()) {
+          setToast(saved
+            ? "⚠️ 所見は保存しましたが、再採点結果を表示できませんでした。"
+            : "⛔ 所見の保存を確認できませんでした。入力内容は保持しています。");
+        }
+      } finally {
+        state.pendingFeedback.delete(draftKey);
+        if (isCurrentFeedbackView()) setVerdictsDisabled(false);
       }
-      if (res.status < 200 || res.status >= 300) {
-        setToast(`⛔ 所見を保存できませんでした (${res.data?.error || res.status})。入力内容は保持しています。`);
-        return;
-      }
-      if (staffId) {
-        delete state.feedbackDrafts[`${job.job_id}::${staffId}`];
-        state.selectedCandidateStaffId = staffId;
-      }
-      if (res.data.operator_weights) {
-        renderOperatorWeights(res.data.operator_weights);
-      }
-      const lr = res.data.learning_result || {};
-      const tagsSummary = Array.isArray(lr.extracted_tags) && lr.extracted_tags.length > 0
-        ? `［抽出シグナル: ${lr.extracted_tags.join(" / ")}］`
-        : "";
-      setToast(
-        `✅ フィードバック反映完了 (${verdict}${noteText ? "・自然文コメント記録済" : ""}): ${tagsSummary || `主軸 ${lr.targeted_axis_name || ""}`} の重みを更新し候補人材を再採点しました`
-      );
-      await loadSelectedJobCandidates(job.job_id, { afterFeedbackVerdict: verdict });
     });
   });
 }
