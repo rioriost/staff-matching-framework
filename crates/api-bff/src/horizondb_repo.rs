@@ -390,7 +390,7 @@ impl HorizonDbRepository {
         Ok(client)
     }
 
-    /// Read-only readiness probe that verifies actual wire connectivity and required schemas.
+    /// Read-only readiness probe for wire connectivity, schemas, and runtime privileges.
     /// Does NOT execute DDL/seed statements or mask connection failures.
     pub async fn probe_readiness(
         &self,
@@ -410,21 +410,50 @@ impl HorizonDbRepository {
             return Err(HorizonDbError::MissingRequiredSchemas(missing));
         }
         if mode == ExecutionMode::Production {
-            let row = client.query_one(
-                "SELECT COALESCE(has_function_privilege(
-                       to_regprocedure('matching_core.verified_dispatch_edges(uuid,uuid,uuid,uuid[])'), 'EXECUTE'), false)
-                   AND has_table_privilege('matching_core.job_orders', 'SELECT')
-                   AND has_table_privilege('matching_core.staff_profiles', 'SELECT')
-                   AND has_table_privilege('saas_control.tenant_user_roles', 'SELECT')
-                   AND has_table_privilege('saas_control.tenant_placements', 'SELECT')
-                   AND has_column_privilege('saas_control.tenants', 'tenant_id', 'SELECT')
-                   AND has_column_privilege('saas_control.tenants', 'status', 'SELECT')",
-                &[],
-            ).await.map_err(|err| HorizonDbError::QueryFailed(err.to_string()))?;
-            if !row.get::<_, bool>(0) {
-                return Err(HorizonDbError::QueryFailed(
-                    "Production RLS, runtime grants or dispatch migration are not ready".into(),
-                ));
+            let inaccessible: Vec<String> = client
+                .query(
+                    "SELECT name FROM (
+                        SELECT name, has_schema_privilege(name, 'USAGE') AS permitted
+                        FROM unnest(ARRAY['saas_control', 'industry_master', 'matching_core', 'contract_finance']) AS schemas(name)
+                        UNION ALL
+                        SELECT name, has_table_privilege(to_regclass(name), 'SELECT')
+                        FROM unnest(ARRAY[
+                            'saas_control.tenant_user_roles', 'saas_control.tenant_placements',
+                            'industry_master.m_jis_prefectures', 'industry_master.m_jis_municipalities',
+                            'industry_master.m_station_travel_matrix',
+                            'matching_core.job_orders', 'matching_core.staff_profiles',
+                            'matching_core.job_order_ai_staging', 'matching_core.staff_ai_staging',
+                            'matching_core.v_published_job_order_ai', 'matching_core.v_published_staff_ai',
+                            'contract_finance.client_workplaces', 'contract_finance.staff_org_unit_tenures'
+                        ]) AS relations(name)
+                        UNION ALL
+                        SELECT 'saas_control.tenants.' || name,
+                               has_column_privilege(to_regclass('saas_control.tenants'), name, 'SELECT')
+                        FROM unnest(ARRAY['tenant_id', 'status']) AS columns(name)
+                        UNION ALL
+                        SELECT name, has_function_privilege(to_regprocedure(name), 'EXECUTE')
+                        FROM unnest(ARRAY[
+                            'matching_core.verified_dispatch_edges(uuid,uuid,uuid,uuid[])',
+                            'matching_core.fetch_eligible_candidate_edges(uuid,uuid,uuid,uuid[],integer)',
+                            'matching_core.cosine_similarity_vec(double precision[],double precision[])',
+                            'matching_core.bm25_lexical_score(text,text)',
+                            'matching_core.eval_age_graph_compatibility(uuid,uuid,uuid)'
+                        ]) AS functions(name)
+                    ) AS required
+                    WHERE permitted IS NOT TRUE
+                    ORDER BY name",
+                    &[],
+                )
+                .await
+                .map_err(|err| HorizonDbError::QueryFailed(err.to_string()))?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            if !inaccessible.is_empty() {
+                return Err(HorizonDbError::QueryFailed(format!(
+                    "Missing production database dependencies or runtime grants: {}",
+                    inaccessible.join(", ")
+                )));
             }
         }
 

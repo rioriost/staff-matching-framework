@@ -140,7 +140,8 @@ jobs:
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
           export HORIZONDB_CA_CERT="$tls_dir/ca.crt"
           export STAFFMATCH_TEST_DB_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime password=$runtime_password sslmode=require"
-          cargo test --locked -p staff-matching-api-bff production_reads_and_allocates_via_tls_and_rls -- --ignored
+          export STAFFMATCH_TEST_DB_MISSING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_missing_grant password=$runtime_password sslmode=require"
+          cargo test --locked -p staff-matching-api-bff production_ -- --ignored
 
   # ===========================================================================
   # Stage 1 (PR Gate): UI Contract, Fabric K-Anonymity & Invariants Registry

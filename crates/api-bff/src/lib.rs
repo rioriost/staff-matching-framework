@@ -2074,30 +2074,35 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    #[tokio::test]
-    #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
-    async fn production_reads_and_allocates_via_tls_and_rls() {
-        let url = std::env::var("STAFFMATCH_TEST_DB_URL")
-            .expect("TLS fixture connection string required");
-        const SECRET: &str = "test-only-principal-signing-secret-1234";
-        const ACTOR: &str = "00000000-0000-0000-0000-000000000099";
-        const TENANT: &str = "11111111-1111-1111-1111-111111111111";
-        const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
+    const FIXTURE_TENANT: &str = "11111111-1111-1111-1111-111111111111";
+    const FIXTURE_SIGNING_SECRET: &str = "test-only-principal-signing-secret-1234";
+
+    fn production_fixture_app(url_env: &str) -> (Router, String) {
+        let url = std::env::var(url_env)
+            .unwrap_or_else(|_| panic!("TLS fixture connection string required in {url_env}"));
         let app = build_app(
             AppState::new_production(
                 HorizonDbRepository::with_connection_config(Some(url), "require"),
-                SECRET,
+                FIXTURE_SIGNING_SECRET,
             )
             .unwrap(),
         );
         let token = auth::issue_signed_principal_token(
-            SECRET,
-            ACTOR,
-            TENANT,
+            FIXTURE_SIGNING_SECRET,
+            "00000000-0000-0000-0000-000000000099",
+            FIXTURE_TENANT,
             "shared",
             AppRole::Operator,
             u64::MAX / 2,
         );
+        (app, token)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
+    async fn production_reads_and_allocates_via_tls_and_rls() {
+        const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
+        let (app, token) = production_fixture_app("STAFFMATCH_TEST_DB_URL");
         let send = |uri: &str, body: Option<&str>| {
             let request = Request::builder()
                 .uri(uri)
@@ -2126,9 +2131,9 @@ mod tests {
             .unwrap();
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
         let unassigned_actor = auth::issue_signed_principal_token(
-            SECRET,
+            FIXTURE_SIGNING_SECRET,
             "00000000-0000-0000-0000-000000000098",
-            TENANT,
+            FIXTURE_TENANT,
             "shared",
             AppRole::Operator,
             u64::MAX / 2,
@@ -2157,6 +2162,37 @@ mod tests {
         assert!(assignments
             .iter()
             .all(|assignment| assignment["job_id"] == ALLOWED_JOB));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the missing-grant role in db/tests/production_api_fixture.sql"]
+    async fn production_readiness_rejects_missing_dispatch_grant() {
+        let (app, token) = production_fixture_app("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
+        let allocation = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/matching/global-mcmf")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allocation.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let readiness = app
+            .oneshot(Request::get("/api/v1/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = readiness.status();
+        let body = to_bytes(readiness.into_body(), 65536).await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
     }
 
     #[test]
