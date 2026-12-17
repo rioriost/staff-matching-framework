@@ -1,11 +1,24 @@
 use serde_json::{json, Value};
 use staff_matching_api_bff::demo::build_demo_dataset;
 use staff_matching_domain::OperatorWeights;
-use staff_matching_solver::{benchmark_parallel_mcmf, solve_tenant_global_matching};
+use staff_matching_solver::{
+    benchmark_parallel_mcmf, decompose_bipartite_graph, solve_tenant_global_matching,
+    solve_via_min_cost_max_flow, BipartiteCandidateEdge, OptimalityScope,
+};
 use staff_matching_wasm_plugins::WasmPluginSandbox;
 use std::time::Instant;
 
-fn measure(samples: usize, mut run: impl FnMut() -> Value) -> Value {
+const STAFF_COUNT: usize = 10_000;
+const JOB_COUNT: usize = 1_000;
+const STAFF_PER_JOB: usize = STAFF_COUNT / JOB_COUNT;
+const HOME_OPTIMUM_BP: i64 = 9_999;
+const NEXT_OPTIMUM_BP: i64 = 10_000;
+
+fn measure<T>(
+    samples: usize,
+    mut run: impl FnMut() -> T,
+    mut summarize: impl FnMut(T) -> Value,
+) -> Value {
     for _ in 0..3 {
         std::hint::black_box(run());
     }
@@ -13,8 +26,9 @@ fn measure(samples: usize, mut run: impl FnMut() -> Value) -> Value {
     let mut previous = None;
     for _ in 0..samples {
         let start = Instant::now();
-        let outcome = std::hint::black_box(run());
+        let result = std::hint::black_box(run());
         measurements.push(start.elapsed().as_micros());
+        let outcome = summarize(result);
         if let Some(ref expected) = previous {
             assert_eq!(
                 &outcome, expected,
@@ -33,6 +47,85 @@ fn measure(samples: usize, mut run: impl FnMut() -> Value) -> Value {
         "samples_us": measurements,
         "outcome": previous,
     })
+}
+
+fn next_job(job_idx: usize) -> usize {
+    (job_idx + 1) % JOB_COUNT
+}
+
+fn connected_exact_kernel(samples: usize) -> Value {
+    let mut edges = Vec::with_capacity(25_000);
+    for staff_idx in 0..STAFF_COUNT {
+        let job_idx = staff_idx / STAFF_PER_JOB;
+        let position = staff_idx % STAFF_PER_JOB;
+        edges.push(BipartiteCandidateEdge {
+            staff_idx,
+            job_idx,
+            score_bp: if position == 0 {
+                HOME_OPTIMUM_BP
+            } else {
+                6_000 + job_idx as i64
+            },
+        });
+        edges.push(BipartiteCandidateEdge {
+            staff_idx,
+            job_idx: next_job(job_idx),
+            score_bp: if position == 1 {
+                NEXT_OPTIMUM_BP
+            } else {
+                7_000 + job_idx as i64
+            },
+        });
+        if position < STAFF_PER_JOB / 2 {
+            edges.push(BipartiteCandidateEdge {
+                staff_idx,
+                job_idx: (job_idx + 2 + staff_idx % (JOB_COUNT - 2)) % JOB_COUNT,
+                score_bp: 8_000 + job_idx as i64,
+            });
+        }
+    }
+
+    // The two highest-scoring edges into each job use distinct staff across all jobs.
+    let expected_pairs: Vec<_> = (0..JOB_COUNT)
+        .flat_map(|job_idx| {
+            let staff_idx = job_idx * STAFF_PER_JOB;
+            [
+                (staff_idx, job_idx, HOME_OPTIMUM_BP),
+                (staff_idx + 1, next_job(job_idx), NEXT_OPTIMUM_BP),
+            ]
+        })
+        .collect();
+    let expected_utility_bp = JOB_COUNT as i64 * (HOME_OPTIMUM_BP + NEXT_OPTIMUM_BP);
+    let job_caps = vec![2; JOB_COUNT];
+    measure(
+        samples,
+        || {
+            let components = decompose_bipartite_graph(STAFF_COUNT, &job_caps, &edges);
+            let [component] = components.as_slice() else {
+                panic!("Exact benchmark must form one connected component");
+            };
+            let result = solve_via_min_cost_max_flow(component);
+            (components, result)
+        },
+        |(components, (mut pairs, utility_bp))| {
+            let component = &components[0];
+            assert_eq!(component.local_edges.len(), edges.len());
+            assert_eq!(component.global_staff_indices.len(), STAFF_COUNT);
+            assert_eq!(component.global_job_indices.len(), JOB_COUNT);
+            pairs.sort_unstable();
+            assert_eq!(pairs, expected_pairs, "Exact benchmark assignments");
+            assert_eq!(utility_bp, expected_utility_bp, "Exact benchmark utility");
+            json!({
+                "eligible_edges": edges.len(),
+                "retained_edges": component.local_edges.len(),
+                "components": components.len(),
+                "assigned_pairs": pairs.len(),
+                "total_utility_bp": utility_bp,
+                "expected_utility_bp": expected_utility_bp,
+                "optimality_scope": OptimalityScope::AllEligibleCandidates
+            })
+        },
+    )
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     staff_template.current_tenure_days_at_client.clear();
     staff_template.former_direct_employer_ids.clear();
     staff_template.prior_client_ids.clear();
-    let staff: Vec<_> = (0..10_000)
+    let staff: Vec<_> = (0..STAFF_COUNT)
         .map(|i| {
             let mut s = staff_template.clone();
             s.staff_id = format!("fixture-staff-{i:05}");
@@ -62,7 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             s
         })
         .collect();
-    let jobs: Vec<_> = (0..1_000)
+    let jobs: Vec<_> = (0..JOB_COUNT)
         .map(|i| {
             let mut j = data.jobs[0].clone();
             j.job_id = format!("fixture-job-{i:04}");
@@ -78,18 +171,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let weights = OperatorWeights::default_for(tenant, "benchmark", "benchmark", 90.0);
     let sandbox = WasmPluginSandbox::new();
-    let synthetic = measure(samples, || {
-        let result = benchmark_parallel_mcmf(staff.len(), jobs.len());
-        json!({"retained_edges": result.candidate_edges, "components": result.connected_components,
+    let synthetic = measure(
+        samples,
+        || benchmark_parallel_mcmf(staff.len(), jobs.len()),
+        |result| {
+            json!({"retained_edges": result.candidate_edges, "components": result.connected_components,
             "assigned_pairs": result.assigned_pairs, "total_utility": result.total_utility_score})
-    });
-    let overlapping = measure(samples, || {
-        let result =
-            solve_tenant_global_matching(tenant, &jobs, &staff, &weights, &[], &sandbox, &[]);
-        json!({"eligible_edges":result.eligible_edges_before_pruning, "retained_edges": result.feasible_edges,
+        },
+    );
+    let connected = connected_exact_kernel(samples);
+    let overlapping = measure(
+        samples,
+        || solve_tenant_global_matching(tenant, &jobs, &staff, &weights, &[], &sandbox, &[]),
+        |result| {
+            json!({"eligible_edges":result.eligible_edges_before_pruning, "retained_edges": result.feasible_edges,
             "components": result.connected_components, "assigned_pairs": result.assignments.len(),
             "total_utility": result.total_utility_score, "optimality_scope": result.optimality_scope})
-    });
+        },
+    );
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -98,10 +197,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "logical_cpus": std::thread::available_parallelism()?.get(),
             "rayon_threads": rayon::current_num_threads(),
-            "profile": "release", "fixture": "allocation-v1 (deterministic, no RNG)",
+            "profile": "release", "fixture": "allocation-v2 (deterministic, no RNG)",
             "database": false, "plugins": false, "warmup": 3,
             "staff": staff.len(), "jobs": jobs.len(),
-            "workloads": {"disconnected_kernel": synthetic, "overlapping_demo_pipeline": overlapping}
+            "workloads": {"disconnected_kernel": synthetic, "connected_exact_kernel": connected,
+                "overlapping_demo_pipeline": overlapping}
         }))?
     );
     Ok(())

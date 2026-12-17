@@ -189,7 +189,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Execute high-case property tests & exact reference solver verification
         run: cargo test --workspace --release -- --nocapture
-      - name: Record synthetic kernel and overlapping pipeline timings
+      - name: Record synthetic exact solver and demo pipeline timings
         run: |
           export BENCHMARK_COMMIT="$GITHUB_SHA"
           export BENCHMARK_RUSTC="$(rustc --version)"
@@ -199,6 +199,10 @@ jobs:
             .workloads
             | all(.[]; (.samples_us | length) == 30 and .outcome.assigned_pairs == 2000)
               and .disconnected_kernel.outcome.components == 50
+              and (.connected_exact_kernel.outcome | .components == 1 and .eligible_edges == 25000
+                  and .retained_edges == .eligible_edges and .total_utility_bp == 19999000
+                  and .total_utility_bp == .expected_utility_bp
+                  and .optimality_scope == "all_eligible_candidates")
               and .overlapping_demo_pipeline.outcome.components == 1
               and .overlapping_demo_pipeline.outcome.optimality_scope == "retained_candidates_only"
           ' allocation-benchmark.json
