@@ -183,6 +183,33 @@ $$;
 
 ROLLBACK;
 
+BEGIN;
+UPDATE matching_core.job_orders
+SET start_date = '2026-10-10', workplace_id = 'f0000000-0000-0000-0000-000000000101',
+    dispatch_permitted = true, minimum_shift_rest_hours = 11
+WHERE order_id = 'cccccccc-0001-0001-0001-000000000001';
+DO $$
+DECLARE
+    target_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
+    branch CONSTANT uuid := 'b0000000-0000-0000-0000-000000000001';
+    tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
+    actor CONSTANT uuid := '00000000-0000-0000-0000-000000000099';
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
+        RAISE EXCEPTION 'Verified dispatch fixture must produce an eligible edge';
+    END IF;
+    UPDATE matching_core.job_orders j SET min_pay_rate = 500 WHERE j.order_id = target_order;
+    IF EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
+        RAISE EXCEPTION 'A rate below the regional floor must not reach the allocation graph';
+    END IF;
+    UPDATE matching_core.job_orders j SET min_pay_rate = 1163, minimum_shift_rest_hours = 10 WHERE j.order_id = target_order;
+    IF EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
+        RAISE EXCEPTION 'An insufficient rest period must not reach the allocation graph';
+    END IF;
+END
+$$;
+ROLLBACK;
+
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public, contract_finance, matching_core, pii_vault FROM staffmatch_pool_verifier;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA pii_vault FROM staffmatch_pool_verifier;
 REVOKE USAGE ON SCHEMA public, saas_control, industry_master, contract_finance, matching_core, pii_vault FROM staffmatch_pool_verifier;

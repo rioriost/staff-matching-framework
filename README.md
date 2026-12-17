@@ -40,8 +40,8 @@
    - テナント内でも 5 つの RBAC ロール（`MatchingOperator`, `BranchManager`, `SecurityAdmin`, `ComplianceOfficer`, `FabricAnalyticsReader`）ごとに PII 射影を制御。さらに **Token-Bucket 速度制限（15 分あたり最大 20 件の連絡先開示）** と **SHA-256 ハッシュチェーン監査証跡** により、内部不正による大量名簿持ち出しを防止。
 4. **オペレーター暗黙知のオンライン学習（Contextual Multiplicative Weights）**
    - オペレーターが候補提案に対して行う評価（推薦・条件調整・見送り）および理由軸（スキル・賃金・通勤・定着実績・シフト）を、オペレーター個人の重みベクトル $w_u \in [500\text{bp}, 3000\text{bp}]^5$（$\sum w_u = 10000\text{bp}$）へ即時反映し、次回のマッチング順位をパーソナライズ。
-5. **大規模でも性能劣化しない Rust + 連結成分分解 × 並列最小費用流（MCMF）ソルバ**
-   - 求人・人材の二部グラフを **Union-Find（Disjoint-Set）で独立した連結成分に分解** し、**Rayon ワークスティーリング並列スレッドプール** 上で Successive Shortest Path 最小費用流（MCMF）を実行。10,000 人 × 1,000 案件規模でも二重アサインゼロ（`capacity = 1`）の全体最適割当を高速に算出。
+5. **Rust + 連結成分分解 × 最小費用流（MCMF）ソルバ**
+   - 候補グラフ上で充足数を最大化し、同じ充足数では適合度の総和を最大化します。スタッフ容量は 1 です。デモの大規模入力では候補を絞り、`optimality_scope: retained_candidates_only` として全候補に対する最適性と区別します。本番 API は候補を黙って切り捨てず、計算上限を超える要求は `422` で拒否します。
 6. **Microsoft Fabric / Fabric IQ 連携と M365 Copilot 自然言語因果分析**
    - HorizonDB の `tenant_core` を **OneLake Mirroring** で準リアルタイム同期（`tenant_pii_vault` は物理除外）。
    - **DirectLake セマンティックモデル（`k >= 5` k-匿名性ガード + RLS）** と **Fabric IQ オントロジー** により、M365 Copilot から *「オペレーターAとオペレーターBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」* といった自然言語の問いに対し、個人情報を保護したまま統計検定・傾向スコア原因分析を返答。
@@ -91,7 +91,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`006`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`007`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -141,7 +141,7 @@ cd staff-matching-framework
 ローカルで単体起動して Web コンソール（`http://localhost:8080`）を確認する場合は以下を実行します。
 
 ```bash
-cargo run -p staff-matching-api-bff
+STAFFMATCH_EXECUTION_MODE=demo cargo run -p staff-matching-api-bff
 ```
 
 ---
@@ -200,49 +200,48 @@ az containerapp update \
 azd env get-value SERVICE_API_BFF_URI
 ```
 
-デプロイ完了後、出力された **Azure Container Apps の URL（`SERVICE_API_BFF_URI`）** をブラウザで開くと、以下のオペレーター向けマッチング業務コンソール画面が表示されます（画面最上部のトグルスイッチで「デモモード ON / OFF」を切り替え可能です）。
+以下は明示的に `STAFFMATCH_EXECUTION_MODE=demo` を指定した環境の画面です。画面のトグルは表示切替であり、サーバーの実行モードや認可を切り替えません。本番モードはデモ UI を配信しません。
 
 ![Azure Container Apps を開いた際の画面 (images/UI.webp)](./images/UI.webp)
 
 ---
 
-### Step 4: HorizonDB 5 スキーマと業界共通初期マスタの投入
+### Step 4: 本番実行モードと DB のセットアップ
 
-`staff-matching-api-bff` は起動時に `HORIZONDB_ENDPOINT` が設定されていれば自動的に接続を確立し、5 スキーマ（`saas_control`, `tenant_core`, `tenant_pii_vault`, `ai_staging`, `contract_finance`）の DDL と初期マスタデータをブートストラップします。  
-また、閉域網内の管理ジャンプホストから `psql` で直接マイグレーションと初期データを適用する場合は、以下の順序で実行できます。
+既定は `production` です。専用の 32 バイト以上の `BFF_AUTH_SECRET` と、非管理者・`NOBYPASSRLS` の実行用ロールで `sslmode=require` を使う `HORIZONDB_URL` をシークレット経由で注入します。TLS はサーバー証明書とホスト名を検証します。マイグレーションは起動時に行わず、別の管理者資格情報で実行します。本番にはデモシードを投入しないでください。
 
 ```bash
 export PGHOST="<your-horizondb-cluster>.japaneast.horizondb.postgres.database.azure.com"
 export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
-export PGSSLMODE="require"
+export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜006)
+# 1. DDL マイグレーション (001〜007)
 for f in db/migrations/00*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
 
-# 2. 業界共通マスタ・3者間契約・デモテナント初期データ (001〜006)
-for f in db/seeds/00*.sql; do
-  psql -v ON_ERROR_STOP=1 -f "$f"
-done
-
-# 3. FORCE RLS (行レベルセキュリティ) 100% カバレッジ検証
-psql -v ON_ERROR_STOP=1 -f db/tests/rls_coverage_test.sql
+# 2. DBA が別途作成した実行用ロールに必要な読み取り権限だけを付与
+psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/production_runtime.sql
 ```
+
+`--migrate-only` を使う場合は管理者専用の `HORIZONDB_MIGRATION_URL` を指定します。必要なマスタ・所属支店・求人データは承認済みのデータソースから登録してください。求人の派遣可否、就業場所、休息時間、勤務地の最低賃金が確認できなければ割当に含めません。
+
+本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、稼働中テナントに有効な所属ロールが必要です。現時点では共有 RLS テナントのみ対応し、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
 ---
 
-### Step 5: 本番稼働ゲート（Gate G6）によるライブ検証
+### Step 5: 本番疎通確認とリリースゲート
 
-デプロイ完了後、Gate G6 スクリプトを実行して、Azure HorizonDB クラスタの状態（`Ready`）、5 スキーマ構成、3 者間契約マージン検証、求人検索・候補者マッチング API、デモモード切替 UI、ガバナンスタグがすべて正常稼働していることを確認します。
+`production-smoke` は、HTTPS 経由の本番 readiness、無認証の拒否、署名済み試験テナントの求人参照と 1 件以上の割当を確認します。試験用支店には割当可能な求人とスタッフの組を用意します。G6 の合格とは別です。負荷・無停止 Stamp 移行・PITR・実リソース・カバレッジの証跡がない限り、`G6` は未検証として失敗します。
 
 ```bash
 export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
-export AZURE_RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP)
-
-./scripts/gates/verify-gate.sh G6
+# BFF_SMOKE_TOKEN は署名済みの短命な試験用トークンをシークレット経由で設定
+./scripts/gates/verify-gate.sh production-smoke
 ```
+
+性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は全サンプル、p50/p95/p99、候補の絞り込み範囲、割当件数を JSON に保存します。合成・DB なしなので、G3-4 の対象ワーカーや G6 の本番負荷の証跡にはできません。
 
 ---
 

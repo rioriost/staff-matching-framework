@@ -77,7 +77,8 @@ pub struct FeedbackUpdateResult {
     pub sanitized_note: String,
     pub extracted_axes: Vec<String>,
     pub extracted_tags: Vec<String>,
-    pub monotone_verified: bool,
+    pub primary_weight_direction_verified: bool,
+    pub score_changed_in_verdict_direction: bool,
 }
 
 /// Scrubs accidental raw PII (phone numbers, email addresses, 12-digit numbers) from free-text
@@ -520,11 +521,15 @@ pub fn apply_operator_feedback_with_note(
     weights.feedback_count += 1;
 
     let updated_score = compute_personalized_score(weights, sample_breakdown);
-    let monotone_verified = match verdict {
+    let primary_weight_direction_verified = match verdict {
         FeedbackVerdict::Accept => weights.weights_bp[axis_idx] >= prev_weights[axis_idx],
         FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
             weights.weights_bp[axis_idx] <= prev_weights[axis_idx]
         }
+    };
+    let score_changed_in_verdict_direction = match verdict {
+        FeedbackVerdict::Accept => updated_score > prev_score,
+        FeedbackVerdict::Modify | FeedbackVerdict::Reject => updated_score < prev_score,
     };
 
     let mut extracted_tags = nl.extracted_tags;
@@ -543,7 +548,8 @@ pub fn apply_operator_feedback_with_note(
         sanitized_note: nl.sanitized_note,
         extracted_axes,
         extracted_tags,
-        monotone_verified,
+        primary_weight_direction_verified,
+        score_changed_in_verdict_direction,
     }
 }
 
@@ -622,6 +628,29 @@ mod tests {
     }
 
     #[test]
+    fn increasing_a_weight_does_not_claim_the_normalized_score_rose() {
+        let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sample = ScoreBreakdown {
+            skill_similarity: 0.2,
+            graph_credential_fit: 0.8,
+            commute_ergonomics: 0.8,
+            tariff_margin_fit: 0.8,
+            predicted_retention: 0.8,
+        };
+        let update = apply_operator_feedback_with_note(
+            &mut weights,
+            FeedbackVerdict::Accept,
+            FeedbackReasonCode::NaturalLanguageAuto,
+            "Rustの実務経験が十分",
+            180,
+            &sample,
+        );
+        assert!(update.primary_weight_direction_verified);
+        assert!(update.updated_score < update.previous_score);
+        assert!(!update.score_changed_in_verdict_direction);
+    }
+
+    #[test]
     fn operator_feedback_shifts_axis_monotonically() {
         let mut weights = OperatorWeights::default_for(
             "11111111-1111-1111-1111-111111111111",
@@ -644,7 +673,7 @@ mod tests {
             180,
             &sample,
         );
-        assert!(res_accept.monotone_verified);
+        assert!(res_accept.primary_weight_direction_verified);
         assert_eq!(res_accept.updated_weights_bp[1], 1680);
 
         let res_reject = apply_operator_feedback(
@@ -654,7 +683,7 @@ mod tests {
             200,
             &sample,
         );
-        assert!(res_reject.monotone_verified);
+        assert!(res_reject.primary_weight_direction_verified);
         assert_eq!(res_reject.updated_weights_bp[2], 1300);
     }
 
@@ -686,7 +715,7 @@ mod tests {
             &sample,
         );
 
-        assert!(res.monotone_verified);
+        assert!(res.primary_weight_direction_verified);
         // Commute or tariff concern inferred automatically as primary axis
         assert!(
             res.targeted_axis_index == 2 || res.targeted_axis_index == 3,
@@ -789,7 +818,7 @@ mod tests {
                     step_bp,
                     &sample,
                 );
-                prop_assert!(res.monotone_verified);
+                prop_assert!(res.primary_weight_direction_verified);
                 for w in res.updated_weights_bp {
                     prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w));
                 }

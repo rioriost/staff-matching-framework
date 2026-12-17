@@ -16,6 +16,7 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    libssl3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 appgroup \
     && useradd -u 10001 -g appgroup -m -s /usr/sbin/nologin appuser

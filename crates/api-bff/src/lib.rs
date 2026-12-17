@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod demo;
 pub mod horizondb_repo;
+mod production;
 pub mod repository;
 pub mod seed_data;
 
@@ -30,8 +31,8 @@ use staff_matching_security_guard::{
 };
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
-    solve_global_matching, solve_incremental_component, solve_tenant_global_matching,
-    GlobalMcmfSummary,
+    is_candidate_eligible, solve_global_matching, solve_incremental_component,
+    solve_tenant_global_matching, GlobalMcmfSummary,
 };
 use staff_matching_wasm_plugins::{
     PluginExecutionReceipt, TenantPluginDescriptor, WasmPluginSandbox,
@@ -55,7 +56,7 @@ pub struct AppState {
     pub velocity_limiter: VelocityLimiter,
     pub audit_ledger: AuditLedger,
     pub wasm_sandbox: WasmPluginSandbox,
-    pub latest_mcmf_benchmark: Arc<RwLock<GlobalMcmfSummary>>,
+    pub demo_mcmf_sample: Option<GlobalMcmfSummary>,
     pub horizon_repo: HorizonDbRepository,
 }
 
@@ -66,17 +67,13 @@ impl Default for AppState {
 }
 
 impl AppState {
-    /// Initializes BFF state with the isolated demo dataset (`ExecutionMode::Demo` by default,
-    /// or `ExecutionMode::from_env()` when overridden).
+    /// Initializes the isolated demo dataset, never the production backend.
     pub fn new_seeded() -> Self {
         let dataset = demo::build_demo_dataset();
         let mcmf_bench = benchmark_parallel_mcmf(10_000, 1_000);
-        let auth_secret = std::env::var("BFF_AUTH_SECRET")
-            .unwrap_or_else(|_| DEFAULT_DEV_AUTH_SECRET.to_string());
-
         Self {
-            execution_mode: ExecutionMode::from_env(),
-            auth_secret,
+            execution_mode: ExecutionMode::Demo,
+            auth_secret: DEFAULT_DEV_AUTH_SECRET.to_string(),
             tenants: Arc::new(RwLock::new(dataset.tenants)),
             staff: Arc::new(RwLock::new(dataset.staff)),
             jobs: Arc::new(RwLock::new(dataset.jobs)),
@@ -86,7 +83,7 @@ impl AppState {
             velocity_limiter: VelocityLimiter::new(20),
             audit_ledger: AuditLedger::new(),
             wasm_sandbox: WasmPluginSandbox::new(),
-            latest_mcmf_benchmark: Arc::new(RwLock::new(mcmf_bench)),
+            demo_mcmf_sample: Some(mcmf_bench),
             horizon_repo: HorizonDbRepository::from_env(),
         }
     }
@@ -95,11 +92,14 @@ impl AppState {
     pub fn new_production(
         horizon_repo: HorizonDbRepository,
         auth_secret: impl Into<String>,
-    ) -> Self {
-        let mcmf_bench = benchmark_parallel_mcmf(100, 20);
-        Self {
+    ) -> Result<Self, &'static str> {
+        let auth_secret = auth_secret.into();
+        if auth_secret.trim().len() < 32 || auth_secret.trim() == DEFAULT_DEV_AUTH_SECRET {
+            return Err("Production requires a dedicated BFF_AUTH_SECRET of at least 32 bytes");
+        }
+        Ok(Self {
             execution_mode: ExecutionMode::Production,
-            auth_secret: auth_secret.into(),
+            auth_secret,
             tenants: Arc::new(RwLock::new(Vec::new())),
             staff: Arc::new(RwLock::new(Vec::new())),
             jobs: Arc::new(RwLock::new(Vec::new())),
@@ -109,9 +109,9 @@ impl AppState {
             velocity_limiter: VelocityLimiter::new(20),
             audit_ledger: AuditLedger::new(),
             wasm_sandbox: WasmPluginSandbox::new(),
-            latest_mcmf_benchmark: Arc::new(RwLock::new(mcmf_bench)),
+            demo_mcmf_sample: None,
             horizon_repo,
-        }
+        })
     }
 
     pub fn authenticate(
@@ -129,6 +129,10 @@ impl AppState {
 }
 
 pub fn build_app(state: AppState) -> Router {
+    if state.execution_mode == ExecutionMode::Production {
+        return production::router().with_state(state);
+    }
+
     let web_dir =
         std::env::var("WEB_PORTAL_DIR").unwrap_or_else(|_| "apps/web-portal/dist".to_string());
 
@@ -368,7 +372,7 @@ async fn global_mcmf_solve_handler(
     Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
         "operator_id": operator_id,
-        "solver_pipeline": "HorizonDB fetch_eligible_candidate_edges() -> Union-Find Component Decomposition -> Rayon Parallel Min-Cost Max-Flow",
+        "solver_pipeline": "Demo in-memory candidate graph / component MCMF",
         "result": global_result
     })))
 }
@@ -391,8 +395,10 @@ pub struct CreateTenantResponse {
 
 async fn create_tenant_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<CreateTenantRequest>,
-) -> (StatusCode, Json<CreateTenantResponse>) {
+) -> Result<(StatusCode, Json<CreateTenantResponse>), AuthError> {
+    require_demo_admin(&state, &headers)?;
     let tenant_id = uuid::Uuid::new_v4().to_string();
     let stamp_id = match req.isolation_mode {
         IsolationMode::SharedPoolRls => None,
@@ -427,23 +433,25 @@ async fn create_tenant_handler(
         .write()
         .expect("tenants write lock")
         .push(summary.clone());
-    (
+    Ok((
         StatusCode::CREATED,
         Json(CreateTenantResponse {
             tenant: summary,
             stack_plan,
         }),
-    )
+    ))
 }
 
 async fn delete_tenant_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(tenant_id): Path<String>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, AuthError> {
+    require_demo_admin(&state, &headers)?;
     let mut guard = state.tenants.write().expect("tenants write lock");
     let before = guard.len();
     guard.retain(|t| t.tenant_id != tenant_id && t.tenant_slug != tenant_id);
-    if guard.len() < before {
+    Ok(if guard.len() < before {
         (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -460,7 +468,14 @@ async fn delete_tenant_handler(
                 "error": "Tenant not found"
             })),
         )
+    })
+}
+
+fn require_demo_admin(state: &AppState, headers: &HeaderMap) -> Result<(), AuthError> {
+    if state.authenticate(headers, None)?.role != AppRole::SecurityAdmin {
+        return Err(AuthError::InsufficientRole);
     }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -468,8 +483,8 @@ pub struct SaasMetricsResponse {
     pub active_tenants: usize,
     pub shared_pool_rls_tenants: usize,
     pub dedicated_stamp_tenants: usize,
-    pub diskann_recall_p95_ms: f64,
-    pub mcmf_benchmark: GlobalMcmfSummary,
+    pub diskann_recall_p95_ms: Option<f64>,
+    pub demo_mcmf_sample: Option<GlobalMcmfSummary>,
     pub audit_chain_verified: bool,
     pub total_audit_events: usize,
     pub sentinel_pii_alerts_last_24h: usize,
@@ -491,18 +506,12 @@ async fn saas_metrics_handler(State(state): State<AppState>) -> Json<SaasMetrics
         .iter()
         .filter(|e| e.decision != Decision::Allow)
         .count();
-    let mcmf = state
-        .latest_mcmf_benchmark
-        .read()
-        .expect("mcmf lock")
-        .clone();
-
     Json(SaasMetricsResponse {
         active_tenants: tenants.len(),
         shared_pool_rls_tenants: shared_count,
         dedicated_stamp_tenants: stamp_count,
-        diskann_recall_p95_ms: 14.2,
-        mcmf_benchmark: mcmf,
+        diskann_recall_p95_ms: None,
+        demo_mcmf_sample: state.demo_mcmf_sample.clone(),
         audit_chain_verified: state.audit_ledger.verify_integrity(),
         total_audit_events: audit_events.len(),
         sentinel_pii_alerts_last_24h: denied_alerts,
@@ -1264,6 +1273,8 @@ async fn get_job_detail_handler(
                 "connected_components_count": global_mcmf.connected_components,
                 "solved_components_count": global_mcmf.solved_components,
                 "feasible_edges_count": global_mcmf.feasible_edges,
+                "eligible_edges_before_pruning": global_mcmf.eligible_edges_before_pruning,
+                "optimality_scope": global_mcmf.optimality_scope,
                 "total_assigned_pairs": global_mcmf.assignments.len(),
                 "total_utility_score": global_mcmf.total_utility_score,
                 "assigned_to_this_job": global_mcmf
@@ -1510,7 +1521,7 @@ fn default_feedback_reason_code() -> FeedbackReasonCode {
 #[derive(Debug, Deserialize)]
 pub struct SubmitFeedbackRequest {
     pub tenant_id: Option<String>,
-    pub operator_id: String,
+    pub operator_id: Option<String>,
     pub proposal_id: String,
     pub job_id: Option<String>,
     pub staff_id: Option<String>,
@@ -1524,54 +1535,72 @@ async fn submit_feedback_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<SubmitFeedbackRequest>,
-) -> Result<Json<serde_json::Value>, AuthError> {
-    let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+) -> Result<Json<serde_json::Value>, Response> {
+    let principal = state
+        .authenticate(&headers, req.tenant_id.as_deref())
+        .map_err(IntoResponse::into_response)?;
     let caller_tenant = principal.tenant_id;
+    let operator_id = principal.principal_id;
+    if !matches!(principal.role, AppRole::Operator | AppRole::BranchManager)
+        || req
+            .operator_id
+            .as_ref()
+            .is_some_and(|id| id != &operator_id)
+    {
+        return Err(AuthError::InsufficientRole.into_response());
+    }
+
+    let not_found = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "MATCH_PROPOSAL_NOT_FOUND"})),
+        )
+            .into_response()
+    };
 
     let jobs_guard = state.jobs.read().expect("jobs lock");
     let staff_guard = state.staff.read().expect("staff lock");
-
-    let resolved_job = req
-        .job_id
-        .as_ref()
-        .and_then(|jid| jobs_guard.iter().find(|j| &j.job_id == jid))
-        .or_else(|| {
-            jobs_guard
-                .iter()
-                .find(|j| req.proposal_id.contains(&j.job_code))
+    let proposal = req
+        .proposal_id
+        .strip_prefix("prop-")
+        .ok_or_else(not_found)?;
+    let mut resolved = jobs_guard
+        .iter()
+        .filter(|job| {
+            job.tenant_id == caller_tenant && req.job_id.as_ref().is_none_or(|id| id == &job.job_id)
         })
-        .cloned();
-
-    let resolved_staff = req
-        .staff_id
-        .as_ref()
-        .and_then(|sid| staff_guard.iter().find(|s| &s.staff_id == sid))
-        .or_else(|| {
+        .filter_map(|job| {
+            proposal
+                .strip_prefix(&job.job_code)
+                .and_then(|suffix| suffix.strip_prefix('-'))
+                .map(|staff_code| (job, staff_code))
+        })
+        .flat_map(|(job, staff_code)| {
             staff_guard
                 .iter()
-                .find(|s| req.proposal_id.contains(&s.staff_code))
+                .filter(move |staff| {
+                    staff.tenant_id == job.tenant_id && staff.staff_code == staff_code
+                })
+                .map(move |staff| (job, staff))
         })
-        .cloned();
+        .filter(|(_, staff)| req.staff_id.as_ref().is_none_or(|id| id == &staff.staff_id));
+    let (job, staff) = resolved.next().ok_or_else(not_found)?;
+    if resolved.next().is_some() || !is_candidate_eligible(staff, job) {
+        return Err(not_found());
+    }
 
+    let job_id = job.job_id.clone();
+    let staff_id = staff.staff_id.clone();
+    let actual_breakdown = evaluate_candidate_features(staff, job);
     drop(jobs_guard);
     drop(staff_guard);
 
-    let actual_breakdown = match (&resolved_staff, &resolved_job) {
-        (Some(s), Some(j)) => evaluate_candidate_features(s, j),
-        _ => staff_matching_domain::ScoreBreakdown {
-            skill_similarity: 0.91,
-            graph_credential_fit: 0.94,
-            commute_ergonomics: 0.72,
-            tariff_margin_fit: 0.76,
-            predicted_retention: 0.93,
-        },
-    };
-
     let raw_note = req.note.as_deref().unwrap_or("");
     let mut guard = state.operator_weights.write().expect("op write lock");
-    let entry = guard.entry(req.operator_id.clone()).or_insert_with(|| {
-        OperatorWeights::default_for(&caller_tenant, &req.operator_id, &req.operator_id, 90.0)
-    });
+    let entry = guard
+        .get_mut(&operator_id)
+        .filter(|op| op.tenant_id == caller_tenant)
+        .ok_or_else(|| AuthError::InsufficientRole.into_response())?;
 
     let update_res: FeedbackUpdateResult = apply_operator_feedback_with_note(
         entry,
@@ -1582,7 +1611,6 @@ async fn submit_feedback_handler(
         &actual_breakdown,
     );
     let updated_op = entry.clone();
-    drop(guard);
 
     let resolved_reason_str = serde_json::to_value(update_res.resolved_reason_code)
         .ok()
@@ -1597,15 +1625,9 @@ async fn submit_feedback_handler(
     let fb_entry = OperatorFeedbackEntry {
         id: format!("fb-{}", fb_guard.len() + 1),
         tenant_id: caller_tenant,
-        job_id: resolved_job
-            .map(|j| j.job_id)
-            .or(req.job_id)
-            .unwrap_or_else(|| "job-3001".to_string()),
-        staff_id: resolved_staff
-            .map(|s| s.staff_id)
-            .or(req.staff_id)
-            .unwrap_or_else(|| "stf-1001".to_string()),
-        operator_id: req.operator_id.clone(),
+        job_id,
+        staff_id,
+        operator_id: operator_id.clone(),
         operator_name: updated_op.operator_name.clone(),
         verdict: verdict_str,
         reason_code: resolved_reason_str.clone(),
@@ -1619,7 +1641,7 @@ async fn submit_feedback_handler(
 
     Ok(Json(serde_json::json!({
         "proposal_id": req.proposal_id,
-        "operator_id": req.operator_id,
+        "operator_id": operator_id,
         "verdict": req.verdict,
         "reason_code": resolved_reason_str,
         "note": update_res.sanitized_note,
@@ -2053,6 +2075,227 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
+    async fn production_reads_and_allocates_via_tls_and_rls() {
+        let url = std::env::var("STAFFMATCH_TEST_DB_URL")
+            .expect("TLS fixture connection string required");
+        const SECRET: &str = "test-only-principal-signing-secret-1234";
+        const ACTOR: &str = "00000000-0000-0000-0000-000000000099";
+        const TENANT: &str = "11111111-1111-1111-1111-111111111111";
+        const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
+        let app = build_app(
+            AppState::new_production(
+                HorizonDbRepository::with_connection_config(Some(url), "require"),
+                SECRET,
+            )
+            .unwrap(),
+        );
+        let token = auth::issue_signed_principal_token(
+            SECRET,
+            ACTOR,
+            TENANT,
+            "shared",
+            AppRole::Operator,
+            u64::MAX / 2,
+        );
+        let send = |uri: &str, body: Option<&str>| {
+            let request = Request::builder()
+                .uri(uri)
+                .header("Authorization", format!("Bearer {token}"));
+            let request = if let Some(body) = body {
+                request
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_owned()))
+            } else {
+                request.body(Body::empty())
+            }
+            .unwrap();
+            app.clone().oneshot(request)
+        };
+        let ready = send("/api/v1/readyz", None).await.unwrap();
+        let status = ready.status();
+        let body = to_bytes(ready.into_body(), 65536).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let allowed = send(&format!("/api/v1/jobs/{ALLOWED_JOB}"), None)
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let denied = send("/api/v1/jobs/cccccccc-0001-0001-0001-000000000002", None)
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        let unassigned_actor = auth::issue_signed_principal_token(
+            SECRET,
+            "00000000-0000-0000-0000-000000000098",
+            TENANT,
+            "shared",
+            AppRole::Operator,
+            u64::MAX / 2,
+        );
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/jobs")
+                    .header("Authorization", format!("Bearer {unassigned_actor}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let matched = send("/api/v1/matching/global-mcmf", Some("{}"))
+            .await
+            .unwrap();
+        let status = matched.status();
+        let body = to_bytes(matched.into_body(), 65536).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let assignments = result["result"]["assignments"].as_array().unwrap();
+        assert!(!assignments.is_empty());
+        assert!(assignments
+            .iter()
+            .all(|assignment| assignment["job_id"] == ALLOWED_JOB));
+    }
+
+    #[test]
+    fn allocation_uses_eligible_edges_and_the_same_graph_for_delta() {
+        let data = demo::build_demo_dataset();
+        let tenant = &data.jobs[0].tenant_id;
+        let mut jobs: Vec<_> = (0..5)
+            .map(|i| {
+                let mut j = data.jobs[0].clone();
+                j.job_id = format!("fixture-order-{i}");
+                j.isco_code = format!("occ-{i}");
+                j.headcount_limit = 1;
+                j
+            })
+            .collect();
+        let staff: Vec<_> = (0..5)
+            .map(|i| {
+                let mut s = data.staff[0].clone();
+                s.staff_id = format!("fixture-worker-{i}");
+                s.tenant_id.clone_from(tenant);
+                s.current_tenure_days_at_client.clear();
+                s.former_direct_employer_ids.clear();
+                s
+            })
+            .collect();
+        let weights = OperatorWeights::default_for(tenant, "operator", "operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+        let full = |jobs: &[JobRequisition]| {
+            solve_tenant_global_matching(tenant, jobs, &staff, &weights, &[], &sandbox, &[])
+        };
+        let result = full(&jobs);
+        assert_eq!(result.feasible_edges, 25);
+        assert_eq!(result.assignments.len(), 5);
+        assert_eq!(
+            result.optimality_scope,
+            staff_matching_solver::OptimalityScope::AllEligibleCandidates
+        );
+        let delta = solve_incremental_component(
+            tenant,
+            &jobs[0].job_id,
+            &jobs,
+            &staff,
+            &weights,
+            &[],
+            &sandbox,
+            &[],
+        );
+        let ids = |result: staff_matching_solver::TenantGlobalMatchResult| {
+            result
+                .assignments
+                .into_iter()
+                .map(|m| (m.job_id, m.staff_id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(delta), ids(result));
+
+        jobs[0].hourly_pay_yen = 500;
+        jobs[1].regional_min_hourly_wage_yen = None;
+        jobs[2].hourly_pay_yen = jobs[2].regional_min_hourly_wage_yen.unwrap() as i32;
+        let constrained = full(&jobs);
+        assert_eq!(constrained.assignments.len(), 3);
+        assert!(constrained
+            .assignments
+            .iter()
+            .all(|m| m.job_id != jobs[0].job_id && m.job_id != jobs[1].job_id));
+        let proposals =
+            solve_global_matching(tenant, &staff, &jobs[..3], &weights, &[], &sandbox, 5);
+        assert!(!proposals.is_empty());
+        assert!(proposals.iter().all(|m| m.job_id == jobs[2].job_id));
+        let evaluated =
+            evaluate_job_candidates(&jobs[0], &staff, &weights, &[], &sandbox, &[], &[]);
+        assert!(evaluated.iter().all(|entry| !entry.eligible));
+    }
+
+    #[tokio::test]
+    async fn mismatched_feedback_does_not_change_weights_or_history() {
+        let state = AppState::new_seeded();
+        let app = build_app(state.clone());
+        let history_before = state.feedback_history.read().unwrap().len();
+        let weights_before = state.operator_weights.read().unwrap()["op-a"].weights_bp;
+        for (actor, staff, proposal, status) in [
+            (
+                "op-b",
+                "stf-1002",
+                "prop-JOB-TYO-3001-STF-TYO-1002",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "op-a",
+                "stf-2001",
+                "prop-JOB-TYO-3001-STF-TYO-1002",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "op-a",
+                "stf-1002",
+                "nonexistent-proposal",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/matching/feedback")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "operator_id": actor, "job_id": "job-3001", "staff_id": staff,
+                                "proposal_id": proposal, "verdict": "ACCEPT"
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+        }
+        assert_eq!(state.feedback_history.read().unwrap().len(), history_before);
+        assert_eq!(
+            state.operator_weights.read().unwrap()["op-a"].weights_bp,
+            weights_before
+        );
+        let deletion = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/saas/tenants/11111111-1111-1111-1111-111111111111")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(deletion.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
     async fn health_and_master_data_and_matching_and_fabric_iq_endpoints_succeed() {
         let state = AppState::new_seeded();
         let app = build_app(state);
@@ -2456,10 +2699,21 @@ mod tests {
 
     #[tokio::test]
     async fn production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness() {
-        let mut state = AppState::new_seeded();
-        state.execution_mode = ExecutionMode::Production;
-        state.auth_secret = "prod-test-secret".to_string();
-        state.horizon_repo.explicit_connection_url = None;
+        const SECRET: &str = "test-only-principal-signing-secret-1234";
+        assert!(
+            AppState::new_production(HorizonDbRepository::default(), DEFAULT_DEV_AUTH_SECRET)
+                .is_err()
+        );
+        let state = AppState::new_production(
+            HorizonDbRepository::with_connection_config(
+                Some("host=127.0.0.1 port=1 user=fixture".into()),
+                "require",
+            ),
+            SECRET,
+        )
+        .unwrap();
+        assert!(state.staff.read().unwrap().is_empty());
+        assert!(state.jobs.read().unwrap().is_empty());
         let app = build_app(state);
 
         // 1. /api/v1/readyz returns 503 Service Unavailable when DATABASE_URL is missing in Production
@@ -2496,8 +2750,8 @@ mod tests {
 
         // 3. Issue a valid HMAC-SHA256 signed token for Tenant 1, Operator
         let token = auth::issue_signed_principal_token(
-            "prod-test-secret",
-            "op-a",
+            SECRET,
+            "00000000-0000-0000-0000-000000000001",
             "11111111-1111-1111-1111-111111111111",
             "stamp-jpe-01",
             AppRole::Operator,
@@ -2523,7 +2777,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/staff/stf-1001")
+                    .uri("/api/v1/staff/00000000-0000-0000-0000-000000000002")
                     .header("authorization", format!("Bearer {}", token))
                     .header("x-operator-role", "ComplianceOfficer")
                     .body(Body::empty())
@@ -2533,18 +2787,18 @@ mod tests {
             .unwrap();
         assert_eq!(spoof_role_res.status(), StatusCode::FORBIDDEN);
 
-        // 6. Authentic request with matching principal succeeds (200 OK)
+        // A valid request cannot fall back to demo data when PostgreSQL is down.
         let valid_res = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/staff/stf-1001")
+                    .uri("/api/v1/staff/00000000-0000-0000-0000-000000000002")
                     .header("authorization", format!("Bearer {}", token))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(valid_res.status(), StatusCode::OK);
+        assert_eq!(valid_res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -2605,7 +2859,10 @@ mod tests {
         let fb_json: serde_json::Value =
             serde_json::from_slice(&to_bytes(fb_res.into_body(), 64 * 1024).await.unwrap())
                 .unwrap();
-        assert_eq!(fb_json["learning_result"]["monotone_verified"], true);
+        assert_eq!(
+            fb_json["learning_result"]["primary_weight_direction_verified"],
+            true
+        );
         assert!(
             fb_json["feedback_entry"]["extracted_tags"]
                 .as_array()

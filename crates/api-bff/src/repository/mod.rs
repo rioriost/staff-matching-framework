@@ -20,12 +20,8 @@ pub struct RepositoryReadiness {
 }
 
 /// Evaluates readiness strictly according to `ExecutionMode`.
-/// - In `ExecutionMode::Production`: requires a live, verified connection to HorizonDB
-///   (with TLS enforced unless explicitly overridden for local CI PostgreSQL) and all 5
-///   required schemas present. Never falls back to Demo state on error.
-/// - In `ExecutionMode::Demo`: probes HorizonDB if `HORIZONDB_URL` is configured, and
-///   otherwise transparently reports that the service is running in `Demo` mode with
-///   in-memory demo state (`demo_fallback_active = true`, `db_connected = false`).
+/// Production requires verified TLS and the required schemas. Demo always serves
+/// in-memory data, independently of whether its optional database probe succeeds.
 pub async fn evaluate_repository_readiness(
     repo: &HorizonDbRepository,
     mode: ExecutionMode,
@@ -46,7 +42,7 @@ pub async fn evaluate_repository_readiness(
             RepositoryReadiness {
                 ready,
                 execution_mode: mode,
-                backend_kind: if connected {
+                backend_kind: if mode == ExecutionMode::Production {
                     "HorizonDbPostgreSql17".to_string()
                 } else {
                     "DemoInMemoryDataset".to_string()
@@ -54,23 +50,26 @@ pub async fn evaluate_repository_readiness(
                 db_connected: connected,
                 schemas_verified,
                 tls_mode,
-                demo_fallback_active: mode == ExecutionMode::Demo && !connected,
+                demo_fallback_active: mode.is_demo(),
                 wire_status: wire_status_code,
                 error: error_detail,
             }
         }
         Err(err) => match mode {
-            ExecutionMode::Production => RepositoryReadiness {
-                ready: false,
-                execution_mode: ExecutionMode::Production,
-                backend_kind: "HorizonDbPostgreSql17".to_string(),
-                db_connected: false,
-                schemas_verified: false,
-                tls_mode: repo.ssl_mode().to_string(),
-                demo_fallback_active: false,
-                wire_status: format!("UNHEALTHY_DB_ERROR: {}", err),
-                error: Some(err.to_string()),
-            },
+            ExecutionMode::Production => {
+                tracing::warn!(%err, "Production database is not ready");
+                RepositoryReadiness {
+                    ready: false,
+                    execution_mode: ExecutionMode::Production,
+                    backend_kind: "HorizonDbPostgreSql17".to_string(),
+                    db_connected: false,
+                    schemas_verified: false,
+                    tls_mode: repo.ssl_mode().to_string(),
+                    demo_fallback_active: false,
+                    wire_status: "UNHEALTHY_DB_ERROR".to_string(),
+                    error: Some("DATABASE_UNAVAILABLE".to_string()),
+                }
+            }
             ExecutionMode::Demo => {
                 let wire_status = match &err {
                     HorizonDbError::NotConfigured => {

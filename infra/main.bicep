@@ -22,6 +22,15 @@ param horizonDbClusterName string = ''
 @description('Optional administrator password for HorizonDB (auto-derived if empty)')
 param horizonDbAdminPassword string = ''
 
+@allowed(['production', 'demo'])
+param bffExecutionMode string = 'production'
+
+@secure()
+param bffAuthSecret string = ''
+
+@secure()
+param bffDatabaseUrl string = ''
+
 var abbrs = {
   resourceGroup: 'rg-'
   containerAppsEnv: 'cae-'
@@ -117,8 +126,9 @@ module containerApps './modules/container-apps.bicep' = {
     horizonDbEndpoint: horizondb.outputs.fqdn
     horizonDbReadonlyEndpoint: horizondb.outputs.readonlyEndpoint
     horizonDbClusterName: horizondb.outputs.clusterName
-    horizonDbAdminLogin: horizondb.outputs.administratorLogin
-    horizonDbAdminPassword: effectiveHorizonDbPassword
+    executionMode: bffExecutionMode
+    authSecret: bffAuthSecret
+    databaseUrl: bffDatabaseUrl
     apiBffExists: apiBffExists
   }
 }

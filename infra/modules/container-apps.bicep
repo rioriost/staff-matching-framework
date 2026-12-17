@@ -40,12 +40,14 @@ param horizonDbReadonlyEndpoint string = ''
 @description('HorizonDB cluster resource name')
 param horizonDbClusterName string = ''
 
-@description('HorizonDB administrator login')
-param horizonDbAdminLogin string = 'hdbadmin'
+@allowed(['production', 'demo'])
+param executionMode string
 
 @secure()
-@description('HorizonDB administrator password')
-param horizonDbAdminPassword string = ''
+param authSecret string = ''
+
+@secure()
+param databaseUrl string = ''
 
 @description('Whether the container app already exists')
 param apiBffExists bool = false
@@ -170,12 +172,10 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
         transport: 'auto'
         allowInsecure: false
       }
-      secrets: empty(horizonDbAdminPassword) ? [] : [
-        {
-          name: 'horizondb-admin-password'
-          value: horizonDbAdminPassword
-        }
-      ]
+      secrets: concat(
+        empty(authSecret) ? [] : [{ name: 'bff-auth-secret', value: authSecret }],
+        empty(databaseUrl) ? [] : [{ name: 'bff-database-url', value: databaseUrl }]
+      )
       registries: [
         {
           server: containerRegistry.properties.loginServer
@@ -192,7 +192,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: [
+          env: concat([
             {
               name: 'PORT'
               value: '8080'
@@ -226,22 +226,16 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
               value: horizonDbClusterName
             }
             {
-              name: 'HORIZONDB_USER'
-              value: horizonDbAdminLogin
-            }
-            {
-              name: 'HORIZONDB_DBNAME'
-              value: 'postgres'
-            }
-            {
-              name: 'HORIZONDB_PASSWORD'
-              secretRef: empty(horizonDbAdminPassword) ? null : 'horizondb-admin-password'
+              name: 'STAFFMATCH_EXECUTION_MODE'
+              value: executionMode
             }
             {
               name: 'MANDATORY_TAGS'
               value: 'SecurityControl=Ignore,CostControl=Ignore'
             }
-          ]
+          ],
+          empty(authSecret) ? [] : [{ name: 'BFF_AUTH_SECRET', secretRef: 'bff-auth-secret' }],
+          empty(databaseUrl) ? [] : [{ name: 'HORIZONDB_URL', secretRef: 'bff-database-url' }])
         }
       ]
       scale: {

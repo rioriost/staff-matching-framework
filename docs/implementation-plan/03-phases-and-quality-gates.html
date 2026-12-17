@@ -206,6 +206,7 @@
 
       <!-- Phase 3 -->
       <section id="phase-3" class="section-card">
+        <p><strong>実装上の判定範囲:</strong> Nightly の JSON 証跡は、合成入力の単体カーネルと候補が重なるデモ経路を、複数回計測した比較用データです。割当件数、候補数、最適性の範囲、全サンプルを記録しますが、DB・プラグイン・実ワーカーを含まないため G3-4 の合格証拠ではありません。</p>
         <div class="section-header">
           <h2>Phase 3: Rust 大規模並列マッチングソルバ・オペレーター評価学習・Wasm プラグイン基盤</h2>
           <span class="req-tag amber">Wave 3 — Gate G3</span>
@@ -342,6 +343,7 @@
 
       <!-- Phase 6 -->
       <section id="phase-6" class="section-card">
+        <p><strong>判定状況: 未検証。</strong> <code>production-smoke</code> は認証付き疎通確認です。以下の負荷、データ移行、復旧、実リソース、カバレッジを、同一コミットにひも付く別の証跡で確認するまでは G6 を合格としません。</p>
         <div class="section-header">
           <h2>Phase 6: 大規模負荷試験（10万人材×2万案件）・4-Way PITR 災害復旧演習・本番リリース判定</h2>
           <span class="req-tag">Wave 6 — Gate G6 (Final GA Gate)</span>

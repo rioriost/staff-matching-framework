@@ -67,9 +67,10 @@
       "rust_target": "crates/matching-solver::is_legally_feasible_edge",
       "rust_tests": [
         "crates/matching-solver::tests::lean4_oracle_labor_law_vectors_match_100_percent",
-        "crates/matching-solver::tests::proptests::prop_labor_law_hard_constraints_hold_for_all_inputs"
+        "crates/matching-solver::tests::proptests::prop_labor_law_hard_constraints_hold_for_all_inputs",
+        "crates/api-bff::tests::allocation_uses_eligible_edges_and_the_same_graph_for_delta"
       ],
-      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql::matching_core.fetch_eligible_candidate_edges",
+      "db_target": "db/migrations/007_verified_dispatch_edges.sql::matching_core.verified_dispatch_edges",
       "sql_tests": [
         "db/tests/pool_and_pii_behavior_test.sql"
       ],
@@ -84,8 +85,8 @@
         "feedback_monotone_shift_positive",
         "feedback_monotone_shift_negative"
       ],
-      "description": "When an operator submits a positive evaluation (+1) on positive feature x with learning rate eta > 0, the updated inner-product score strictly increases; when negative (-1), the updated score strictly decreases.",
-      "rust_target": "crates/feedback-learning::apply_operator_feedback",
+      "description": "The fixed-point single-feature inner-product score strictly follows the evaluation direction for a positive feature and learning rate. This does not imply monotonicity of the normalized, multi-axis product score.",
+      "rust_target": "crates/feedback-learning::{score_with_weight,update_weight_positive,update_weight_negative}",
       "rust_tests": [
         "crates/feedback-learning::tests::lean4_oracle_feedback_vectors_match_100_percent",
         "crates/feedback-learning::tests::proptests::prop_lean4_monotone_shift_positive_and_negative",

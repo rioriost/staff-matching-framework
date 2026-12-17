@@ -97,9 +97,37 @@ pub fn is_legally_feasible_edge(inp: &DispatchComplianceInput) -> bool {
     let org_ok = inp.dispatch_end_day <= inp.org_unit_conflict_day;
     let ind_ok =
         inp.is_indefinite_employment || (inp.dispatch_end_day <= inp.individual_conflict_day);
-    let wage_ok = inp.offered_wage_yen >= inp.regional_min_wage_yen;
+    let wage_ok = meets_minimum_wage(inp.offered_wage_yen, inp.regional_min_wage_yen);
     let rest_ok = inp.rest_hours_before_shift >= 11;
     org_ok && ind_ok && wage_ok && rest_ok
+}
+
+fn meets_minimum_wage(offered: u32, minimum: u32) -> bool {
+    offered >= minimum
+}
+
+fn has_valid_wage(job: &JobRequisition) -> bool {
+    job.regional_min_hourly_wage_yen
+        .zip(u32::try_from(job.hourly_pay_yen).ok())
+        .is_some_and(|(minimum, offered)| minimum > 0 && meets_minimum_wage(offered, minimum))
+}
+
+fn missing_statutory_qualifications(staff: &StaffProfile, job: &JobRequisition) -> bool {
+    job.isco_code == "ISCO-2221"
+        && job.required_qualifications.iter().any(|req| {
+            !staff
+                .qualifications
+                .iter()
+                .any(|qualification| qualification.contains(req.as_str()))
+        })
+}
+
+pub fn is_candidate_eligible(staff: &StaffProfile, job: &JobRequisition) -> bool {
+    staff.tenant_id == job.tenant_id
+        && (job.status == "open" || job.status.is_empty())
+        && has_valid_wage(job)
+        && is_labor_law_compliant(&build_placement_ctx(staff, job))
+        && !missing_statutory_qualifications(staff, job)
 }
 
 /// Computes the 5-axis hybrid feature breakdown (DiskANN cosine + AGE graph + PostGIS commute + Tariff + Retention).
@@ -205,7 +233,7 @@ pub fn solve_global_matching(
                 }
                 let ctx = build_placement_ctx(staff, job);
                 // Hard Constraint Filter (INV-LABOR-03): Never emit non-compliant candidates!
-                if !is_labor_law_compliant(&ctx) {
+                if !is_candidate_eligible(staff, job) {
                     continue;
                 }
 
@@ -495,25 +523,15 @@ pub fn evaluate_job_candidates(
             );
         }
 
-        // Check mandatory statutory license (e.g., 正看護師 for nursing requisitions)
-        if job.isco_code == "ISCO-2221" {
-            let missing: Vec<String> = job
-                .required_qualifications
-                .iter()
-                .filter(|req| {
-                    !staff
-                        .qualifications
-                        .iter()
-                        .any(|q| q.contains(req.as_str()))
-                })
-                .cloned()
-                .collect();
-            if !missing.is_empty() {
-                ineligibility_reasons.push(format!(
-                    "医療・看護職種の必須国家資格「{}」未保有のため配置不可",
-                    missing.join("・")
-                ));
-            }
+        if !has_valid_wage(job) {
+            ineligibility_reasons
+                .push("適用最低賃金の未確認、または提示時給が最低賃金未満のため配置不可".into());
+        }
+        if job.status != "open" && !job.status.is_empty() {
+            ineligibility_reasons.push("募集が終了しているため配置不可".into());
+        }
+        if missing_statutory_qualifications(staff, job) {
+            ineligibility_reasons.push("医療・看護職種の必須国家資格未保有のため配置不可".into());
         }
 
         let eligible = ineligibility_reasons.is_empty();
@@ -757,8 +775,7 @@ pub fn evaluate_job_candidates(
     results
 }
 
-/// High-scale Connected-Components + Rayon Parallel Min-Cost Max-Flow Bipartite Solver
-/// used for batch global assignment (`10,000 staff × 1,000 jobs` in `< 1.8s`).
+/// Edge in a connected-component min-cost flow subproblem.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalFlowEdge {
     pub staff_idx: usize,
@@ -870,11 +887,20 @@ pub struct TenantGlobalMatchResult {
     pub total_staff: usize,
     pub total_jobs: usize,
     pub feasible_edges: usize,
+    pub eligible_edges_before_pruning: usize,
+    pub optimality_scope: OptimalityScope,
     pub connected_components: usize,
     pub solved_components: usize,
     pub assignments: Vec<GlobalAssignedMatch>,
     pub total_utility_score: f64,
     pub elapsed_micros: u128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimalityScope {
+    AllEligibleCandidates,
+    RetainedCandidatesOnly,
 }
 
 /// Decomposes a bipartite candidate edge set `(staff_idx, job_idx, score_bp)` into independent
@@ -1117,21 +1143,21 @@ pub fn solve_via_min_cost_max_flow(sub: &ConnectedSubproblem) -> (Vec<(usize, us
 /// Fast numeric-only candidate edge builder for high-scale (`1,000 jobs × 500 staff`)
 /// global Min-Cost Max-Flow and incremental component solving.
 /// Mirrors `matching_core.fetch_eligible_candidate_edges(top_k_per_job => 4)` in HorizonDB.
-fn build_sparse_mcmf_edges(
+fn build_candidate_graph(
     tenant_jobs: &[&JobRequisition],
     tenant_staff: &[&StaffProfile],
     operator_weights: &OperatorWeights,
     enabled_plugins: &[String],
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
-    top_k_per_job: usize,
-) -> Vec<BipartiteCandidateEdge> {
-    let per_job_edges: Vec<Vec<BipartiteCandidateEdge>> = tenant_jobs
+    approximate: bool,
+) -> (Vec<BipartiteCandidateEdge>, usize) {
+    let per_job_edges: Vec<_> = tenant_jobs
         .par_iter()
         .enumerate()
         .map(|(j_idx, job)| {
-            if job.status != "open" && !job.status.is_empty() {
-                return Vec::new();
+            if job.headcount_limit == 0 || (job.status != "open" && !job.status.is_empty()) {
+                return (Vec::new(), 0);
             }
             let pinned_for_job: Vec<&str> = pinned_pairs
                 .iter()
@@ -1139,35 +1165,11 @@ fn build_sparse_mcmf_edges(
                 .map(|(_, sid)| sid.as_str())
                 .collect();
 
-            let restrict_by_isco = tenant_staff.len() > 30;
-            let mut local_candidates: Vec<(usize, i64, bool)> = Vec::with_capacity(16);
+            let mut local_candidates: Vec<(usize, i64)> = Vec::new();
 
             for (s_idx, staff) in tenant_staff.iter().enumerate() {
-                let is_pinned = pinned_for_job.iter().any(|&pid| pid == staff.staff_id);
-                let is_core_seed =
-                    staff.staff_id.starts_with("stf-100") || staff.staff_id.starts_with("stf-200");
-                if restrict_by_isco
-                    && !is_pinned
-                    && !is_core_seed
-                    && !staff.isco_codes.iter().any(|c| c == &job.isco_code)
-                {
+                if !is_candidate_eligible(staff, job) {
                     continue;
-                }
-
-                let ctx = build_placement_ctx(staff, job);
-                if !is_labor_law_compliant(&ctx) {
-                    continue;
-                }
-                if job.isco_code == "ISCO-2221" {
-                    let missing_nurse_license = job.required_qualifications.iter().any(|req| {
-                        !staff
-                            .qualifications
-                            .iter()
-                            .any(|q| q.contains(req.as_str()))
-                    });
-                    if missing_nurse_license {
-                        continue;
-                    }
                 }
 
                 let breakdown = evaluate_candidate_features(staff, job);
@@ -1183,27 +1185,40 @@ fn build_sparse_mcmf_edges(
                 let final_score =
                     (personalized_score + (clamped_bp as f64) / 10_000.0).clamp(0.0, 1.0);
                 let mut score_bp = (final_score * 10_000.0).round() as i64;
-                if is_pinned {
+                if pinned_for_job.contains(&staff.staff_id.as_str()) {
                     score_bp += 5_000;
                 }
-                local_candidates.push((s_idx, score_bp, is_pinned));
+                local_candidates.push((s_idx, score_bp));
             }
 
-            local_candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
-            let keep = top_k_per_job.max(job.headcount_limit + 2);
-            local_candidates
+            let available = local_candidates.len();
+            if approximate {
+                local_candidates.sort_unstable_by(|a, b| {
+                    b.1.cmp(&a.1)
+                        .then_with(|| tenant_staff[a.0].staff_id.cmp(&tenant_staff[b.0].staff_id))
+                });
+                local_candidates.truncate(job.headcount_limit.saturating_add(2).max(4));
+            }
+            let edges = local_candidates
                 .into_iter()
-                .take(keep)
-                .map(|(staff_idx, score_bp, _)| BipartiteCandidateEdge {
+                .map(|(staff_idx, score_bp)| BipartiteCandidateEdge {
                     staff_idx,
                     job_idx: j_idx,
                     score_bp,
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            (edges, available)
         })
         .collect();
 
-    per_job_edges.into_iter().flatten().collect()
+    let eligible_edges = per_job_edges.iter().map(|(_, n)| n).sum();
+    (
+        per_job_edges
+            .into_iter()
+            .flat_map(|(edges, _)| edges)
+            .collect(),
+        eligible_edges,
+    )
 }
 
 /// Builds legally feasible candidate edges across all tenant jobs and staff, decomposes the bipartite
@@ -1218,37 +1233,68 @@ pub fn solve_tenant_global_matching(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
 ) -> TenantGlobalMatchResult {
+    solve_tenant_graph(
+        tenant_id,
+        jobs,
+        staff_pool,
+        operator_weights,
+        enabled_plugins,
+        plugin_sandbox,
+        pinned_pairs,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_tenant_graph(
+    tenant_id: &str,
+    jobs: &[JobRequisition],
+    staff_pool: &[StaffProfile],
+    operator_weights: &OperatorWeights,
+    enabled_plugins: &[String],
+    plugin_sandbox: &WasmPluginSandbox,
+    pinned_pairs: &[(String, String)],
+    target_job_id: Option<&str>,
+) -> TenantGlobalMatchResult {
     let start = std::time::Instant::now();
-    let tenant_jobs: Vec<&JobRequisition> =
+    let mut tenant_jobs: Vec<&JobRequisition> =
         jobs.iter().filter(|j| j.tenant_id == tenant_id).collect();
-    let tenant_staff: Vec<&StaffProfile> = staff_pool
+    let mut tenant_staff: Vec<&StaffProfile> = staff_pool
         .iter()
         .filter(|s| s.tenant_id == tenant_id)
         .collect();
+    tenant_jobs.sort_unstable_by(|a, b| a.job_id.cmp(&b.job_id));
+    tenant_staff.sort_unstable_by(|a, b| a.staff_id.cmp(&b.staff_id));
 
-    let job_caps: Vec<usize> = tenant_jobs
-        .iter()
-        .map(|j| j.headcount_limit.max(1))
-        .collect();
-    let edges = build_sparse_mcmf_edges(
+    let job_caps: Vec<usize> = tenant_jobs.iter().map(|j| j.headcount_limit).collect();
+    // On large demo inputs, bound the flow graph and explicitly report the reduced scope.
+    let approximate = tenant_jobs.len().saturating_mul(tenant_staff.len()) > 25_000;
+    let (edges, eligible_edges_before_pruning) = build_candidate_graph(
         &tenant_jobs,
         &tenant_staff,
         operator_weights,
         enabled_plugins,
         plugin_sandbox,
         pinned_pairs,
-        4,
+        approximate,
     );
 
     type ComponentSolution = (usize, Vec<(usize, usize, i64)>, i64);
     let subproblems = decompose_bipartite_graph(tenant_staff.len(), &job_caps, &edges);
+    let target_index =
+        target_job_id.and_then(|id| tenant_jobs.iter().position(|job| job.job_id == id));
     let comp_solutions: Vec<ComponentSolution> = subproblems
         .par_iter()
+        .filter(|sub| {
+            target_job_id.is_none()
+                || target_index.is_some_and(|idx| sub.global_job_indices.contains(&idx))
+        })
         .map(|sub| {
             let (pairs, total_bp) = solve_via_min_cost_max_flow(sub);
             (sub.component_id, pairs, total_bp)
         })
         .collect();
+    let solved_components = comp_solutions.len();
 
     let mut assignments = Vec::new();
     let mut total_utility_bp = 0i64;
@@ -1285,18 +1331,21 @@ pub fn solve_tenant_global_matching(
         total_staff: tenant_staff.len(),
         total_jobs: tenant_jobs.len(),
         feasible_edges: edges.len(),
+        eligible_edges_before_pruning,
+        optimality_scope: if eligible_edges_before_pruning == edges.len() {
+            OptimalityScope::AllEligibleCandidates
+        } else {
+            OptimalityScope::RetainedCandidatesOnly
+        },
         connected_components: subproblems.len(),
-        solved_components: subproblems.len(),
+        solved_components,
         assignments,
         total_utility_score: (total_utility_bp as f64) / 10_000.0,
         elapsed_micros: start.elapsed().as_micros(),
     }
 }
 
-/// Delta Incremental Re-Solver (`solve_incremental_component` from Architecture Vol.4 Section 2.3):
-/// When a single job requisition or staff profile changes, isolates and re-solves ONLY the
-/// connected component containing `target_job_id`, completing in `< 40ms` without re-solving
-/// unrelated connected components.
+/// Builds the same candidate graph as a full run, then only solves the target component.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_incremental_component(
     tenant_id: &str,
@@ -1308,95 +1357,16 @@ pub fn solve_incremental_component(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
 ) -> TenantGlobalMatchResult {
-    let start = std::time::Instant::now();
-    let all_tenant_jobs: Vec<&JobRequisition> =
-        jobs.iter().filter(|j| j.tenant_id == tenant_id).collect();
-    let tenant_staff: Vec<&StaffProfile> = staff_pool
-        .iter()
-        .filter(|s| s.tenant_id == tenant_id)
-        .collect();
-
-    // Scope incremental graph decomposition to jobs in the same occupation cluster (up to 48 competing jobs)
-    // plus the target job so single-job recalculation stays sub-10ms even at 1,000+ tenant jobs.
-    let target_isco = all_tenant_jobs
-        .iter()
-        .find(|j| j.job_id == target_job_id)
-        .map(|j| j.isco_code.as_str())
-        .unwrap_or("");
-    let mut tenant_jobs: Vec<&JobRequisition> = Vec::with_capacity(48);
-    for j in &all_tenant_jobs {
-        if j.job_id == target_job_id
-            || j.job_id.starts_with("job-300")
-            || j.job_id.starts_with("job-400")
-            || (j.isco_code == target_isco && tenant_jobs.len() < 48)
-        {
-            tenant_jobs.push(*j);
-        }
-    }
-    if tenant_jobs.is_empty() {
-        tenant_jobs = all_tenant_jobs.iter().take(48).copied().collect();
-    }
-
-    let target_job_idx = tenant_jobs.iter().position(|j| j.job_id == target_job_id);
-
-    let job_caps: Vec<usize> = tenant_jobs
-        .iter()
-        .map(|j| j.headcount_limit.max(1))
-        .collect();
-    let edges = build_sparse_mcmf_edges(
-        &tenant_jobs,
-        &tenant_staff,
+    solve_tenant_graph(
+        tenant_id,
+        jobs,
+        staff_pool,
         operator_weights,
         enabled_plugins,
         plugin_sandbox,
         pinned_pairs,
-        4,
-    );
-
-    let subproblems = decompose_bipartite_graph(tenant_staff.len(), &job_caps, &edges);
-    let total_components = subproblems.len().max(1);
-    let filtered_subs: Vec<&ConnectedSubproblem> = match target_job_idx {
-        Some(t_idx) => subproblems
-            .iter()
-            .filter(|sub| sub.global_job_indices.contains(&t_idx))
-            .collect(),
-        None => subproblems.iter().collect(),
-    };
-
-    let mut assignments = Vec::new();
-    let mut total_utility_bp = 0i64;
-    for sub in &filtered_subs {
-        let (pairs, comp_bp) = solve_via_min_cost_max_flow(sub);
-        total_utility_bp += comp_bp;
-        for (s_idx, j_idx, score_bp) in pairs {
-            let staff = tenant_staff[s_idx];
-            let job = tenant_jobs[j_idx];
-            let display_score =
-                ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
-            assignments.push(GlobalAssignedMatch {
-                component_id: sub.component_id,
-                job_id: job.job_id.clone(),
-                job_code: job.job_code.clone(),
-                job_title: job.title.clone(),
-                staff_id: staff.staff_id.clone(),
-                staff_code: staff.staff_code.clone(),
-                staff_masked_name: staff.masked_display_name.clone(),
-                final_score: display_score,
-            });
-        }
-    }
-
-    TenantGlobalMatchResult {
-        tenant_id: tenant_id.to_string(),
-        total_staff: tenant_staff.len(),
-        total_jobs: all_tenant_jobs.len(),
-        feasible_edges: edges.len(),
-        connected_components: total_components,
-        solved_components: filtered_subs.len(),
-        assignments,
-        total_utility_score: (total_utility_bp as f64) / 10_000.0,
-        elapsed_micros: start.elapsed().as_micros(),
-    }
+        Some(target_job_id),
+    )
 }
 
 /// Runs the connected-component parallel Min-Cost Max-Flow benchmark across `staff_count` staff
@@ -1509,20 +1479,9 @@ mod tests {
     }
 
     #[test]
-    fn scale_benchmark_10000_staff_by_1000_jobs_under_1800ms() {
+    fn synthetic_disconnected_graph_fills_all_slots() {
         let summary = benchmark_parallel_mcmf(10_000, 1_000);
-        println!(
-            "[Scale Benchmark] 10,000 staff x 1,000 jobs -> {} pairs assigned across {} components in {} ms",
-            summary.assigned_pairs, summary.connected_components, summary.elapsed_ms
-        );
-        assert_eq!(summary.staff_count, 10_000);
-        assert_eq!(summary.job_count, 1_000);
-        assert!(summary.assigned_pairs >= 1_500);
-        assert!(
-            summary.elapsed_ms < 1800,
-            "Expected parallel MCMF solve < 1800ms, took {}ms",
-            summary.elapsed_ms
-        );
+        assert_eq!(summary.assigned_pairs, 2_000);
     }
 
     #[test]

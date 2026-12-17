@@ -384,6 +384,7 @@ const mockCandidate2 = Object.assign({}, mockCandidate, {
 
 const mockFeedbackHistory = [];
 let lastPostedFeedbackBody = null;
+let rejectFeedback = false;
 
 const mockStaffProfile = {
   staff_id: "stf-1001",
@@ -547,7 +548,10 @@ const sandbox = {
         },
         global_mcmf_summary: {
           connected_components_count: 2,
+          solved_components_count: 1,
           feasible_edges_count: 4,
+          eligible_edges_before_pruning: 8,
+          optimality_scope: "retained_candidates_only",
           assigned_to_this_job: [
             {
               staff_id: "stf-1001",
@@ -577,6 +581,9 @@ const sandbox = {
     } else if (url.startsWith("/api/v1/matching/feedback")) {
       if (options.method === "POST") {
         lastPostedFeedbackBody = JSON.parse(options.body || "{}");
+        if (rejectFeedback) {
+          return { status: 404, json: async () => ({ error: "MATCH_PROPOSAL_NOT_FOUND" }) };
+        }
         const entry = {
           feedback_id: `fb-${mockFeedbackHistory.length + 1}`,
           proposal_id: lastPostedFeedbackBody.proposal_id,
@@ -649,8 +656,8 @@ const sandbox = {
         active_tenants: 2,
         shared_pool_rls_tenants: 1,
         dedicated_stamp_tenants: 1,
-        diskann_recall_p95_ms: 14.2,
-        mcmf_benchmark: { elapsed_ms: 42, assigned_pairs: 2000 },
+        diskann_recall_p95_ms: null,
+        demo_mcmf_sample: { elapsed_ms: 42, assigned_pairs: 2000 },
       };
     } else if (url.startsWith("/api/v1/master/summary")) {
       payload = {
@@ -756,6 +763,10 @@ if (!elements.get("selected-job-detail").innerHTML.includes("Rust (Lv5)")) {
 }
 if (!elements.get("proposals-container").innerHTML.includes("STF-TYO-1001")) {
   throw new Error("proposals-container failed to render candidate cards");
+}
+const assignmentBanner = elements.get("global-mcmf-banner").innerHTML;
+if (!assignmentBanner.includes("全候補の最適性は未保証") || !assignmentBanner.includes("使用エッジ 4/8")) {
+  throw new Error("The allocation banner did not distinguish pruned and eligible candidates");
 }
 if (!elements.get("candidate-employment-history").innerHTML.includes("平均評価 ★5.0/5")) {
   throw new Error("candidate-employment-history failed to render employment evaluations");
@@ -865,6 +876,14 @@ if (!elements.get("candidate-deepdive-header").innerHTML.includes("STF-TYO-1002"
 // Verify Natural-Language Feedback Input & Submission on Candidate Card
 updatedCards[1].noteInput.value = "Rustのスキルは十分だが通勤時間が長いため要調整";
 const modifyBtn = updatedCards[1].fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
+rejectFeedback = true;
+await modifyBtn._on_click({ currentTarget: modifyBtn });
+if (!elements.get("status-toast").textContent.includes("所見を保存できませんでした")
+    || updatedCards[1].noteInput.value !== "Rustのスキルは十分だが通勤時間が長いため要調整"
+    || mockFeedbackHistory.length !== 0) {
+  throw new Error("Rejected feedback must preserve the draft and must not show a success notification");
+}
+rejectFeedback = false;
 await modifyBtn._on_click({ currentTarget: modifyBtn });
 if (!lastPostedFeedbackBody || lastPostedFeedbackBody.staff_id !== "stf-1002") {
   throw new Error("Submitting feedback on 2nd candidate card did not send staff_id=stf-1002");

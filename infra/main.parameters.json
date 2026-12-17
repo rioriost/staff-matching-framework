@@ -13,6 +13,15 @@
     },
     "deployHorizonDbCluster": {
       "value": false
+    },
+    "bffExecutionMode": {
+      "value": "${STAFFMATCH_EXECUTION_MODE=production}"
+    },
+    "bffAuthSecret": {
+      "value": "${BFF_AUTH_SECRET=}"
+    },
+    "bffDatabaseUrl": {
+      "value": "${HORIZONDB_URL=}"
     }
   }
 }

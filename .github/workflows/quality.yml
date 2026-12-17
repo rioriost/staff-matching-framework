@@ -108,6 +108,39 @@ jobs:
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/rls_coverage_test.sql
       - name: Run connection pool session-reset & PII Vault behavioral suite
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pool_and_pii_behavior_test.sql
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Exercise the production router against TLS PostgreSQL as the restricted role
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          tls_dir="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=StaffMatchCITestCA \
+            -addext 'basicConstraints=critical,CA:TRUE' -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+            -keyout "$tls_dir/server.key" -out "$tls_dir/server.csr"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$tls_dir/extensions"
+          openssl x509 -req -in "$tls_dir/server.csr" -CA "$tls_dir/ca.crt" -CAkey "$tls_dir/ca.key" \
+            -CAcreateserial -days 1 -extfile "$tls_dir/extensions" -out "$tls_dir/server.crt"
+          docker cp "$tls_dir/server.crt" "$POSTGRES_CONTAINER:/tmp/staffmatch-tls.crt"
+          docker cp "$tls_dir/server.key" "$POSTGRES_CONTAINER:/tmp/staffmatch-tls.key"
+          docker exec --user root "$POSTGRES_CONTAINER" chown postgres /tmp/staffmatch-tls.crt /tmp/staffmatch-tls.key
+          docker exec --user root "$POSTGRES_CONTAINER" chmod 600 /tmp/staffmatch-tls.key
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/tmp/staffmatch-tls.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = '/tmp/staffmatch-tls.key'" \
+            -c "ALTER SYSTEM SET ssl = on" \
+            -c 'SELECT pg_reload_conf()'
+          for attempt in 1 2 3 4 5; do
+            [ "$(psql "$TEST_DATABASE_URL" -Atc 'SHOW ssl')" = on ] && break
+            sleep 1
+          done
+          test "$(psql "$TEST_DATABASE_URL" -Atc 'SHOW ssl')" = on
+          runtime_password="$(openssl rand -hex 24)"
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
+          export HORIZONDB_CA_CERT="$tls_dir/ca.crt"
+          export STAFFMATCH_TEST_DB_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime password=$runtime_password sslmode=require"
+          cargo test --locked -p staff-matching-api-bff production_reads_and_allocates_via_tls_and_rls -- --ignored
 
   # ===========================================================================
   # Stage 1 (PR Gate): UI Contract, Fabric K-Anonymity & Invariants Registry
@@ -155,6 +188,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Execute high-case property tests & exact reference solver verification
         run: cargo test --workspace --release -- --nocapture
+      - name: Record synthetic kernel and overlapping pipeline timings
+        run: |
+          export BENCHMARK_COMMIT="$GITHUB_SHA"
+          export BENCHMARK_RUSTC="$(rustc --version)"
+          export RAYON_NUM_THREADS=8
+          cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30 > allocation-benchmark.json
+          jq -e '
+            .workloads
+            | all(.[]; (.samples_us | length) == 30 and .outcome.assigned_pairs == 2000)
+              and .disconnected_kernel.outcome.components == 50
+              and .overlapping_demo_pipeline.outcome.components == 1
+              and .overlapping_demo_pipeline.outcome.optimality_scope == "retained_candidates_only"
+          ' allocation-benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allocation-benchmark-${{ github.sha }}
+          path: allocation-benchmark.json
+          if-no-files-found: error
 
   # ===========================================================================
   # Stage 3 (Release / Push): Bicep Compilation & Azure Governance Tags

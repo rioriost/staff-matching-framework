@@ -1,0 +1,11 @@
+-- Run as the database owner after migrations with psql -v runtime_role=<login role>.
+-- The runtime role must be a non-owner, non-superuser role without BYPASSRLS.
+GRANT USAGE ON SCHEMA saas_control, industry_master, matching_core, contract_finance TO :"runtime_role";
+GRANT SELECT (tenant_id, status) ON saas_control.tenants TO :"runtime_role";
+GRANT SELECT ON saas_control.tenant_user_roles, saas_control.tenant_placements TO :"runtime_role";
+GRANT SELECT ON industry_master.m_jis_prefectures, industry_master.m_jis_municipalities,
+    industry_master.m_station_travel_matrix TO :"runtime_role";
+GRANT SELECT ON matching_core.job_orders, matching_core.staff_profiles,
+    matching_core.job_order_ai_staging, matching_core.staff_ai_staging,
+    matching_core.v_published_job_order_ai, matching_core.v_published_staff_ai TO :"runtime_role";
+GRANT SELECT ON contract_finance.client_workplaces, contract_finance.staff_org_unit_tenures TO :"runtime_role";

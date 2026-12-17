@@ -27,15 +27,16 @@ pub enum ExecutionMode {
 }
 
 impl ExecutionMode {
-    pub fn from_env() -> Self {
-        match std::env::var("STAFFMATCH_EXECUTION_MODE")
-            .unwrap_or_else(|_| "demo".to_string())
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "prod" | "production" | "strict" => Self::Production,
-            _ => Self::Demo,
+    pub fn from_env() -> Result<Self, String> {
+        let value = match std::env::var("STAFFMATCH_EXECUTION_MODE") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => return Ok(Self::Production),
+            Err(err) => return Err(format!("Invalid STAFFMATCH_EXECUTION_MODE: {err}")),
+        };
+        match value.trim().to_ascii_lowercase().as_str() {
+            "prod" | "production" | "strict" => Ok(Self::Production),
+            "demo" => Ok(Self::Demo),
+            _ => Err("STAFFMATCH_EXECUTION_MODE must be production or demo".into()),
         }
     }
 
@@ -75,6 +76,7 @@ pub enum AuthError {
     InvalidSignature,
     ExpiredToken,
     InvalidRoleClaim(String),
+    InsufficientRole,
     CrossTenantSpoofingAttempt {
         principal_tenant: String,
         requested_tenant: String,
@@ -93,6 +95,7 @@ impl AuthError {
             | Self::InvalidSignature
             | Self::ExpiredToken => StatusCode::UNAUTHORIZED,
             Self::InvalidRoleClaim(_)
+            | Self::InsufficientRole
             | Self::CrossTenantSpoofingAttempt { .. }
             | Self::RoleElevationAttempt { .. } => StatusCode::FORBIDDEN,
         }
@@ -105,6 +108,7 @@ impl AuthError {
             Self::InvalidSignature => "AUTH_INVALID_SIGNATURE",
             Self::ExpiredToken => "AUTH_EXPIRED_TOKEN",
             Self::InvalidRoleClaim(_) => "AUTH_INVALID_ROLE_CLAIM",
+            Self::InsufficientRole => "AUTH_INSUFFICIENT_ROLE",
             Self::CrossTenantSpoofingAttempt { .. } => "AUTH_CROSS_TENANT_SPOOFING_DENIED",
             Self::RoleElevationAttempt { .. } => "AUTH_ROLE_ELEVATION_DENIED",
         }

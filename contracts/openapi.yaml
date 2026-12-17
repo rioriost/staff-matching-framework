@@ -5,7 +5,9 @@ info:
   description: >
     Contract-First OpenAPI 3.1 specification for the Multi-Tenant Staffing Agency SaaS Framework
     powered by Azure HorizonDB, Lean 4 formal verification, Wasm Component Model plugins,
-    and Microsoft Fabric IQ integration.
+    and Microsoft Fabric IQ integration. Production currently serves only health, readiness,
+    job and masked staff reads, and global MCMF. Other operations describe the isolated demo
+    or planned integrations, not available production routes.
 servers:
   - url: /
     description: Default API Gateway / Container Apps ingress
@@ -13,7 +15,7 @@ paths:
   /api/v1/health:
     get:
       operationId: getHealth
-      summary: Liveness, readiness, and formal verification gate status
+      summary: Service liveness
       responses:
         "200":
           description: Healthy
@@ -21,6 +23,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /api/v1/readyz:
+    get:
+      operationId: getReadiness
+      summary: Backend readiness; production never falls back to demo data
+      responses:
+        "200":
+          description: Backend ready
+        "503":
+          description: Production database, TLS, or required schema is unavailable
   /api/v1/master-data/summary:
     get:
       operationId: getMasterDataSummary
@@ -174,6 +185,7 @@ paths:
     get:
       operationId: searchJobs
       summary: Search and filter job requisitions for operator workflow (keyword, occupation, business_type, status)
+      description: Production requires a signed Bearer token and returns jobs only for assigned branches. It supports q, status, limit and offset; occupation and business_type are demo filters.
       parameters:
         - name: q
           in: query
@@ -258,6 +270,7 @@ paths:
     get:
       operationId: searchStaff
       summary: Search and filter masked staff profiles for the active tenant
+      description: Production requires a signed Bearer token and returns masked profiles only for assigned branches. It supports q, status, limit and offset; occupation is a demo filter.
       parameters:
         - name: q
           in: query
@@ -442,17 +455,17 @@ paths:
                 type: object
     post:
       operationId: submitMatchingFeedback
-      summary: Submit operator matching verdict (ACCEPT / MODIFY / REJECT) with optional dropdown reason and natural-language feedback note
+      summary: Submit operator matching verdict in the isolated demo
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [operator_id, proposal_id, verdict]
+              required: [proposal_id, verdict]
               properties:
                 tenant_id: { type: string }
-                operator_id: { type: string }
+                operator_id: { type: string, description: "Optional assertion; must match the authenticated operator." }
                 proposal_id: { type: string }
                 job_id: { type: string }
                 staff_id: { type: string }
@@ -472,11 +485,54 @@ paths:
                   description: Free-text natural-language feedback analyzed across the 5 matching axes
       responses:
         "200":
-          description: Updated operator weights, NLP-extracted axis signals, and persisted feedback entry
+          description: Updated operator weights and feedback history for the current demo process
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  learning_result:
+                    type: object
+                    properties:
+                      primary_weight_direction_verified:
+                        type: boolean
+                      score_changed_in_verdict_direction:
+                        type: boolean
+                        description: Whether the normalized five-axis score strictly changed in the verdict direction; not a guarantee.
+        "403":
+          description: Role or operator does not authorize submission
+        "404":
+          description: Proposal or its eligible tenant-scoped job/staff pair was not found
+  /api/v1/matching/global-mcmf:
+    post:
+      operationId: solveGlobalMatching
+      summary: Compute assignments without persisting placements
+      description: Production requires a signed Bearer token for an operator or branch manager of an active shared-RLS tenant. When delta_job_id is supplied, only its connected component is solved.
+      security:
+        - signedPrincipal: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id: { type: string, format: uuid }
+                operator_id: { type: string, format: uuid }
+                delta_job_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Assignment result and optimality scope
+        "401":
+          description: Missing or invalid signed principal
+        "403":
+          description: Role, operator, or tenant membership does not authorize allocation
+        "404":
+          description: Requested job is not open or not in an assigned branch
+        "422":
+          description: Production graph exceeds 1000 open orders or 25000 eligible edges
+        "503":
+          description: Production database unavailable
   /api/v1/tenants/{tenant_id}/evaluations:
     post:
       operationId: submitOperatorEvaluation
@@ -560,16 +616,23 @@ paths:
               schema:
                 $ref: "#/components/schemas/RetentionAnalyticsResponse"
 components:
+  securitySchemes:
+    signedPrincipal:
+      type: http
+      scheme: bearer
+      bearerFormat: StaffMatch HMAC v1
   schemas:
     HealthStatus:
       type: object
-      required: [status, version, lean4_invariants_verified, horizondb_mode, mandatory_tags]
+      required: [status, execution_mode]
       properties:
         status: { type: string }
+        execution_mode: { type: string, enum: [production, demo] }
         version: { type: string }
-        lean4_invariants_verified: { type: boolean }
-        horizondb_mode: { type: string }
-        mandatory_tags:
+        lean4_verified_invariants:
+          type: array
+          items: { type: string }
+        mandatory_azure_tags:
           type: object
           additionalProperties: { type: string }
     MasterDataSummary:

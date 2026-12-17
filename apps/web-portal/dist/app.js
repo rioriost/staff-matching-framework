@@ -885,20 +885,23 @@ function renderCandidatesSummaryBar(job, summary, globalMcmf) {
 
   const mcmfBanner = document.getElementById("global-mcmf-banner");
   if (mcmfBanner && globalMcmf) {
+    const assignmentScope = globalMcmf.optimality_scope === "all_eligible_candidates"
+      ? "対象の連結成分で最適割当"
+      : "絞り込み候補内で割当（全候補の最適性は未保証）";
     const assignedHere = (globalMcmf.assigned_to_this_job || [])
       .map((a) => `${a.staff_masked_name}(${a.staff_code}: ${(a.final_score * 100).toFixed(1)}点)`)
-      .join("、") || "なし（閉鎖または禁止案件）";
+      .join("、") || "なし";
     const assignedOther = (globalMcmf.assigned_to_other_jobs || [])
       .map((a) => `${a.staff_code} → ${a.job_code}`)
       .join(" / ") || "なし";
     mcmfBanner.innerHTML = `
       <div class="mini-card" style="background:#eff6ff;border-color:#93c5fd;font-size:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-          <strong>🌐 テナント全体最適割当 (Union-Find 連結成分分解 × Rayon Parallel Min-Cost Max-Flow)</strong>
-          <span class="badge badge-lean">連結成分 ${globalMcmf.connected_components_count}個 | 適格エッジ ${globalMcmf.feasible_edges_count}本 | 重複配置ゼロ保証</span>
+          <strong>🌐 ${assignmentScope} (MCMF)</strong>
+          <span class="badge badge-lean">解いた連結成分 ${globalMcmf.solved_components_count}/${globalMcmf.connected_components_count} | 使用エッジ ${globalMcmf.feasible_edges_count}/${globalMcmf.eligible_edges_before_pruning}</span>
         </div>
         <div style="margin-top:4px;color:#1e3a8a">
-          <b>当該案件への全体最適割当:</b> ${assignedHere} ｜ <b>他案件への優先割当 (二重ブッキング防止):</b> ${assignedOther}
+          <b>当該案件への割当:</b> ${assignedHere} ｜ <b>他案件への割当 (二重ブッキング防止):</b> ${assignedOther}
         </div>
       </div>
     `;
@@ -1097,9 +1100,9 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       const mcmfBadge = !state.demoMode
         ? ""
         : assignedHereSet.has(c.staff_id)
-        ? `<span class="badge" style="background:#dbeafe;color:#1e40af">🌐 全体最適MCMF: 当該案件に割当</span>`
+        ? `<span class="badge" style="background:#dbeafe;color:#1e40af">🌐 MCMF: 当該案件に割当</span>`
         : assignedOtherMap.has(c.staff_id)
-        ? `<span class="badge" style="background:#fef3c7;color:#92400e">🌐 全体最適MCMF: 他案件(${assignedOtherMap.get(c.staff_id).job_code})が最良</span>`
+        ? `<span class="badge" style="background:#fef3c7;color:#92400e">🌐 MCMF: 他案件(${assignedOtherMap.get(c.staff_id).job_code})に割当</span>`
         : "";
 
       const piiTheme = getRolePiiTheme(state.currentRole);
@@ -1414,19 +1417,29 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       const reasonCode = reasonSelect ? reasonSelect.value : "NATURAL_LANGUAGE_AUTO";
       const noteText = noteInput && typeof noteInput.value === "string" ? noteInput.value.trim() : "";
 
-      const res = await apiFetch("/api/v1/matching/feedback", {
-        method: "POST",
-        body: JSON.stringify({
-          tenant_id: state.currentTenantId,
-          operator_id: state.currentOperatorId,
-          proposal_id: proposalId,
-          job_id: job.job_id,
-          staff_id: staffId,
-          verdict,
-          reason_code: reasonCode,
-          note: noteText,
-        }),
-      });
+      let res;
+      try {
+        res = await apiFetch("/api/v1/matching/feedback", {
+          method: "POST",
+          body: JSON.stringify({
+            tenant_id: state.currentTenantId,
+            operator_id: state.currentOperatorId,
+            proposal_id: proposalId,
+            job_id: job.job_id,
+            staff_id: staffId,
+            verdict,
+            reason_code: reasonCode,
+            note: noteText,
+          }),
+        });
+      } catch {
+        setToast("⛔ 所見を保存できませんでした。入力内容は保持しています。");
+        return;
+      }
+      if (res.status < 200 || res.status >= 300) {
+        setToast(`⛔ 所見を保存できませんでした (${res.data?.error || res.status})。入力内容は保持しています。`);
+        return;
+      }
       if (staffId) {
         delete state.feedbackDrafts[`${job.job_id}::${staffId}`];
         state.selectedCandidateStaffId = staffId;
@@ -1973,18 +1986,19 @@ async function loadSaasAdminAndMasterData() {
   ]);
 
   const m = metricsRes.data;
+  const demoSample = m.demo_mcmf_sample;
   document.getElementById("saas-metrics-summary").innerHTML = `
     <div class="kpi-box">
       <small>契約テナント数 (RLS / Stamp)</small>
       <strong>${m.active_tenants}社 (${m.shared_pool_rls_tenants} / ${m.dedicated_stamp_tenants})</strong>
     </div>
     <div class="kpi-box">
-      <small>並列MCMF 10,000名×1,000案件</small>
-      <strong>${m.mcmf_benchmark.elapsed_ms} ms (${m.mcmf_benchmark.assigned_pairs}組割当)</strong>
+      <small>合成 MCMF サンプル（起動時 1 回・SLO 対象外）</small>
+      <strong>${demoSample ? `${demoSample.elapsed_ms} ms (${demoSample.assigned_pairs}組割当)` : "未計測"}</strong>
     </div>
     <div class="kpi-box">
       <small>HorizonDB DiskANN P95 / 監査検証</small>
-      <strong>${m.diskann_recall_p95_ms} ms / Integrity OK</strong>
+      <strong>${m.diskann_recall_p95_ms == null ? "未計測" : `${m.diskann_recall_p95_ms} ms`} / ${m.audit_chain_verified ? "Integrity OK" : "未確認"}</strong>
     </div>
   `;
 
@@ -2355,6 +2369,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         enabled_plugins: ["it-cloud-cert-accelerator"],
       }),
     });
+    if (res.status !== 201) {
+      setToast(`⛔ テナントを登録できませんでした (${res.data?.error || res.status})`);
+      return;
+    }
     document.getElementById("tenant-stack-output").textContent =
       res.data.stack_plan.az_cli_create_command;
     setToast(`新規テナント ${name} (${mode}) を登録し Deployment Stack コマンドを生成しました`);

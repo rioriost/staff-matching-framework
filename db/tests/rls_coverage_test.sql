@@ -23,7 +23,7 @@ CREATE OR REPLACE FUNCTION pg_temp.finish() RETURNS text LANGUAGE sql AS $$
     SELECT 'TAP_SUITE_COMPLETED_OK'::text;
 $$;
 
-SELECT pg_temp.plan(12);
+SELECT pg_temp.plan(13);
 
 -- 1. Verify 100% of public tenant-scoped tables (10 tables) enforce ENABLE + FORCE RLS
 SELECT pg_temp.is(
@@ -43,10 +43,10 @@ SELECT pg_temp.is(
 );
 
 -- 2. Verify 100% of 5-schema tenant-scoped tables (15 tables across contract_finance, matching_core, pii_vault) enforce ENABLE + FORCE RLS
-SELECT pg_temp.is(
-    (SELECT count(*)::int FROM pg_class c
+CREATE FUNCTION pg_temp.horizon_force_rls_count() RETURNS int LANGUAGE sql AS $$
+    SELECT count(*)::int FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE (n.nspname = 'contract_finance' AND c.relname IN (
+     WHERE ((n.nspname = 'contract_finance' AND c.relname IN (
                 'client_workplaces', 'staff_org_unit_tenures', 'individual_dispatch_contracts',
                 'employment_contracts', 'ar_receivable_ledger', 'ap_payroll_obligations',
                 'reconciliation_quarantine'
@@ -57,12 +57,20 @@ SELECT pg_temp.is(
             ))
         OR (n.nspname = 'pii_vault' AND c.relname IN (
                 'staff_pii_identities', 'pii_access_audit_ledger'
-            ))
+            )))
        AND c.relrowsecurity = true
-       AND c.relforcerowsecurity = true),
+       AND c.relforcerowsecurity = true;
+$$;
+SELECT pg_temp.is(
+    pg_temp.horizon_force_rls_count(),
     15,
     'INV-TENANT-01: All 15 HorizonDB 5-schema tenant tables enforce ENABLE + FORCE ROW LEVEL SECURITY'
 );
+
+SAVEPOINT missing_force;
+ALTER TABLE matching_core.durable_workflow_instances NO FORCE ROW LEVEL SECURITY;
+SELECT pg_temp.is(pg_temp.horizon_force_rls_count(), 14, 'Missing FORCE RLS is detected');
+ROLLBACK TO SAVEPOINT missing_force;
 
 -- Create a non-superuser application role (NOBYPASSRLS) so PostgreSQL enforces RLS policies
 DO $$

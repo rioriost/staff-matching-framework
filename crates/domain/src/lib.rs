@@ -304,6 +304,8 @@ pub struct JobRequisition {
     pub work_station_code: String,
     pub work_station_name: String,
     pub hourly_pay_yen: i32,
+    #[serde(default)]
+    pub regional_min_hourly_wage_yen: Option<u32>,
     pub client_charge_yen: i32,
     pub headcount_limit: usize,
     pub expected_monthly_overtime_min: u32,

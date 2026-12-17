@@ -24,5 +24,10 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 tokio-postgres.workspace = true
+native-tls = "0.2"
+postgres-native-tls = "0.5"
 sha2.workspace = true
 hex.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true

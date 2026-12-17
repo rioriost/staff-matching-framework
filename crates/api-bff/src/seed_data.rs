@@ -949,6 +949,11 @@ pub fn expand_realistic_staff_and_jobs(
                 work_station_code: station.code.to_string(),
                 work_station_name: station.name.to_string(),
                 hourly_pay_yen,
+                regional_min_hourly_wage_yen: Some(match station.prefecture {
+                    "神奈川県" => 1162,
+                    "大阪府" => 1114,
+                    _ => 1163,
+                }),
                 client_charge_yen,
                 headcount_limit: 1 + (j % 3),
                 expected_monthly_overtime_min: expected_monthly_ot,

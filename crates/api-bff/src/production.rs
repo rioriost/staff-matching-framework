@@ -1,0 +1,368 @@
+use crate::{auth::AuthenticatedPrincipal, readyz_handler, AppState};
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use staff_matching_domain::AppRole;
+use staff_matching_solver::{
+    decompose_bipartite_graph, solve_via_min_cost_max_flow, BipartiteCandidateEdge,
+};
+use std::collections::BTreeMap;
+use tokio_postgres::{Client, IsolationLevel, Transaction};
+use uuid::Uuid;
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/health",
+            get(|| async { Json(json!({"status":"ok","execution_mode":"production"})) }),
+        )
+        .route("/api/v1/readyz", get(readyz_handler))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs/{id}", get(job))
+        .route("/api/v1/staff", get(staff))
+        .route("/api/v1/staff/{id}", get(staff_member))
+        .route("/api/v1/matching/global-mcmf", post(allocate))
+}
+
+struct RequestError(StatusCode, &'static str);
+
+impl IntoResponse for RequestError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, Response>;
+
+fn unavailable(err: impl std::fmt::Display) -> Response {
+    tracing::error!(%err, "Production database operation failed");
+    RequestError(StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE").into_response()
+}
+
+fn forbidden() -> Response {
+    RequestError(StatusCode::FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED").into_response()
+}
+
+async fn open(
+    state: &AppState,
+    headers: &HeaderMap,
+    tenant: Option<&str>,
+) -> Result<(Client, AuthenticatedPrincipal), Response> {
+    let principal = state
+        .authenticate(headers, tenant)
+        .map_err(IntoResponse::into_response)?;
+    if principal.role == AppRole::FabricAnalyticsReader {
+        return Err(crate::auth::AuthError::InsufficientRole.into_response());
+    }
+    let client = state
+        .horizon_repo
+        .runtime_client(state.execution_mode)
+        .await
+        .map_err(unavailable)?;
+    Ok((client, principal))
+}
+
+async fn tenant_transaction<'a>(
+    client: &'a mut Client,
+    principal: &AuthenticatedPrincipal,
+) -> Result<(Transaction<'a>, Uuid, Vec<Uuid>), Response> {
+    let tenant = principal
+        .tenant_id
+        .parse::<Uuid>()
+        .map_err(|_| forbidden())?;
+    let user = principal
+        .principal_id
+        .parse::<Uuid>()
+        .map_err(|_| forbidden())?;
+    let role = match principal.role {
+        AppRole::Operator => "tenant_operator",
+        AppRole::BranchManager => "tenant_branch_manager",
+        AppRole::SecurityAdmin => "tenant_security_admin",
+        AppRole::ComplianceOfficer => "tenant_finance",
+        AppRole::FabricAnalyticsReader => "tenant_analyst",
+    };
+
+    let tx = client
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .map_err(unavailable)?;
+    tx.query_one(
+        "SELECT set_config('app.current_tenant_id', $1, true), \
+                set_config('app.user_id', $2, true), \
+                set_config('app.current_role', $3, true), \
+                set_config('statement_timeout', '5000', true)",
+        &[
+            &principal.tenant_id,
+            &principal.principal_id,
+            &principal.role.to_lean_str(),
+        ],
+    )
+    .await
+    .map_err(unavailable)?;
+    let membership = tx
+        .query_opt(
+            "SELECT assigned_branch_ids FROM saas_control.tenant_user_roles r \
+         JOIN saas_control.tenant_placements p USING (tenant_id) \
+         JOIN saas_control.tenants t USING (tenant_id) \
+         WHERE r.tenant_id = $1 AND r.user_id = $2 AND r.role_code = $3 AND r.is_active \
+           AND p.isolation_mode = 'shared_rls' AND t.status = 'active'",
+            &[&tenant, &user, &role],
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(forbidden)?;
+    Ok((tx, tenant, membership.get(0)))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    tenant_id: Option<String>,
+    q: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+const JOB_ROWS: &str = "
+    SELECT jsonb_build_object('job_id', order_id, 'tenant_id', tenant_id, 'branch_id', branch_id,
+        'job_code', job_code, 'title', title, 'status', status, 'work_station_code', work_station_cd,
+        'hourly_pay_yen', min_pay_rate, 'hourly_pay_max_yen', max_pay_rate,
+        'headcount_limit', headcount_limit, 'required_qualifications', required_qual_codes)
+    FROM matching_core.job_orders
+    WHERE tenant_id = $1 AND branch_id = ANY($2)
+        AND ($3::uuid IS NULL OR order_id = $3)
+        AND ($4::text IS NULL OR status = $4)
+        AND ($5::text IS NULL OR strpos(lower(title || ' ' || job_code), lower($5)) > 0)
+    ORDER BY order_id LIMIT $6 OFFSET $7";
+
+const STAFF_ROWS: &str = "
+    SELECT jsonb_build_object('staff_id', staff_id, 'tenant_id', tenant_id, 'branch_id', branch_id,
+        'staff_code', display_code, 'masked_display_name', masked_name,
+        'home_station_code', nearest_station_cd, 'qualifications', verified_qual_codes)
+    FROM matching_core.staff_profiles
+    WHERE tenant_id = $1 AND branch_id = ANY($2)
+        AND ($3::uuid IS NULL OR staff_id = $3)
+        AND ($4::text IS NULL OR availability_status = $4)
+        AND ($5::text IS NULL OR strpos(lower(display_code), lower($5)) > 0)
+    ORDER BY staff_id LIMIT $6 OFFSET $7";
+
+async fn read(
+    state: AppState,
+    headers: HeaderMap,
+    q: ListQuery,
+    id: Option<Uuid>,
+    sql: &str,
+    key: &str,
+) -> ApiResult {
+    let (mut client, principal) = open(&state, &headers, q.tenant_id.as_deref()).await?;
+    let (tx, tenant, branches) = tenant_transaction(&mut client, &principal).await?;
+    let status = q.status.filter(|s| s != "all");
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let rows = tx
+        .query(
+            sql,
+            &[&tenant, &branches, &id, &status, &q.q, &limit, &offset],
+        )
+        .await
+        .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
+    let mut items = rows.into_iter().map(|row| row.get::<_, Value>(0));
+    if id.is_some() {
+        return items
+            .next()
+            .map(|item| Json(json!({(key): item})))
+            .ok_or_else(|| {
+                RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
+            });
+    }
+    Ok(Json(
+        json!({(key): items.collect::<Vec<_>>(), "limit": limit, "offset": offset}),
+    ))
+}
+
+async fn jobs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> ApiResult {
+    read(state, headers, q, None, JOB_ROWS, "jobs").await
+}
+
+async fn job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+    Path(id): Path<Uuid>,
+) -> ApiResult {
+    read(state, headers, q, Some(id), JOB_ROWS, "job").await
+}
+
+async fn staff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> ApiResult {
+    read(state, headers, q, None, STAFF_ROWS, "staff").await
+}
+
+async fn staff_member(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+    Path(id): Path<Uuid>,
+) -> ApiResult {
+    read(state, headers, q, Some(id), STAFF_ROWS, "staff").await
+}
+
+#[derive(Deserialize)]
+struct AllocationRequest {
+    tenant_id: Option<String>,
+    operator_id: Option<String>,
+    delta_job_id: Option<Uuid>,
+}
+
+async fn allocate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AllocationRequest>,
+) -> ApiResult {
+    let start = std::time::Instant::now();
+    let (mut client, principal) = open(&state, &headers, req.tenant_id.as_deref()).await?;
+    if !matches!(principal.role, AppRole::Operator | AppRole::BranchManager)
+        || req
+            .operator_id
+            .as_ref()
+            .is_some_and(|id| id != &principal.principal_id)
+    {
+        return Err(forbidden());
+    }
+
+    let (tx, tenant, branches) = tenant_transaction(&mut client, &principal).await?;
+    let operator = principal
+        .principal_id
+        .parse::<Uuid>()
+        .map_err(|_| forbidden())?;
+    let order_rows = tx
+        .query(
+            "SELECT branch_id, order_id, headcount_limit, job_code, title
+         FROM matching_core.job_orders
+         WHERE tenant_id = $1 AND branch_id = ANY($2) AND status = 'open'
+         ORDER BY order_id LIMIT 1001",
+            &[&tenant, &branches],
+        )
+        .await
+        .map_err(unavailable)?;
+    let mut orders_by_branch: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+    let mut job_index = BTreeMap::new();
+    let mut jobs = Vec::new();
+    let mut job_caps = Vec::new();
+    if order_rows.len() > 1000 {
+        return Err(RequestError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ALLOCATION_GRAPH_LIMIT_EXCEEDED",
+        )
+        .into_response());
+    }
+    for row in order_rows {
+        let order: Uuid = row.get(1);
+        orders_by_branch.entry(row.get(0)).or_default().push(order);
+        job_index.insert(order, jobs.len());
+        job_caps.push(usize::try_from(row.get::<_, i16>(2)).map_err(unavailable)?);
+        jobs.push((order, row.get::<_, String>(3), row.get::<_, String>(4)));
+    }
+    let target_index = req
+        .delta_job_id
+        .map(|id| {
+            job_index.get(&id).copied().ok_or_else(|| {
+                RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
+            })
+        })
+        .transpose()?;
+
+    let mut staff_index = BTreeMap::new();
+    let mut people = Vec::new();
+    let mut edges = Vec::new();
+    const MAX_EDGES: i64 = 25_000;
+    for (branch, order_ids) in orders_by_branch {
+        let limit = MAX_EDGES + 1 - edges.len() as i64;
+        let rows = tx
+            .query(
+                "SELECT e.order_id, e.staff_id, e.score_bp, s.display_code, s.masked_name
+             FROM matching_core.verified_dispatch_edges($1, $2, $3, $4) e
+             JOIN matching_core.staff_profiles s ON s.staff_id = e.staff_id AND s.tenant_id = $1
+             ORDER BY e.order_id, e.staff_id LIMIT $5",
+                &[&tenant, &branch, &operator, &order_ids, &limit],
+            )
+            .await
+            .map_err(unavailable)?;
+        if rows.len() as i64 == limit {
+            return Err(RequestError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "ALLOCATION_GRAPH_LIMIT_EXCEEDED",
+            )
+            .into_response());
+        }
+        for row in rows {
+            let order: Uuid = row.get(0);
+            let person: Uuid = row.get(1);
+            let staff_idx = *staff_index.entry(person).or_insert_with(|| {
+                people.push((person, row.get::<_, String>(3), row.get::<_, String>(4)));
+                people.len() - 1
+            });
+            let Some(&job_idx) = job_index.get(&order) else {
+                return Err(unavailable(
+                    "Dispatch query returned an order outside the requested snapshot",
+                ));
+            };
+            edges.push(BipartiteCandidateEdge {
+                staff_idx,
+                job_idx,
+                score_bp: row.get(2),
+            });
+        }
+    }
+    tx.commit().await.map_err(unavailable)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let components = decompose_bipartite_graph(people.len(), &job_caps, &edges);
+        let mut assignments = Vec::new();
+        let mut solved_components = 0;
+        let mut score_bp = 0;
+        for component in &components {
+            if target_index.is_some_and(|idx| !component.global_job_indices.contains(&idx)) {
+                continue;
+            }
+            let (pairs, utility) = solve_via_min_cost_max_flow(component);
+            score_bp += utility;
+            solved_components += 1;
+            for (s, j, score) in pairs {
+                assignments.push(json!({
+                    "component_id": component.component_id,
+                    "job_id": jobs[j].0, "job_code": jobs[j].1, "job_title": jobs[j].2,
+                    "staff_id": people[s].0, "staff_code": people[s].1, "staff_masked_name": people[s].2,
+                    "final_score": score as f64 / 10_000.0
+                }));
+            }
+        }
+        json!({
+            "tenant_id": tenant, "total_jobs": jobs.len(), "candidate_staff": people.len(),
+            "feasible_edges": edges.len(), "optimality_scope": "all_eligible_candidates",
+            "connected_components": components.len(), "solved_components": solved_components,
+            "assignments": assignments, "total_utility_score": score_bp as f64 / 10_000.0,
+            "elapsed_micros": start.elapsed().as_micros()
+        })
+    }).await.map_err(unavailable)?;
+    Ok(Json(json!({
+        "tenant_id": tenant, "operator_id": operator,
+        "solver_pipeline": "verified_dispatch_edges / hybrid RRF + exact MCMF", "result": result
+    })))
+}

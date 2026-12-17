@@ -1,9 +1,11 @@
 use crate::auth::ExecutionMode;
+use native_tls::{Certificate, Protocol, TlsConnector};
+use postgres_native_tls::MakeTlsConnector;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio_postgres::NoTls;
+use tokio_postgres::{config::SslMode, Client, Config};
 
 pub const REQUIRED_HORIZON_SCHEMAS: [&str; 5] = [
     "contract_finance",
@@ -19,6 +21,7 @@ pub enum HorizonDbError {
     TlsRequiredInProduction { current_ssl_mode: String },
     ConnectionFailed(String),
     QueryFailed(String),
+    UnsafeDatabaseRole,
     MigrationIoError { path: String, detail: String },
     MigrationSqlError { step: String, detail: String },
     MissingRequiredSchemas(Vec<String>),
@@ -28,10 +31,7 @@ impl fmt::Display for HorizonDbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotConfigured => {
-                write!(
-                    f,
-                    "HORIZONDB_URL / DATABASE_URL / HORIZONDB_PASSWORD is not configured"
-                )
+                write!(f, "A PostgreSQL connection configuration is required")
             }
             Self::TlsRequiredInProduction { current_ssl_mode } => write!(
                 f,
@@ -39,7 +39,13 @@ impl fmt::Display for HorizonDbError {
                 current_ssl_mode
             ),
             Self::ConnectionFailed(msg) => write!(f, "HorizonDB wire connection failed: {}", msg),
-            Self::QueryFailed(msg) => write!(f, "HorizonDB readiness query failed: {}", msg),
+            Self::QueryFailed(msg) => write!(f, "HorizonDB query failed: {}", msg),
+            Self::UnsafeDatabaseRole => {
+                write!(
+                    f,
+                    "The production runtime role must be non-administrative and subject to RLS"
+                )
+            }
             Self::MigrationIoError { path, detail } => {
                 write!(f, "Failed to read SQL file '{}': {}", path, detail)
             }
@@ -221,7 +227,6 @@ pub struct HorizonDbRepository {
     pub db_name: String,
     pub ssl_mode: String,
     pub explicit_connection_url: Option<String>,
-    pub allow_insecure_local_tls: bool,
 }
 
 impl Default for HorizonDbRepository {
@@ -255,10 +260,6 @@ impl HorizonDbRepository {
             .ok()
             .or_else(|| std::env::var("DATABASE_URL").ok())
             .filter(|s| !s.trim().is_empty());
-        let allow_insecure_local_tls = std::env::var("ALLOW_INSECURE_DB_TLS_FOR_LOCAL_CI")
-            .map(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1")
-            .unwrap_or(false);
-
         Self {
             parameter_group_name: format!("{}-pg17", cluster_name),
             cluster_name,
@@ -270,19 +271,13 @@ impl HorizonDbRepository {
             db_name,
             ssl_mode,
             explicit_connection_url,
-            allow_insecure_local_tls,
         }
     }
 
-    pub fn with_connection_config(
-        connection_url: Option<String>,
-        ssl_mode: &str,
-        allow_insecure_local_tls: bool,
-    ) -> Self {
+    pub fn with_connection_config(connection_url: Option<String>, ssl_mode: &str) -> Self {
         let mut repo = Self::from_env();
         repo.explicit_connection_url = connection_url;
         repo.ssl_mode = ssl_mode.to_string();
-        repo.allow_insecure_local_tls = allow_insecure_local_tls;
         repo
     }
 
@@ -290,32 +285,109 @@ impl HorizonDbRepository {
         &self.ssl_mode
     }
 
-    fn resolve_connection_string(&self, mode: ExecutionMode) -> Result<String, HorizonDbError> {
-        let ssl_lower = self.ssl_mode.trim().to_ascii_lowercase();
-        if mode == ExecutionMode::Production
-            && (ssl_lower == "disable" || ssl_lower == "allow")
-            && !self.allow_insecure_local_tls
-        {
+    fn connection_config(&self, mode: ExecutionMode) -> Result<Config, HorizonDbError> {
+        let ssl = match self.ssl_mode.as_str() {
+            "require" | "verify-full" => SslMode::Require,
+            "disable" if mode == ExecutionMode::Demo => SslMode::Disable,
+            _ => {
+                return Err(HorizonDbError::TlsRequiredInProduction {
+                    current_ssl_mode: self.ssl_mode.clone(),
+                });
+            }
+        };
+        let mut config = if let Some(ref url) = self.explicit_connection_url {
+            url.parse::<Config>().map_err(|_| {
+                HorizonDbError::ConnectionFailed(
+                    "Invalid PostgreSQL connection configuration".into(),
+                )
+            })?
+        } else if mode == ExecutionMode::Demo {
+            let password = std::env::var("HORIZONDB_PASSWORD")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .ok_or(HorizonDbError::NotConfigured)?;
+            let mut config = Config::new();
+            config
+                .host(&self.primary_endpoint)
+                .user(&self.db_user)
+                .dbname(&self.db_name)
+                .password(password)
+                .connect_timeout(Duration::from_secs(2));
+            config
+        } else {
+            return Err(HorizonDbError::NotConfigured);
+        };
+        if mode == ExecutionMode::Production && config.get_ssl_mode() == SslMode::Disable {
             return Err(HorizonDbError::TlsRequiredInProduction {
-                current_ssl_mode: self.ssl_mode.clone(),
+                current_ssl_mode: "disable".into(),
             });
         }
+        config.ssl_mode(ssl);
+        Ok(config)
+    }
 
-        if let Some(ref url) = self.explicit_connection_url {
-            return Ok(url.clone());
+    async fn connect(&self, mode: ExecutionMode) -> Result<Client, HorizonDbError> {
+        let config = self.connection_config(mode)?;
+        let mut builder = TlsConnector::builder();
+        builder.min_protocol_version(Some(Protocol::Tlsv12));
+        if let Some(path) = std::env::var_os("HORIZONDB_CA_CERT") {
+            let pem = std::fs::read(path)
+                .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?;
+            builder.add_root_certificate(
+                Certificate::from_pem(&pem)
+                    .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?,
+            );
         }
+        let tls = MakeTlsConnector::new(
+            builder
+                .build()
+                .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?,
+        );
+        let (client, connection) =
+            tokio::time::timeout(Duration::from_secs(3), config.connect(tls))
+                .await
+                .map_err(|_| HorizonDbError::ConnectionFailed("connection timed out".into()))?
+                .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?;
+        tokio::spawn(async move {
+            if let Err(err) = connection.await {
+                tracing::warn!(%err, "PostgreSQL connection closed with an error");
+            }
+        });
+        Ok(client)
+    }
 
-        if let Ok(pw) = std::env::var("HORIZONDB_PASSWORD") {
-            let trimmed = pw.trim();
-            if !trimmed.is_empty() {
-                return Ok(format!(
-                    "host={} port=5432 user={} password={} dbname={} connect_timeout=2",
-                    self.primary_endpoint, self.db_user, trimmed, self.db_name
+    pub(crate) async fn runtime_client(
+        &self,
+        mode: ExecutionMode,
+    ) -> Result<Client, HorizonDbError> {
+        let client = self.connect(mode).await?;
+        if mode == ExecutionMode::Production {
+            let row = client
+                .query_one(
+                    "SELECT rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb,
+                        (SELECT count(*) = 6 FROM pg_class WHERE oid = ANY(ARRAY[
+                            to_regclass('matching_core.job_orders'),
+                            to_regclass('matching_core.staff_profiles'),
+                            to_regclass('matching_core.job_order_ai_staging'),
+                            to_regclass('matching_core.staff_ai_staging'),
+                            to_regclass('contract_finance.client_workplaces'),
+                            to_regclass('contract_finance.staff_org_unit_tenures')
+                        ]) AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid))
+                     FROM pg_roles WHERE rolname = current_user",
+                    &[],
+                )
+                .await
+                .map_err(|err| HorizonDbError::QueryFailed(err.to_string()))?;
+            if row.get::<_, bool>(0) {
+                return Err(HorizonDbError::UnsafeDatabaseRole);
+            }
+            if !row.get::<_, bool>(1) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production candidate tables must enforce FORCE RLS".into(),
                 ));
             }
         }
-
-        Err(HorizonDbError::NotConfigured)
+        Ok(client)
     }
 
     /// Read-only readiness probe that verifies actual wire connectivity and required schemas.
@@ -324,35 +396,9 @@ impl HorizonDbRepository {
         &self,
         mode: ExecutionMode,
     ) -> Result<HorizonDbReadinessReport, HorizonDbError> {
-        let conn_str = self.resolve_connection_string(mode)?;
-        let connect_fut = tokio_postgres::connect(&conn_str, NoTls);
-        let (client, connection) =
-            match tokio::time::timeout(Duration::from_millis(1800), connect_fut).await {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => return Err(HorizonDbError::ConnectionFailed(e.to_string())),
-                Err(_) => {
-                    return Err(HorizonDbError::ConnectionFailed(
-                        "connection timed out after 1800ms".to_string(),
-                    ))
-                }
-            };
+        let client = self.runtime_client(mode).await?;
 
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-
-        let rows = client
-            .query(
-                "SELECT schema_name FROM information_schema.schemata \
-                 WHERE schema_name IN ('saas_control', 'industry_master', 'pii_vault', 'matching_core', 'contract_finance') \
-                 ORDER BY schema_name",
-                &[],
-            )
-            .await
-            .map_err(|e| HorizonDbError::QueryFailed(e.to_string()))?;
-
-        let verified_schemas: Vec<String> =
-            rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
+        let verified_schemas = verified_schemas(&client).await?;
 
         let missing: Vec<String> = REQUIRED_HORIZON_SCHEMAS
             .iter()
@@ -363,6 +409,24 @@ impl HorizonDbRepository {
         if mode == ExecutionMode::Production && !missing.is_empty() {
             return Err(HorizonDbError::MissingRequiredSchemas(missing));
         }
+        if mode == ExecutionMode::Production {
+            let row = client.query_one(
+                "SELECT COALESCE(has_function_privilege(
+                       to_regprocedure('matching_core.verified_dispatch_edges(uuid,uuid,uuid,uuid[])'), 'EXECUTE'), false)
+                   AND has_table_privilege('matching_core.job_orders', 'SELECT')
+                   AND has_table_privilege('matching_core.staff_profiles', 'SELECT')
+                   AND has_table_privilege('saas_control.tenant_user_roles', 'SELECT')
+                   AND has_table_privilege('saas_control.tenant_placements', 'SELECT')
+                   AND has_column_privilege('saas_control.tenants', 'tenant_id', 'SELECT')
+                   AND has_column_privilege('saas_control.tenants', 'status', 'SELECT')",
+                &[],
+            ).await.map_err(|err| HorizonDbError::QueryFailed(err.to_string()))?;
+            if !row.get::<_, bool>(0) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production RLS, runtime grants or dispatch migration are not ready".into(),
+                ));
+            }
+        }
 
         let schemas_verified = missing.is_empty();
         Ok(HorizonDbReadinessReport {
@@ -371,7 +435,7 @@ impl HorizonDbRepository {
             tls_mode: self.ssl_mode.clone(),
             schemas_verified,
             verified_schemas,
-            wire_status_code: "CONNECTED_POSTGRES_17_WIRE_VERIFIED".to_string(),
+            wire_status_code: "CONNECTED_POSTGRES_WIRE_VERIFIED".to_string(),
             error_detail: if missing.is_empty() {
                 None
             } else {
@@ -383,61 +447,27 @@ impl HorizonDbRepository {
     /// Explicit schema & seed migration runner that propagates every I/O and SQL error.
     pub async fn run_migrations(
         &self,
-        apply_seed: bool,
+        mode: ExecutionMode,
     ) -> Result<MigrationReport, HorizonDbError> {
-        let conn_str = self.resolve_connection_string(ExecutionMode::Demo)?;
-        let (client, connection) = tokio::time::timeout(
-            Duration::from_millis(3000),
-            tokio_postgres::connect(&conn_str, NoTls),
-        )
-        .await
-        .map_err(|_| {
-            HorizonDbError::ConnectionFailed("migration connection timed out".to_string())
-        })?
-        .map_err(|e| HorizonDbError::ConnectionFailed(e.to_string()))?;
-
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-
-        let ddl_path = PathBuf::from("db/migrations/006_horizon_5schemas_and_pipelines.sql");
-        let ddl =
-            std::fs::read_to_string(&ddl_path).map_err(|e| HorizonDbError::MigrationIoError {
-                path: ddl_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        client
-            .batch_execute(&ddl)
-            .await
-            .map_err(|e| HorizonDbError::MigrationSqlError {
-                step: "006_horizon_5schemas_and_pipelines.sql".to_string(),
-                detail: e.to_string(),
-            })?;
-
-        let mut seed_applied = false;
-        if apply_seed {
-            let seed_path = PathBuf::from("db/seeds/006_horizon_5schemas_seed.sql");
-            let seed = std::fs::read_to_string(&seed_path).map_err(|e| {
-                HorizonDbError::MigrationIoError {
-                    path: seed_path.display().to_string(),
-                    detail: e.to_string(),
-                }
-            })?;
-            client
-                .batch_execute(&seed)
-                .await
-                .map_err(|e| HorizonDbError::MigrationSqlError {
-                    step: "006_horizon_5schemas_seed.sql".to_string(),
-                    detail: e.to_string(),
-                })?;
-            seed_applied = true;
+        let mut migration_repo = self.clone();
+        if mode == ExecutionMode::Production {
+            migration_repo.explicit_connection_url = Some(
+                std::env::var("HORIZONDB_MIGRATION_URL")
+                    .ok()
+                    .filter(|url| !url.is_empty())
+                    .ok_or(HorizonDbError::NotConfigured)?,
+            );
+        }
+        let client = migration_repo.connect(mode).await?;
+        apply_sql_directory(&client, "db/migrations").await?;
+        if mode.is_demo() {
+            apply_sql_directory(&client, "db/seeds").await?;
         }
 
-        let probe = self.probe_readiness(ExecutionMode::Demo).await?;
         Ok(MigrationReport {
             ddl_applied: true,
-            seed_applied,
-            verified_schemas: probe.verified_schemas,
+            seed_applied: mode.is_demo(),
+            verified_schemas: verified_schemas(&client).await?,
         })
     }
 
@@ -788,22 +818,63 @@ impl HorizonDbRepository {
     }
 }
 
+async fn verified_schemas(client: &Client) -> Result<Vec<String>, HorizonDbError> {
+    let rows = client.query(
+        "SELECT nspname::text FROM pg_namespace \
+         WHERE nspname IN ('saas_control', 'industry_master', 'pii_vault', 'matching_core', 'contract_finance') \
+         ORDER BY nspname",
+        &[],
+    ).await.map_err(|err| HorizonDbError::QueryFailed(err.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect())
+}
+
+async fn apply_sql_directory(client: &Client, dir: &str) -> Result<(), HorizonDbError> {
+    let io_error = |err: std::io::Error| HorizonDbError::MigrationIoError {
+        path: dir.to_string(),
+        detail: err.to_string(),
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(io_error)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()
+        .map_err(io_error)?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
+    files.sort_unstable();
+    for path in files {
+        let sql =
+            std::fs::read_to_string(&path).map_err(|err| HorizonDbError::MigrationIoError {
+                path: path.display().to_string(),
+                detail: err.to_string(),
+            })?;
+        client
+            .batch_execute(&sql)
+            .await
+            .map_err(|err| HorizonDbError::MigrationSqlError {
+                step: path.display().to_string(),
+                detail: err.to_string(),
+            })?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn production_mode_rejects_missing_db_and_disabled_tls() {
-        let unconfigured = HorizonDbRepository::with_connection_config(None, "require", false);
+        let unconfigured = HorizonDbRepository::with_connection_config(None, "require");
         let res = unconfigured
             .probe_readiness(ExecutionMode::Production)
             .await;
         assert_eq!(res, Err(HorizonDbError::NotConfigured));
 
         let insecure_tls = HorizonDbRepository::with_connection_config(
-            Some("host=127.0.0.1 port=1 user=postgres dbname=postgres".to_string()),
-            "disable",
-            false,
+            Some("host=127.0.0.1 port=1 user=postgres dbname=postgres sslmode=disable".to_string()),
+            "require",
         );
         let tls_res = insecure_tls
             .probe_readiness(ExecutionMode::Production)
@@ -823,7 +894,6 @@ mod tests {
                 "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1".to_string(),
             ),
             "require",
-            false,
         );
         let probe = unreachable.probe_readiness(ExecutionMode::Production).await;
         assert!(matches!(probe, Err(HorizonDbError::ConnectionFailed(_))));

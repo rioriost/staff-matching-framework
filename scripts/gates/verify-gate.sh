@@ -102,7 +102,8 @@ run_g1() {
     psql -d postgres -v ON_ERROR_STOP=1 -q -c "DROP DATABASE IF EXISTS $EPHEMERAL_DB;"
     trap - EXIT
   else
-    echo "[WARN] Neither TEST_DATABASE_URL nor local PostgreSQL is available; skipped live SQL execution."
+    echo "[FAIL] G1 requires a disposable PostgreSQL database for the live SQL suites." >&2
+    return 1
   fi
 
   echo "[PASS] Gate G1 passed (Bicep 0 warnings, SecurityControl/CostControl=Ignore enforced, $FORCE_RLS_COUNT FORCE RLS tables, empirical SQL suites passed)."
@@ -121,11 +122,11 @@ run_g2() {
 
 run_g3() {
   echo "=================================================================="
-  echo "[Gate G3] Parallel MCMF Scale Benchmark (<1.8s), Learning & Wasm Clamp"
+  echo "[Gate G3 local checks] MCMF correctness, Learning & Wasm Clamp"
   echo "=================================================================="
   cd "$ROOT_DIR"
   cargo test -p staff-matching-solver -p staff-matching-feedback-learning -p staff-matching-wasm-plugins -- --nocapture
-  echo "[PASS] Gate G3 passed."
+  echo "[PASS] Local G3 checks only; G3-4 performance requires separate evidence."
 }
 
 run_g4() {
@@ -147,89 +148,28 @@ run_g5() {
   echo "[PASS] Gate G5 passed."
 }
 
+run_production_smoke() {
+  local url="${SERVICE_API_BFF_URI:?Set SERVICE_API_BFF_URI to the production API base URL}"
+  local token="${BFF_SMOKE_TOKEN:?Set BFF_SMOKE_TOKEN to a signed test-tenant operator token}"
+  url="${url%/}"
+  if [[ "$url" != https://* ]]; then
+    echo "[FAIL] The production smoke check requires HTTPS." >&2
+    return 1
+  fi
+  curl -fsS "$url/api/v1/readyz" | jq -e \
+    '.ready and .execution_mode == "production" and .db_connected and .schemas_verified and (.demo_fallback_active | not)' >/dev/null
+  test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/v1/jobs")" = 401
+  curl -fsS --header @- "$url/api/v1/jobs" <<< "Authorization: Bearer $token" |
+    jq -e '.jobs | type == "array"' >/dev/null
+  curl -fsS --header @- -H 'Content-Type: application/json' -d '{}' \
+    "$url/api/v1/matching/global-mcmf" <<< "Authorization: Bearer $token" |
+    jq -e '.result | (.assignments | type == "array" and length > 0) and .optimality_scope == "all_eligible_candidates"' >/dev/null
+  echo "[PASS] Production smoke check only; this does not certify G6."
+}
+
 run_g6() {
-  echo "=================================================================="
-  echo "[Gate G6] Live Azure Deployment, Endpoint Health & Governance Tags"
-  echo "=================================================================="
-  cd "$ROOT_DIR"
-  LIVE_URL=$(azd env get-values | grep "^SERVICE_API_BFF_URI=" | cut -d'=' -f2 | tr -d '"')
-  RG_NAME=$(azd env get-values | grep "^AZURE_RESOURCE_GROUP=" | cut -d'=' -f2 | tr -d '"')
-  if [ -z "$LIVE_URL" ] || [ -z "$RG_NAME" ]; then
-    echo "[FAIL] Missing SERVICE_API_BFF_URI or AZURE_RESOURCE_GROUP in azd env"
-    exit 1
-  fi
-  echo "Testing live endpoint: $LIVE_URL (Resource Group: $RG_NAME)"
-  HEALTH_JSON=$(curl -fsS "$LIVE_URL/api/v1/health")
-  grep -q '"status":"ok"' <<< "$HEALTH_JSON"
-
-  # Verify 5 Tenants & 25 Operators (5 per tenant)
-  TENANTS_JSON=$(curl -fsS "$LIVE_URL/api/v1/saas/tenants")
-  grep -q '"55555555-5555-5555-5555-555555555555"' <<< "$TENANTS_JSON"
-  grep -q '"active_staff_count":500,"open_jobs_count":1000' <<< "$TENANTS_JSON"
-  OPS_JSON=$(curl -fsS "$LIVE_URL/api/v1/operators?tenant_id=all")
-  grep -q '"total_operators":25' <<< "$OPS_JSON"
-
-  # Verify 1000 Jobs & 500 Staff per tenant
-  STAFF_JSON=$(curl -fsS "$LIVE_URL/api/v1/staff" \
-    -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111" \
-    -H "X-Operator-Role: Operator")
-  grep -q '"stf-1-1500"' <<< "$STAFF_JSON"
-
-  PROPOSALS_JSON=$(curl -fsS -X POST "$LIVE_URL/api/v1/matching/proposals" \
-    -H "Content-Type: application/json" \
-    -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111" \
-    -H "X-App-Role: matching_operator" \
-    -d '{"operator_id":"op-a","job_id":"job-3001","top_k":5}')
-  grep -q '"proposals_count":5' <<< "$PROPOSALS_JSON"
-  if grep -q '"job_id":"job-3004-prohibited"' <<< "$PROPOSALS_JSON"; then
-    echo "[FAIL] Prohibited port/harbor job was not filtered!"
-    exit 1
-  fi
-
-  # Verify Operator Job Search -> Job Selection -> Per-Job Matched Candidates on Live Azure Endpoint
-  ALL_JOBS_JSON=$(curl -fsS "$LIVE_URL/api/v1/jobs?status=all" \
-    -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111")
-  grep -q '"total_matching":1000' <<< "$ALL_JOBS_JSON"
-
-  JOBS_SEARCH_JSON=$(curl -fsS "$LIVE_URL/api/v1/jobs?q=Rust&business_type=dispatch&status=open" \
-    -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111")
-  grep -q '"job_id":"job-3001"' <<< "$JOBS_SEARCH_JSON"
-
-  JOB_CANDS_JSON=$(curl -fsS "$LIVE_URL/api/v1/jobs/job-3001/candidates?operator_id=op-a&pins=stf-1002" \
-    -H "X-Tenant-Id: 11111111-1111-1111-1111-111111111111")
-  grep -q '"total_evaluated":500' <<< "$JOB_CANDS_JSON"
-  grep -q '"eligible_count":499' <<< "$JOB_CANDS_JSON"
-  grep -q '"ineligible_count":1' <<< "$JOB_CANDS_JSON"
-  grep -q '"pinned":true' <<< "$JOB_CANDS_JSON"
-
-  # Verify Demo Mode Toggle in Live HTML
-  LIVE_HTML=$(curl -fsS "$LIVE_URL/")
-  grep -q 'id="demo-mode-toggle"' <<< "$LIVE_HTML"
-
-  RG_TAGS=$(az group show --name "$RG_NAME" --query "tags" -o json)
-  echo "$RG_TAGS" | grep -q '"SecurityControl": "Ignore"'
-  echo "$RG_TAGS" | grep -q '"CostControl": "Ignore"'
-
-  # Verify Live Azure HorizonDB Cluster & Pool Provisioning State in Resource Group
-  HDB_CLUSTER_NAME="${HORIZONDB_CLUSTER_NAME:-$(az horizondb cluster list -g "$RG_NAME" --query '[0].name' -o tsv)}"
-  HDB_CLUSTER_STATE=$(az horizondb cluster show -g "$RG_NAME" -n "$HDB_CLUSTER_NAME" --query "properties.state" -o tsv)
-  HDB_POOL_STATE=$(az horizondb cluster pool show -g "$RG_NAME" --cluster-name "$HDB_CLUSTER_NAME" -n defaultpool --query "properties.state" -o tsv)
-  if [ "$HDB_CLUSTER_STATE" != "Ready" ] || [ "$HDB_POOL_STATE" != "Ready" ]; then
-    echo "[FAIL] Azure HorizonDB cluster/pool state is not Ready (cluster=$HDB_CLUSTER_STATE, pool=$HDB_POOL_STATE)"
-    exit 1
-  fi
-
-  # Verify Live HorizonDB 5-Schema Architecture, 3-Party Contracts & Global MCMF Endpoints
-  HDB_ARCH_JSON=$(curl -fsS "$LIVE_URL/api/v1/horizondb/architecture")
-  grep -q "\"cluster_name\":\"$HDB_CLUSTER_NAME\"" <<< "$HDB_ARCH_JSON"
-  CONTRACTS_JSON=$(curl -fsS "$LIVE_URL/api/v1/contracts/overview")
-  grep -q '"lean4_margin_invariant_verified":true' <<< "$CONTRACTS_JSON"
-  MCMF_JSON=$(curl -fsS -X POST "$LIVE_URL/api/v1/matching/global-mcmf" \
-    -H "Content-Type: application/json" \
-    -d '{"operator_id":"op-a"}')
-  grep -q '"connected_components":' <<< "$MCMF_JSON"
-
-  echo "[PASS] Gate G6 passed (Live Azure HorizonDB cluster $HDB_CLUSTER_NAME & defaultpool Ready, $LIVE_URL healthy, 5-Schema/Contracts/Global-MCMF verified)."
+  echo "[NOT VERIFIED] G6 requires separate evidence for load/SLO, live Stamp migration, PITR, Azure resources and coverage." >&2
+  return 1
 }
 
 case "$GATE" in
@@ -240,6 +180,7 @@ case "$GATE" in
   G4|g4) run_g4 ;;
   G5|g5) run_g5 ;;
   G6|g6) run_g6 ;;
+  production-smoke) run_production_smoke ;;
   all|ALL)
     run_g0
     run_g1
@@ -248,12 +189,9 @@ case "$GATE" in
     run_g4
     run_g5
     run_g6
-    echo "=================================================================="
-    echo "[ALL GATES PASSED] G0, G1, G2, G3, G4, G5, G6 verified with 0 errors!"
-    echo "=================================================================="
     ;;
   *)
-    echo "Usage: $0 {G0|G1|G2|G3|G4|G5|G6|all}"
+    echo "Usage: $0 {G0|G1|G2|G3|G4|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac
