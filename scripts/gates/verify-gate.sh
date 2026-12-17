@@ -126,7 +126,38 @@ run_g3() {
   echo "=================================================================="
   cd "$ROOT_DIR"
   cargo test -p staff-matching-solver -p staff-matching-feedback-learning -p staff-matching-wasm-plugins -- --nocapture
-  echo "[PASS] Local G3 checks only; G3-4 performance requires separate evidence."
+  echo "[PASS] Local G3 checks only; use G3-4 <benchmark.json> for target-worker evidence."
+}
+
+run_g3_scale() {
+  local artifact="${1:-}"
+  if [ ! -f "$artifact" ]; then
+    echo "[NOT VERIFIED] G3-4 requires a benchmark JSON artifact from the target 8 vCPU worker." >&2
+    return 1
+  fi
+
+  local commit p95
+  commit="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+  p95="$(jq -ers --arg commit "$commit" '
+    if length != 1 then error("G3-4 requires exactly one benchmark report") else .[0] end
+    | if .commit != $commit then error("G3-4 benchmark commit does not match HEAD")
+      elif .logical_cpus != 8 or .rayon_threads != 8 then error("G3-4 requires an 8 vCPU worker and 8 Rayon threads")
+      elif .profile != "release" or .database != false or .plugins != false
+        or .staff != 10000 or .jobs != 1000 then error("G3-4 requires the release solver-only scale workload")
+      else .workloads.connected_exact_kernel end
+    | if (.outcome | .components == 1 and .eligible_edges == 25000 and .retained_edges == .eligible_edges
+        and .assigned_pairs == 2000 and .total_utility_bp == 19999000 and .expected_utility_bp == .total_utility_bp
+        and .optimality_scope == "all_eligible_candidates") | not
+      then error("G3-4 requires the unpruned connected workload with the exact optimum") else . end
+    | if (.samples_us | type != "array" or length < 30
+        or any(.[]; type != "number" or (isfinite | not) or . <= 0 or . != floor))
+      then error("G3-4 requires at least 30 positive integer samples in microseconds") else . end
+    | (.samples_us | sort | .[((length * 95 / 100) | ceil) - 1]) as $p95
+    | if .p95_us != $p95 then error("G3-4 reported p95 disagrees with raw samples")
+      elif $p95 >= 1800000 then error("G3-4 p95 \($p95) us must be less than 1800000 us")
+      else $p95 end
+  ' "$artifact")"
+  echo "[PASS] G3-4 benchmark evidence for $commit: p95 ${p95} us, 8 logical CPUs reported."
 }
 
 run_g4() {
@@ -177,6 +208,7 @@ case "$GATE" in
   G1|g1) run_g1 ;;
   G2|g2) run_g2 ;;
   G3|g3) run_g3 ;;
+  G3-4|g3-4) run_g3_scale "${2:-}" ;;
   G4|g4) run_g4 ;;
   G5|g5) run_g5 ;;
   G6|g6) run_g6 ;;
@@ -191,7 +223,7 @@ case "$GATE" in
     run_g6
     ;;
   *)
-    echo "Usage: $0 {G0|G1|G2|G3|G4|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G1|G2|G3|G3-4 <benchmark.json>|G4|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac

@@ -245,6 +245,15 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。
 
+G3-4 は、対象の単一 8 vCPU ワーカーで同じコミットをクリーンに checkout してから判定します。判定コマンドは、信頼できる計測データの生サンプルから p95 を再計算し、全候補を使った最適解が得られ、かつ p95 が 1.8 秒**未満**の場合のみ成功します。JSON だけで実行場所の真正性を検証するものではありません。
+
+```bash
+BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RAYON_NUM_THREADS=8 \
+  cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30 \
+  > allocation-benchmark.json
+./scripts/gates/verify-gate.sh G3-4 allocation-benchmark.json
+```
+
 ---
 
 ### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択
