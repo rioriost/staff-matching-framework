@@ -2055,6 +2055,7 @@ mod tests {
 
     const FIXTURE_TENANT: &str = "11111111-1111-1111-1111-111111111111";
     const FIXTURE_OPERATOR: &str = "00000000-0000-0000-0000-000000000099";
+    const FIXTURE_OVERSIZED_OPERATOR: &str = "00000000-0000-0000-0000-000000000094";
     const FIXTURE_SIGNING_SECRET: &str = "test-only-principal-signing-secret-1234";
 
     fn production_fixture_app(url_env: &str) -> Router {
@@ -2078,6 +2079,15 @@ mod tests {
             AppRole::Operator,
             u64::MAX / 2,
         )
+    }
+
+    fn production_fixture_allocation(user_id: &str) -> Request<Body> {
+        let token = production_fixture_token(user_id);
+        Request::post("/api/v1/matching/global-mcmf")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
     }
 
     #[tokio::test]
@@ -2160,17 +2170,15 @@ mod tests {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "1001 orders",
             ),
+            (
+                FIXTURE_OVERSIZED_OPERATOR,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "1000000 edges from 500 orders",
+            ),
         ] {
-            let token = production_fixture_token(actor);
             let response = app
                 .clone()
-                .oneshot(
-                    Request::post("/api/v1/matching/global-mcmf")
-                        .header("authorization", format!("Bearer {token}"))
-                        .header("content-type", "application/json")
-                        .body(Body::from("{}"))
-                        .unwrap(),
-                )
+                .oneshot(production_fixture_allocation(actor))
                 .await
                 .unwrap();
             let status = response.status();
@@ -2196,19 +2204,24 @@ mod tests {
     #[ignore = "requires the missing-grant role in db/tests/production_api_fixture.sql"]
     async fn production_readiness_rejects_missing_dispatch_grant() {
         let app = production_fixture_app("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
-        let token = production_fixture_token(FIXTURE_OPERATOR);
         let allocation = app
             .clone()
-            .oneshot(
-                Request::post("/api/v1/matching/global-mcmf")
-                    .header("Authorization", format!("Bearer {token}"))
-                    .header("Content-Type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
+            .oneshot(production_fixture_allocation(FIXTURE_OPERATOR))
             .await
             .unwrap();
         assert_eq!(allocation.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let oversized = app
+            .clone()
+            .oneshot(production_fixture_allocation(FIXTURE_OVERSIZED_OPERATOR))
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(oversized.into_body(), 65536).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "ALLOCATION_GRAPH_LIMIT_EXCEEDED"})
+        );
 
         let readiness = app
             .oneshot(Request::get("/api/v1/readyz").body(Body::empty()).unwrap())

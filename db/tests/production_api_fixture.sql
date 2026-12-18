@@ -1,5 +1,7 @@
 -- Disposable PostgreSQL fixture only, after migrations and seeds.
-REVOKE EXECUTE ON FUNCTION matching_core.verified_dispatch_edges(uuid, uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION matching_core.verified_dispatch_edges(uuid, uuid, uuid, uuid[]),
+    matching_core.verified_dispatch_order_ids(uuid, uuid, uuid[]),
+    matching_core.eligible_candidate_pairs(uuid, uuid, uuid[]) FROM PUBLIC;
 CREATE ROLE staffmatch_runtime LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
 \set runtime_role staffmatch_runtime
 \ir ../grants/production_runtime.sql
@@ -25,9 +27,11 @@ WHERE order_id = 'cccccccc-0001-0001-0001-000000000002';
 
 -- Branches 3 and 4 each yield 12,500 edges; branch 5 adds one more than branch 4.
 -- Branch 6 adds one open, unverified order without adding any eligible edges.
+-- Branch 7 yields 1,000,000 edges to exercise rejection without scoring.
 INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
 SELECT '11111111-1111-1111-1111-111111111111', user_id, user_id, 'tenant_operator', branches
 FROM (VALUES
+    ('00000000-0000-0000-0000-000000000094'::uuid, ARRAY['b0000000-0000-0000-0000-000000000007']::uuid[]),
     ('00000000-0000-0000-0000-000000000095'::uuid,
      ARRAY['b0000000-0000-0000-0000-000000000003', 'b0000000-0000-0000-0000-000000000004']::uuid[]),
     ('00000000-0000-0000-0000-000000000096'::uuid,
@@ -54,7 +58,8 @@ CROSS JOIN (VALUES
     ('b0000000-0000-0000-0000-000000000003'::uuid, 500),
     ('b0000000-0000-0000-0000-000000000004'::uuid, 500),
     ('b0000000-0000-0000-0000-000000000005'::uuid, 500),
-    ('b0000000-0000-0000-0000-000000000006'::uuid, 1)
+    ('b0000000-0000-0000-0000-000000000006'::uuid, 1),
+    ('b0000000-0000-0000-0000-000000000007'::uuid, 500)
 ) AS fixture(branch_id, job_count)
 CROSS JOIN LATERAL generate_series(1, fixture.job_count) AS jobs(n)
 WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001';
@@ -67,14 +72,15 @@ INSERT INTO matching_core.staff_profiles (
 SELECT s.tenant_id, md5(format('limit-staff-%s-%s', fixture.branch_id, n))::uuid,
        fixture.branch_id, format('LIMIT-STAFF-%s', n), 'Allocation boundary fixture',
        s.nearest_station_cd, s.station_walk_minutes, s.max_commute_minutes, s.desired_min_wage,
-       s.available_from, CASE WHEN n <= 25 THEN ARRAY['fixture-limit-general', 'fixture-limit-special']
+       s.available_from, CASE WHEN n <= fixture.general_count THEN ARRAY['fixture-limit-general', 'fixture-limit-special']
                              ELSE ARRAY['fixture-limit-special'] END,
        s.resume_search_text
 FROM matching_core.staff_profiles s
 CROSS JOIN (VALUES
-    ('b0000000-0000-0000-0000-000000000003'::uuid, 25),
-    ('b0000000-0000-0000-0000-000000000004'::uuid, 25),
-    ('b0000000-0000-0000-0000-000000000005'::uuid, 26)
-) AS fixture(branch_id, staff_count)
+    ('b0000000-0000-0000-0000-000000000003'::uuid, 25, 25),
+    ('b0000000-0000-0000-0000-000000000004'::uuid, 25, 25),
+    ('b0000000-0000-0000-0000-000000000005'::uuid, 26, 25),
+    ('b0000000-0000-0000-0000-000000000007'::uuid, 2000, 2000)
+) AS fixture(branch_id, staff_count, general_count)
 CROSS JOIN LATERAL generate_series(1, fixture.staff_count) AS staff(n)
 WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';

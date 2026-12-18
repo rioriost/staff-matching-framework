@@ -10,6 +10,8 @@ GRANT SELECT ON matching_core.job_orders, matching_core.staff_profiles,
     matching_core.v_published_job_order_ai, matching_core.v_published_staff_ai TO :"runtime_role";
 GRANT SELECT ON contract_finance.client_workplaces, contract_finance.staff_org_unit_tenures TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION matching_core.verified_dispatch_edges(uuid, uuid, uuid, uuid[]),
+    matching_core.verified_dispatch_order_ids(uuid, uuid, uuid[]),
+    matching_core.eligible_candidate_pairs(uuid, uuid, uuid[]),
     matching_core.fetch_eligible_candidate_edges(uuid, uuid, uuid, uuid[], integer),
     matching_core.cosine_similarity_vec(double precision[], double precision[]),
     matching_core.bm25_lexical_score(text, text),

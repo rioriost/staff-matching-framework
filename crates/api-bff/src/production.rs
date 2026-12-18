@@ -49,6 +49,14 @@ fn forbidden() -> Response {
     RequestError(StatusCode::FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED").into_response()
 }
 
+fn graph_limit_exceeded() -> Response {
+    RequestError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ALLOCATION_GRAPH_LIMIT_EXCEEDED",
+    )
+    .into_response()
+}
+
 struct TenantPrincipal {
     claims: AuthenticatedPrincipal,
     tenant: Uuid,
@@ -284,11 +292,7 @@ async fn allocate(
     let mut jobs = Vec::new();
     let mut job_caps = Vec::new();
     if order_rows.len() > 1000 {
-        return Err(RequestError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "ALLOCATION_GRAPH_LIMIT_EXCEEDED",
-        )
-        .into_response());
+        return Err(graph_limit_exceeded());
     }
     for row in order_rows {
         let order: Uuid = row.get(1);
@@ -306,12 +310,37 @@ async fn allocate(
         })
         .transpose()?;
 
+    const MAX_EDGES: i64 = 25_000;
+    let order_ids: Vec<_> = jobs.iter().map(|(id, _, _)| *id).collect();
+    let eligible_edges: i64 = tx
+        .query_one(
+            "WITH verified AS MATERIALIZED (
+                SELECT branch_id, matching_core.verified_dispatch_order_ids(
+                    $1, branch_id, array_agg(order_id)
+                ) AS order_ids
+                FROM matching_core.job_orders
+                WHERE tenant_id = $1 AND order_id = ANY($2)
+                GROUP BY branch_id
+             )
+             SELECT count(*) FROM (
+                 SELECT 1 FROM verified v
+                 CROSS JOIN LATERAL matching_core.eligible_candidate_pairs($1, v.branch_id, v.order_ids)
+                 LIMIT $3
+             ) bounded",
+            &[&tenant, &order_ids, &(MAX_EDGES + 1)],
+        )
+        .await
+        .map_err(unavailable)?
+        .get(0);
+    if eligible_edges > MAX_EDGES {
+        return Err(graph_limit_exceeded());
+    }
+
     let mut staff_index = BTreeMap::new();
     let mut people = Vec::new();
     let mut edges = Vec::new();
-    const MAX_EDGES: i64 = 25_000;
     for (branch, order_ids) in orders_by_branch {
-        let limit = MAX_EDGES + 1 - edges.len() as i64;
+        let limit = eligible_edges + 1 - edges.len() as i64;
         // LIMIT 1 keeps the staff lookup lateral so the planner cannot rerun scoring per profile.
         let rows = tx
             .query(
@@ -331,11 +360,9 @@ async fn allocate(
             .await
             .map_err(unavailable)?;
         if rows.len() as i64 == limit {
-            return Err(RequestError(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "ALLOCATION_GRAPH_LIMIT_EXCEEDED",
-            )
-            .into_response());
+            return Err(unavailable(
+                "Scored edges exceed the admitted allocation graph",
+            ));
         }
         for row in rows {
             let order: Uuid = row.get(0);
@@ -355,6 +382,11 @@ async fn allocate(
                 score_bp: row.get(2),
             });
         }
+    }
+    if edges.len() as i64 != eligible_edges {
+        return Err(unavailable(
+            "Scored edges do not match the admitted allocation graph",
+        ));
     }
     tx.commit().await.map_err(unavailable)?;
     let result = tokio::task::spawn_blocking(move || {
