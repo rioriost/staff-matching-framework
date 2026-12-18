@@ -465,6 +465,19 @@ mod tests {
                 "Vector #{} check_tenant_isolation mismatch",
                 v.case_id
             );
+            assert_eq!(
+                can_access_resource(&AccessContext {
+                    caller_tenant: v.principal_tenant,
+                    target_tenant: v.resource_tenant,
+                    isolation_mode: mode,
+                    caller_stamp: v.principal_stamp,
+                    target_stamp: v.resource_stamp,
+                    ..operator_contact_context()
+                }),
+                v.expected_isolation_ok,
+                "Vector #{} demo resource isolation mismatch",
+                v.case_id
+            );
 
             let rust_pii_ok = can_reveal_pii_lean(mode, &ctx, &res);
             assert_eq!(
@@ -604,6 +617,80 @@ mod tests {
     }
 
     #[test]
+    fn demo_class_a_reveal_requires_jit_and_compliance_role() {
+        let limiter = VelocityLimiter::new(1);
+        for (role, without_jit, with_jit) in [
+            (
+                AppRole::Operator,
+                Decision::DenyInsufficientRole,
+                Decision::DenyInsufficientRole,
+            ),
+            (
+                AppRole::BranchManager,
+                Decision::DenyInsufficientRole,
+                Decision::DenyInsufficientRole,
+            ),
+            (
+                AppRole::SecurityAdmin,
+                Decision::DenyInsufficientRole,
+                Decision::DenyInsufficientRole,
+            ),
+            (
+                AppRole::FabricAnalyticsReader,
+                Decision::DenyFabricPiiProhibited,
+                Decision::DenyFabricPiiProhibited,
+            ),
+            (
+                AppRole::ComplianceOfficer,
+                Decision::DenyMissingJitTicket,
+                Decision::Allow,
+            ),
+        ] {
+            for (has_jit_ticket, expected) in [(false, without_jit), (true, with_jit)] {
+                let context = AccessContext {
+                    role,
+                    pii_class: PiiClass::ClassA,
+                    has_jit_ticket,
+                    ..operator_contact_context()
+                };
+                assert_eq!(
+                    limiter.evaluate_reveal("tenant", "operator", context),
+                    (expected, 0),
+                    "{role:?}, JIT={has_jit_ticket}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn demo_contact_budget_is_enforced_without_jit_but_does_not_limit_class_c() {
+        let limiter = VelocityLimiter::new(1);
+        let context = AccessContext {
+            role: AppRole::ComplianceOfficer,
+            ..operator_contact_context()
+        };
+        assert_eq!(
+            limiter.evaluate_reveal("tenant", "officer", context),
+            (Decision::Allow, 1)
+        );
+        assert_eq!(
+            limiter.evaluate_reveal("tenant", "officer", context),
+            (Decision::DenyVelocityLimitExceeded, 1)
+        );
+        assert_eq!(
+            limiter.evaluate_reveal(
+                "tenant",
+                "officer",
+                AccessContext {
+                    pii_class: PiiClass::ClassC,
+                    ..context
+                }
+            ),
+            (Decision::Allow, 1)
+        );
+    }
+
+    #[test]
     fn stack_plan_always_includes_ignore_tags() {
         let plan = build_tenant_stack_plan(
             "22222222-2222-2222-2222-222222222222",
@@ -652,17 +739,19 @@ mod tests {
             fn prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs(
                 mode in arb_isolation_mode(),
                 principal_tenant in 0u32..10_000,
-                resource_tenant in 0u32..10_000,
+                same_tenant in any::<bool>(),
                 principal_stamp in 0u32..500,
-                resource_stamp in 0u32..500,
+                same_stamp in any::<bool>(),
                 role in arb_role(),
                 consent in any::<bool>(),
                 jit in any::<bool>(),
-                velocity_tokens in 0u32..1_000,
+                velocity_tokens in prop_oneof![Just(0u32), 1u32..1_000],
                 reveals_in_15m in 0u32..100,
                 velocity_cap in 1u32..50,
                 pii_class in arb_pii_class(),
             ) {
+                let resource_tenant = principal_tenant + u32::from(!same_tenant);
+                let resource_stamp = principal_stamp + u32::from(!same_stamp);
                 let lean_ctx = LeanPrincipalContext {
                     tenant_id: principal_tenant,
                     stamp_id: principal_stamp,
@@ -706,7 +795,7 @@ mod tests {
                     prop_assert!(!can_reveal_pii_lean(mode, &lean_ctx, &lean_res));
                 }
 
-                // Production AccessContext consistency
+                // Demo AccessContext consistency
                 let access_ctx = AccessContext {
                     caller_tenant: principal_tenant,
                     target_tenant: resource_tenant,

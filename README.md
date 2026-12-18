@@ -233,6 +233,8 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、稼働中テナントに有効な所属ロールが必要です。現時点では共有 RLS テナントのみ対応し、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
+デモの PII 開示ではテナント ID の完全一致が必要です。Deployment Stamp のスタッフは、スタッフに設定された Stamp ID が呼び出し元の Stamp ID と一致する場合に限り開示判定を続けます。Stamp ID が欠けている場合は既定値で補いません。
+
 `/api/v1/readyz` は、接続と RLS に加え、参照・割当が依存するテーブル・ビュー・関数への実行用ロールの権限を確認します。本番では、必要な条件を満たさない場合や接続から権限確認までのプローブが5秒以内に完了しない場合に `503` を返します。
 
 本番の求人・スタッフ参照と割当では、接続からDB処理の完了までの期限を10秒とします。超過時は接続を閉じて `503 DATABASE_UNAVAILABLE` を返します。この期限にはDB処理後の割当ソルバーの実行時間は含みません。

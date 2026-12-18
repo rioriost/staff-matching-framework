@@ -519,23 +519,6 @@ pub struct TenantFilterQuery {
     pub tenant_id: Option<String>,
 }
 
-fn map_tenant_uuid_to_num(tenant_id: &str) -> u32 {
-    match tenant_id {
-        "11111111-1111-1111-1111-111111111111" => 1,
-        "22222222-2222-2222-2222-222222222222" => 2,
-        "33333333-3333-3333-3333-333333333333" => 3,
-        "44444444-4444-4444-4444-444444444444" => 4,
-        "55555555-5555-5555-5555-555555555555" => 5,
-        _ => {
-            let mut acc = 10u32;
-            for b in tenant_id.bytes() {
-                acc = acc.wrapping_mul(31).wrapping_add(b as u32);
-            }
-            acc
-        }
-    }
-}
-
 fn role_pii_mode_str(role: AppRole) -> &'static str {
     match role {
         AppRole::Operator => "OPERATOR_DEFAULT_MASKED_CLASS_B_VELOCITY_GATED",
@@ -859,7 +842,7 @@ async fn reveal_pii_handler(
     let caller_tenant = principal.tenant_id;
     let operator_id = principal.principal_id;
     let role = principal.role;
-    let caller_stamp_header = principal.stamp_id;
+    let caller_stamp = principal.stamp_id;
 
     let staff_guard = state.staff.read().expect("staff lock");
     let Some(target_staff) = staff_guard.iter().find(|s| s.staff_id == staff_id).cloned() else {
@@ -879,15 +862,8 @@ async fn reveal_pii_handler(
         .unwrap_or(IsolationMode::SharedPoolRls);
     drop(tenants_guard);
 
-    let caller_tenant_num = map_tenant_uuid_to_num(&caller_tenant);
-    let target_tenant_num = map_tenant_uuid_to_num(&target_staff.tenant_id);
-    let target_stamp_str = target_staff.stamp_id.as_deref().unwrap_or("stamp-jpe-01");
-    let caller_stamp_num = if caller_stamp_header == target_stamp_str {
-        1
-    } else {
-        2
-    };
-    let target_stamp_num = 1;
+    let same_tenant = caller_tenant == target_staff.tenant_id;
+    let same_stamp = target_staff.stamp_id.as_deref() == Some(caller_stamp.as_str());
 
     let has_jit = req
         .jit_ticket_id
@@ -898,11 +874,11 @@ async fn reveal_pii_handler(
     let velocity_cap = state.velocity_limiter.velocity_cap();
 
     let ctx = AccessContext {
-        caller_tenant: caller_tenant_num,
-        target_tenant: target_tenant_num,
+        caller_tenant: u32::from(same_tenant),
+        target_tenant: 1,
         isolation_mode,
-        caller_stamp: caller_stamp_num,
-        target_stamp: target_stamp_num,
+        caller_stamp: u32::from(same_stamp),
+        target_stamp: 1,
         role,
         pii_class: req.pii_class,
         has_jit_ticket: has_jit,
@@ -2345,6 +2321,80 @@ mod tests {
                 assert!(data.get("business_reason_logged").is_none());
                 assert_eq!(data["audit_seq"], 3);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn demo_stamp_contact_reveal_requires_matching_identity_and_explicit_staff_stamp() {
+        let state = AppState::new_seeded();
+        let app = build_app(state.clone());
+        for (tenant_id, stamp, staff_stamp, status, decision) in [
+            (
+                seed_data::TENANT_2_ID,
+                "stamp-jpe-01",
+                Some("stamp-jpe-01"),
+                StatusCode::OK,
+                Decision::Allow,
+            ),
+            (
+                seed_data::TENANT_3_ID,
+                "stamp-jpe-01",
+                Some("stamp-jpe-01"),
+                StatusCode::FORBIDDEN,
+                Decision::DenyCrossTenant,
+            ),
+            (
+                seed_data::TENANT_2_ID,
+                "stamp-jpe-02",
+                Some("stamp-jpe-01"),
+                StatusCode::FORBIDDEN,
+                Decision::DenyStampMismatch,
+            ),
+            (
+                seed_data::TENANT_2_ID,
+                "stamp-jpe-01",
+                None,
+                StatusCode::FORBIDDEN,
+                Decision::DenyStampMismatch,
+            ),
+        ] {
+            state
+                .staff
+                .write()
+                .unwrap()
+                .iter_mut()
+                .find(|staff| staff.staff_id == "stf-2001")
+                .unwrap()
+                .stamp_id = staff_stamp.map(str::to_owned);
+            let token = auth::issue_signed_principal_token(
+                &state.auth_secret,
+                "demo-operator",
+                tenant_id,
+                stamp,
+                AppRole::Operator,
+                u64::MAX / 2,
+            );
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/staff/stf-2001/reveal-pii")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"pii_class":"ClassB","business_reason":"Demo stamp scope check"}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{decision:?}");
+            let body = to_bytes(response.into_body(), 65536).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(payload["decision"], decision.to_lean_str());
+            assert_eq!(
+                payload.get("unmasked_data").is_some(),
+                status == StatusCode::OK
+            );
         }
     }
 
