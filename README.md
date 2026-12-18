@@ -139,6 +139,8 @@ cd staff-matching-framework
 ./scripts/gates/verify-gate.sh G5-local
 ```
 
+G1 の SQL 検証は使い捨ての PostgreSQL で実行します。RLS テストでは、許可されたテナントやロールが対象のテスト行を参照・操作できることを確認してから、別テナントや許可されていないロールでの拒否を検証します。これは PostgreSQL 上の実証テストであり、実環境の HorizonDB や正式な pgTAP カバレッジの証跡とは別です。
+
 ローカルで単体起動して Web コンソール（`http://localhost:8080`）を確認する場合は以下を実行します。
 
 ```bash

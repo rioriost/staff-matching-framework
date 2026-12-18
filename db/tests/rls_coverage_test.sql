@@ -1,29 +1,20 @@
 -- =============================================================================
 -- db/tests/rls_coverage_test.sql
 -- Empirical Verification Suite for HorizonDB FORCE RLS Across All Schemas
--- Runs natively on PostgreSQL 17 / Azure HorizonDB with `psql -v ON_ERROR_STOP=1`
+-- Run with psql against a disposable database with migrations and seeds applied.
 -- =============================================================================
+\set ON_ERROR_STOP on
 BEGIN;
-
-CREATE OR REPLACE FUNCTION pg_temp.plan(expected_count int) RETURNS text LANGUAGE sql AS $$
-    SELECT format('1..%s', expected_count);
-$$;
 
 CREATE OR REPLACE FUNCTION pg_temp.is(actual anyelement, expected anyelement, description text) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
     IF actual IS NOT DISTINCT FROM expected THEN
         RETURN format('ok - %s', description);
     ELSE
-        RAISE EXCEPTION 'TAP_ASSERTION_FAILED: % (expected %, got %)', description, expected, actual;
+        RAISE EXCEPTION 'Assertion failed: % (expected %, got %)', description, expected, actual;
     END IF;
 END;
 $$;
-
-CREATE OR REPLACE FUNCTION pg_temp.finish() RETURNS text LANGUAGE sql AS $$
-    SELECT 'TAP_SUITE_COMPLETED_OK'::text;
-$$;
-
-SELECT pg_temp.plan(13);
 
 -- 1. Verify 100% of public tenant-scoped tables (10 tables) enforce ENABLE + FORCE RLS
 SELECT pg_temp.is(
@@ -86,6 +77,112 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, contract_fi
 
 SET LOCAL ROLE staffmatch_rls_verifier;
 
+-- Populate the rows used by the denial checks and verify the same role can see
+-- and modify them in the owning tenant. The final rollback removes all fixtures.
+SELECT set_config('app.current_tenant_id', '22222222-2222-2222-2222-222222222222', true);
+SELECT set_config('app.current_role', 'Operator', true);
+
+INSERT INTO public.staff_profiles (
+    tenant_id, staff_id, display_code, masked_name, masked_phone, prefecture_code,
+    municipality_code, nearest_station_code, job_category_code, hourly_wage_expectation
+) VALUES (
+    '22222222-2222-2222-2222-222222222222', '10000000-0000-0000-0000-000000001001',
+    'RLS-STAFF-B', 'Fixture', '***', '13', '13101', 'ST-TOKYO', 'ISCO-2512', 1500
+);
+INSERT INTO public.job_orders (
+    tenant_id, job_id, client_company_name, title, prefecture_code,
+    municipality_code, nearest_station_code, job_category_code, offered_hourly_wage
+) VALUES (
+    '22222222-2222-2222-2222-222222222222', '30000000-0000-0000-0000-000000003001',
+    'RLS fixture', 'RLS order B', '13', '13101', 'ST-TOKYO', 'ISCO-2512', 1500
+);
+INSERT INTO matching_core.staff_profiles (
+    tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd, desired_min_wage
+) VALUES (
+    '22222222-2222-2222-2222-222222222222', '10000000-0000-0000-0000-000000001001',
+    'b0000000-0000-0000-0000-000000000002', 'RLS-STAFF-B', 'Fixture', 'ST-TOKYO', 1500
+);
+INSERT INTO matching_core.job_orders (
+    tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title,
+    work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days
+) VALUES (
+    '22222222-2222-2222-2222-222222222222', '30000000-0000-0000-0000-000000003001',
+    'b0000000-0000-0000-0000-000000000002', gen_random_uuid(), gen_random_uuid(),
+    'RLS-JOB-B', 'RLS order B', 'ST-TOKYO', 'ISCO-2512', 1500, 1600, 2000, CURRENT_DATE, CURRENT_DATE + 31, 32
+);
+
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM public.staff_profiles
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND staff_id = '10000000-0000-0000-0000-000000001001'
+), true, 'Tenant B can see its public staff fixture');
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM public.job_orders
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND job_id = '30000000-0000-0000-0000-000000003001'
+), true, 'Tenant B can see its public order fixture');
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM matching_core.staff_profiles
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND staff_id = '10000000-0000-0000-0000-000000001001'
+), true, 'Tenant B can see its matching staff fixture');
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM matching_core.job_orders
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND order_id = '30000000-0000-0000-0000-000000003001'
+), true, 'Tenant B can see its matching order fixture');
+
+SAVEPOINT own_writes;
+INSERT INTO matching_core.match_proposals (tenant_id, order_id, staff_id, base_score_bp, final_score_bp)
+VALUES (
+    '22222222-2222-2222-2222-222222222222', '30000000-0000-0000-0000-000000003001',
+    '10000000-0000-0000-0000-000000001001', 8000, 8000
+);
+WITH updated AS (
+    UPDATE matching_core.job_orders SET title = 'Updated fixture'
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND order_id = '30000000-0000-0000-0000-000000003001'
+    RETURNING 1
+)
+SELECT pg_temp.is((SELECT count(*) FROM updated), 1::bigint, 'Tenant B can update its order fixture');
+WITH deleted AS (
+    DELETE FROM matching_core.job_orders
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND order_id = '30000000-0000-0000-0000-000000003001'
+    RETURNING 1
+)
+SELECT pg_temp.is((SELECT count(*) FROM deleted), 1::bigint, 'Tenant B can delete its order fixture');
+ROLLBACK TO SAVEPOINT own_writes;
+
+SELECT set_config('app.current_tenant_id', '11111111-1111-1111-1111-111111111111', true);
+INSERT INTO public.staff_profiles (
+    tenant_id, staff_id, display_code, masked_name, masked_phone, prefecture_code,
+    municipality_code, nearest_station_code, job_category_code, hourly_wage_expectation
+) VALUES (
+    '11111111-1111-1111-1111-111111111111', '10000000-0000-0000-0000-000000001002',
+    'RLS-STAFF-A', 'Fixture', '***', '13', '13101', 'ST-TOKYO', 'ISCO-2512', 1500
+);
+INSERT INTO public.staff_pii_vault (
+    tenant_id, staff_id, encrypted_full_name, encrypted_phone, encrypted_email, encrypted_address, dek_key_vault_version
+) VALUES (
+    '11111111-1111-1111-1111-111111111111', '10000000-0000-0000-0000-000000001002',
+    '\x01', '\x01', '\x01', '\x01', 'rls-test'
+);
+INSERT INTO contract_finance.individual_dispatch_contracts (
+    tenant_id, contract_id, workplace_id, org_unit_id, order_id, statutory_16_items_json,
+    start_date, end_date, hourly_bill_rate_yen, overtime_bill_rate_yen, contract_status
+) VALUES (
+    '11111111-1111-1111-1111-111111111111', '50000000-0000-0000-0000-000000005001',
+    'f0000000-0000-0000-0000-000000000101', 'e0000000-0000-0000-0000-000000000101',
+    'cccccccc-0001-0001-0001-000000000001', '{}', CURRENT_DATE, CURRENT_DATE + 31, 2000, 2500, 'draft'
+);
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM contract_finance.individual_dispatch_contracts
+     WHERE tenant_id = '11111111-1111-1111-1111-111111111111' AND contract_id = '50000000-0000-0000-0000-000000005001'
+), true, 'Tenant A can see its dispatch contract fixture');
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM public.staff_pii_vault
+     WHERE tenant_id = '11111111-1111-1111-1111-111111111111' AND staff_id = '10000000-0000-0000-0000-000000001002'
+), true, 'Operator can see the public PII fixture');
+SELECT pg_temp.is(EXISTS (
+    SELECT 1 FROM pii_vault.staff_pii_identities
+     WHERE tenant_id = '11111111-1111-1111-1111-111111111111' AND staff_id = 'aaaaaaaa-0001-0001-0001-000000000001'
+), true, 'Operator can see the seeded PII identity');
+
 -- 3. Fail-closed verification when app.current_tenant_id is unset
 RESET app.current_tenant_id;
 SELECT pg_temp.is(
@@ -137,14 +234,16 @@ DECLARE
 BEGIN
     UPDATE matching_core.job_orders
        SET title = 'ILLEGAL_CROSS_TENANT_MUTATION'
-     WHERE tenant_id = '22222222-2222-2222-2222-222222222222';
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222'
+       AND order_id = '30000000-0000-0000-0000-000000003001';
     GET DIAGNOSTICS v_updated = ROW_COUNT;
     IF v_updated <> 0 THEN
         RAISE EXCEPTION 'Cross-tenant UPDATE affected % rows!', v_updated;
     END IF;
 
     DELETE FROM matching_core.job_orders
-     WHERE tenant_id = '22222222-2222-2222-2222-222222222222';
+     WHERE tenant_id = '22222222-2222-2222-2222-222222222222'
+       AND order_id = '30000000-0000-0000-0000-000000003001';
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
     IF v_deleted <> 0 THEN
         RAISE EXCEPTION 'Cross-tenant DELETE affected % rows!', v_deleted;
@@ -170,7 +269,7 @@ BEGIN
 END
 $$;
 
-SELECT pg_temp.is(1, 1, 'INV-TENANT-01: Cross-tenant INSERT (42501), UPDATE (0 rows), and DELETE (0 rows) blocked by RLS');
+\echo ok - INV-TENANT-01: Cross-tenant INSERT, UPDATE, and DELETE blocked by RLS
 
 -- 6. Verify SecurityAdmin cannot read staff_pii_vault or pii_vault.staff_pii_identities even within same tenant
 SELECT set_config('app.current_role', 'SecurityAdmin', true);
@@ -186,13 +285,24 @@ SELECT pg_temp.is(
     'INV-PII-02: SecurityAdmin role observes 0 rows in pii_vault.staff_pii_identities (SoD enforcement)'
 );
 
--- 7. Verify Viewer / FabricAnalyticsReader cannot read staff_pii_vault even within same tenant
+-- 7. Verify the canonical analytics role and its legacy alias cannot read PII.
+SELECT set_config('app.current_role', 'FabricAnalyticsReader', true);
+SELECT pg_temp.is(
+    (SELECT count(*)::int FROM public.staff_pii_vault WHERE tenant_id = '11111111-1111-1111-1111-111111111111'),
+    0,
+    'INV-PII-02: FabricAnalyticsReader observes 0 rows in public.staff_pii_vault'
+);
+SELECT pg_temp.is(
+    (SELECT count(*)::int FROM pii_vault.staff_pii_identities WHERE tenant_id = '11111111-1111-1111-1111-111111111111'),
+    0,
+    'INV-PII-02: FabricAnalyticsReader observes 0 rows in pii_vault.staff_pii_identities'
+);
 SELECT set_config('app.current_role', 'Viewer', true);
 SELECT pg_temp.is(
     (SELECT count(*)::int FROM public.staff_pii_vault WHERE tenant_id = '11111111-1111-1111-1111-111111111111'),
     0,
-    'INV-PII-02: Viewer/FabricAnalyticsReader role observes 0 rows in public.staff_pii_vault'
+    'INV-PII-02: Legacy Viewer role observes 0 rows in public.staff_pii_vault'
 );
 
-SELECT pg_temp.finish();
 ROLLBACK;
+\echo RLS catalog and behavioral assertions passed
