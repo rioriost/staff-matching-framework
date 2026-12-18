@@ -509,7 +509,7 @@ paths:
     post:
       operationId: solveGlobalMatching
       summary: Compute assignments without persisting placements
-      description: Production requires a signed Bearer token for an operator or branch manager of an active shared-RLS tenant. When delta_job_id is supplied, only its connected component is solved.
+      description: Production validates the signed Bearer token, tenant and principal UUIDs, and allocation role before connecting to PostgreSQL to check active shared-RLS membership. If supplied, operator_id must match the signed principal. When delta_job_id is supplied, only its connected component is solved.
       security:
         - signedPrincipal: []
       requestBody:

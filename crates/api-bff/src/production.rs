@@ -49,38 +49,45 @@ fn forbidden() -> Response {
     RequestError(StatusCode::FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED").into_response()
 }
 
-async fn open(
+struct TenantPrincipal {
+    claims: AuthenticatedPrincipal,
+    tenant: Uuid,
+    user: Uuid,
+}
+
+fn authorize(
     state: &AppState,
     headers: &HeaderMap,
     tenant: Option<&str>,
-) -> Result<(Client, AuthenticatedPrincipal), Response> {
-    let principal = state
+) -> Result<TenantPrincipal, Response> {
+    let claims = state
         .authenticate(headers, tenant)
         .map_err(IntoResponse::into_response)?;
-    if principal.role == AppRole::FabricAnalyticsReader {
+    if claims.role == AppRole::FabricAnalyticsReader {
         return Err(crate::auth::AuthError::InsufficientRole.into_response());
     }
-    let client = state
+    let tenant = claims.tenant_id.parse().map_err(|_| forbidden())?;
+    let user = claims.principal_id.parse().map_err(|_| forbidden())?;
+    Ok(TenantPrincipal {
+        claims,
+        tenant,
+        user,
+    })
+}
+
+async fn connect(state: &AppState) -> Result<Client, Response> {
+    state
         .horizon_repo
         .runtime_client(state.execution_mode)
         .await
-        .map_err(unavailable)?;
-    Ok((client, principal))
+        .map_err(unavailable)
 }
 
 async fn tenant_transaction<'a>(
     client: &'a mut Client,
-    principal: &AuthenticatedPrincipal,
-) -> Result<(Transaction<'a>, Uuid, Vec<Uuid>), Response> {
-    let tenant = principal
-        .tenant_id
-        .parse::<Uuid>()
-        .map_err(|_| forbidden())?;
-    let user = principal
-        .principal_id
-        .parse::<Uuid>()
-        .map_err(|_| forbidden())?;
-    let role = match principal.role {
+    principal: &TenantPrincipal,
+) -> Result<(Transaction<'a>, Vec<Uuid>), Response> {
+    let role = match principal.claims.role {
         AppRole::Operator => "tenant_operator",
         AppRole::BranchManager => "tenant_branch_manager",
         AppRole::SecurityAdmin => "tenant_security_admin",
@@ -101,9 +108,9 @@ async fn tenant_transaction<'a>(
                 set_config('app.current_role', $3, true), \
                 set_config('statement_timeout', '5000', true)",
         &[
-            &principal.tenant_id,
-            &principal.principal_id,
-            &principal.role.to_lean_str(),
+            &principal.claims.tenant_id,
+            &principal.claims.principal_id,
+            &principal.claims.role.to_lean_str(),
         ],
     )
     .await
@@ -115,12 +122,12 @@ async fn tenant_transaction<'a>(
          JOIN saas_control.tenants t USING (tenant_id) \
          WHERE r.tenant_id = $1 AND r.user_id = $2 AND r.role_code = $3 AND r.is_active \
            AND p.isolation_mode = 'shared_rls' AND t.status = 'active'",
-            &[&tenant, &user, &role],
+            &[&principal.tenant, &principal.user, &role],
         )
         .await
         .map_err(unavailable)?
         .ok_or_else(forbidden)?;
-    Ok((tx, tenant, membership.get(0)))
+    Ok((tx, membership.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -163,15 +170,24 @@ async fn read(
     sql: &str,
     key: &str,
 ) -> ApiResult {
-    let (mut client, principal) = open(&state, &headers, q.tenant_id.as_deref()).await?;
-    let (tx, tenant, branches) = tenant_transaction(&mut client, &principal).await?;
+    let principal = authorize(&state, &headers, q.tenant_id.as_deref())?;
+    let mut client = connect(&state).await?;
+    let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
     let status = q.status.filter(|s| s != "all");
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
     let rows = tx
         .query(
             sql,
-            &[&tenant, &branches, &id, &status, &q.q, &limit, &offset],
+            &[
+                &principal.tenant,
+                &branches,
+                &id,
+                &status,
+                &q.q,
+                &limit,
+                &offset,
+            ],
         )
         .await
         .map_err(unavailable)?;
@@ -237,21 +253,22 @@ async fn allocate(
     Json(req): Json<AllocationRequest>,
 ) -> ApiResult {
     let start = std::time::Instant::now();
-    let (mut client, principal) = open(&state, &headers, req.tenant_id.as_deref()).await?;
-    if !matches!(principal.role, AppRole::Operator | AppRole::BranchManager)
-        || req
-            .operator_id
-            .as_ref()
-            .is_some_and(|id| id != &principal.principal_id)
+    let principal = authorize(&state, &headers, req.tenant_id.as_deref())?;
+    if !matches!(
+        principal.claims.role,
+        AppRole::Operator | AppRole::BranchManager
+    ) || req
+        .operator_id
+        .as_ref()
+        .is_some_and(|id| id != &principal.claims.principal_id)
     {
         return Err(forbidden());
     }
 
-    let (tx, tenant, branches) = tenant_transaction(&mut client, &principal).await?;
-    let operator = principal
-        .principal_id
-        .parse::<Uuid>()
-        .map_err(|_| forbidden())?;
+    let mut client = connect(&state).await?;
+    let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
+    let tenant = principal.tenant;
+    let operator = principal.user;
     let order_rows = tx
         .query(
             "SELECT branch_id, order_id, headcount_limit, job_code, title

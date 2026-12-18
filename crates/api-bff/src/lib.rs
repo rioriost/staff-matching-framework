@@ -2888,6 +2888,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_rejects_invalid_claims_and_allocation_actor_before_db_access() {
+        const USER: &str = "00000000-0000-0000-0000-000000000099";
+        let state = AppState::new_production(
+            HorizonDbRepository::with_connection_config(None, "require"),
+            FIXTURE_SIGNING_SECRET,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        for (user, tenant, role, body) in [
+            ("invalid-user", FIXTURE_TENANT, AppRole::Operator, None),
+            (USER, "invalid-tenant", AppRole::Operator, None),
+            (USER, FIXTURE_TENANT, AppRole::ComplianceOfficer, Some("{}")),
+            (
+                USER,
+                FIXTURE_TENANT,
+                AppRole::Operator,
+                Some(r#"{"operator_id":"00000000-0000-0000-0000-000000000098"}"#),
+            ),
+        ] {
+            let token = auth::issue_signed_principal_token(
+                FIXTURE_SIGNING_SECRET,
+                user,
+                tenant,
+                "shared",
+                role,
+                u64::MAX / 2,
+            );
+            let request = Request::builder().header("authorization", format!("Bearer {token}"));
+            let request = match body {
+                Some(json) => request
+                    .method("POST")
+                    .uri("/api/v1/matching/global-mcmf")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json)),
+                None => request.uri("/api/v1/jobs").body(Body::empty()),
+            }
+            .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role:?}: {json}");
+            assert_eq!(json["error"], "TENANT_MEMBERSHIP_REQUIRED");
+        }
+    }
+
+    #[tokio::test]
     async fn production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness() {
         const SECRET: &str = "test-only-principal-signing-secret-1234";
         assert!(
