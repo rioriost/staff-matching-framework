@@ -3,8 +3,8 @@
   "skillName": "StaffMatching_FabricIQ_Copilot_Plugin",
   "semanticModelRef": "StaffMatching_HorizonDB_DirectLake_IQ",
   "mandatoryPrivacyInvariants": [
-    "INV-TENANT-01: Dynamic RLS enforces [tenant_id] = CUSTOMDATA() on every query",
-    "INV-PII-02: Class A and Class B PII are excluded at OneLake Mirroring ingestion and blocked via OLS; all DAX measures enforce K-anonymity (COUNTROWS >= 5)"
+    "INV-TENANT-01 target: Verify tenant and branch isolation in the deployed workspace",
+    "INV-PII-02 target: Verify that PII is excluded and detail access is blocked; use only aggregate measures, never reveal suppressed values or their underlying counts"
   ],
   "linguisticSynonyms": {
     "定着率": ["Retention Rate 6M %", "6ヶ月定着率", "継続率", "離職防止率"],
@@ -17,7 +17,7 @@
     {
       "scenarioId": "SCENARIO-OP-RETENTION-GAP-01",
       "naturalLanguagePromptJa": "オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください",
-      "verifiedDaxQuery": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[operator_id], 'DimOperator'[operator_name], 'DimOperator'[commute_weight_bp], 'DimOperator'[tariff_weight_bp], \"CohortSize\", [Cohort Size], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
+      "exampleDaxQuery": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[tenant_id], 'DimOperator'[operator_id], 'DimOperator'[operator_name], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
       "expectedInsights": [
         "オペレータA（佐藤 美咲）の6ヶ月定着率は94.2%、オペレータB（鈴木 健太）は78.4%で+15.8ptの統計的有意差（p = 0.0038）が存在",
         "最大の原因は片道通勤時間（オペレータA平均26.4分 vs オペレータB平均52.8分、寄与度46%）および36協定残業消化率（61.5% vs 89.2%、寄与度34%）",

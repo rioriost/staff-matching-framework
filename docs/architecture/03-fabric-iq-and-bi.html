@@ -132,7 +132,7 @@ analytical_rules:
       - "定着率に大きな差があるかチェック"
       - "その差の原因は何かを分析"
     required_steps:
-      1: "対象オペレーターの配属件数 N_A, N_B を確認し、N &gt;= 5 (k-匿名性) と統計検出力を確認する。"
+      1: "指標ごとに観測値がある一意のスタッフが5人以上か確認する。集計が抑制された場合は値や人数を開示しない。統計検出力は別途確認する。"
       2: "Raw 90日定着率の差と二項比率の差の検定 (z検定 / Fisher正確確率検定 p値) を算出する。"
       3: "案件難易度 (propensity_score_difficulty: 職種・時給帯・派遣先ベース離職率) で層別化または傾向スコア重み付け (IPTW) した『調整後定着率差』を算出し、担当案件の偏りが原因かオペレーターの選定ノウハウが原因かを切り分ける。"
       4: "fact_proposal_evaluations から両オペレーターの『システム高スコア候補の却下率』『重視している評価タグ』『配属された案件の通勤時間・乗換回数・OJT適合率・時給差』および SHAP 寄与度の差を比較し、上位3つの原因を定量根拠付きで提示する。"</code></pre>
@@ -199,9 +199,10 @@ analytical_rules:
       <!-- 4. DAX & SQL Queries behind Fabric IQ -->
       <section id="dax-and-spark" class="section-card">
         <div class="section-header">
-          <h2>4. Fabric SQL Analytics &amp; Direct Lake Semantic Model の実装コード</h2>
+          <h2>4. Fabric SQL Analytics &amp; Direct Lake Semantic Model の設計例</h2>
           <span class="req-tag emerald">DAX &amp; Analytical SQL</span>
         </div>
+        <p>以下の SQL は分析ビューの構想例です。配置件数の条件は一意のスタッフ数による抑制ではなく、プライバシー保護の証跡として使えません。</p>
         <pre><code>-- Fabric SQL Analytics Endpoint: オペレーター間の定着率差・評価傾向・原因分解ビュー
 CREATE OR ALTER VIEW analytics.v_operator_retention_causal_summary AS
 WITH base_stats AS (
@@ -244,7 +245,7 @@ SELECT
     b.branch_id,
     b.operator_id,
     b.operator_code,
-    -- k-匿名性ガード: 配属実績5件未満の場合は統計値をNULLマスク
+    -- 配置件数の例示フィルター。人数ベースの抑制は別途必要。
     CASE WHEN b.total_placements &gt;= 5 THEN b.total_placements ELSE NULL END AS safe_placement_count,
     CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.raw_retention_90d, 4) ELSE NULL END AS raw_retention_90d,
     CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.adjusted_retention_90d, 4) ELSE NULL END AS adjusted_retention_90d,
@@ -364,7 +365,7 @@ LEFT JOIN eval_behavior e
           </div>
           <div class="info-box amber">
             <h4>4. 再識別防止のための k-匿名性ルール ($k \ge 5$)</h4>
-            <p>「〇〇支店で先月辞めた20代女性スタッフの退職理由は？」といった少数条件の絞り込みによる個人の推測（モザイク攻撃）を防ぐため、集計母数 $N &lt; 5$ となるクエリ結果は DAX / SQL ビュー層で自動的にマスクされます。</p>
+            <p>同梱の DAX 定義では、指標の計算に使う一意のスタッフが5人未満の場合、その指標を <code>BLANK()</code> にします。この集計ガードだけで再識別や明細へのアクセスを防げるわけではなく、実環境での検証が必要です。</p>
           </div>
         </div>
       </section>

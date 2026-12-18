@@ -21,28 +21,24 @@
         ],
         "measures": [
           {
-            "name": "Cohort Size",
-            "expression": "COUNTROWS('FactPlacements')"
-          },
-          {
             "name": "Retention Rate 6M %",
-            "description": "6ヶ月（180日）定着率（K-匿名性ガード k >= 5 適用）",
-            "expression": "IF([Cohort Size] >= 5, DIVIDE(CALCULATE(COUNTROWS('FactPlacements'), 'FactPlacements'[retained_180d] = 1), [Cohort Size]) * 100.0, BLANK())"
+            "description": "結果が確定した配置の180日定着率。結果があるスタッフが5人未満なら非表示。",
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && 'FactPlacements'[retained_180d] IN { 0, 1 }),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[retained_180d]) * 100.0, BLANK())"
           },
           {
             "name": "Avg Commute Minutes",
-            "description": "配置人材の平均片道通勤時間（分）（K-匿名性ガード k >= 5 適用）",
-            "expression": "IF([Cohort Size] >= 5, AVERAGE('FactPlacements'[actual_commute_minutes]), BLANK())"
+            "description": "配置ごとの平均片道通勤時間（分）。実測値があるスタッフが5人未満なら非表示。",
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_commute_minutes]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[actual_commute_minutes]), BLANK())"
           },
           {
             "name": "36 Agreement Utilization %",
-            "description": "36協定月間残業上限(2700分=45h)に対する実質残業消化率（%）",
-            "expression": "IF([Cohort Size] >= 5, DIVIDE(AVERAGE('FactPlacements'[actual_monthly_overtime_min]), 2700.0) * 100.0, BLANK())"
+            "description": "配置ごとの36協定月間残業上限(2700分=45h)に対する平均消化率。実測値があるスタッフが5人未満なら非表示。",
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_monthly_overtime_min]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, DIVIDE(AVERAGEX(ContributingRows, 'FactPlacements'[actual_monthly_overtime_min]), 2700.0) * 100.0, BLANK())"
           },
           {
             "name": "Operator Retention Delta vs Tenant Avg",
-            "description": "テナント平均定着率に対するオペレーター別6ヶ月定着率差分（pt）",
-            "expression": "VAR OpRet = [Retention Rate 6M %] VAR AllRet = CALCULATE([Retention Rate 6M %], ALL('DimOperator')) RETURN IF(NOT(ISBLANK(OpRet)), OpRet - AllRet, BLANK())"
+            "description": "比較対象のテナント内における全オペレーターとの差（pt）。どちらかの定着率が非表示なら差も非表示。",
+            "expression": "VAR OpRet = [Retention Rate 6M %]\nVAR Tenants = VALUES('DimOperator'[tenant_id])\nVAR TenantRet = CALCULATE([Retention Rate 6M %], REMOVEFILTERS('DimOperator'), Tenants)\nRETURN IF(ISBLANK(OpRet) || ISBLANK(TenantRet), BLANK(), OpRet - TenantRet)"
           }
         ]
       },
