@@ -248,6 +248,7 @@ paths:
         - name: operator_id
           in: query
           required: false
+          description: The demo uses personalized weights only for an operator in the selected tenant; otherwise it uses the standard demo weights.
           schema:
             type: string
         - name: pins
@@ -268,6 +269,39 @@ paths:
             application/json:
               schema:
                 type: object
+  /api/v1/operators:
+    get:
+      operationId: listDemoTenantOperators
+      summary: List operators in the selected demo tenant
+      description: This endpoint is not exposed in production. Omitting tenant_id or passing all keeps the caller's demo tenant scope.
+      parameters:
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Operator list and counts for the selected tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_id, total_operators, operators_per_tenant, operators]
+                properties:
+                  tenant_id: { type: string }
+                  total_operators: { type: integer, minimum: 0 }
+                  operators_per_tenant: { type: integer, minimum: 0 }
+                  operators:
+                    type: array
+                    items:
+                      type: object
+                      required: [tenant_id, operator_id]
+                      properties:
+                        tenant_id: { type: string }
+                        operator_id: { type: string }
+        "403":
+          description: Requested tenant conflicts with the caller's demo context
   /api/v1/staff:
     get:
       operationId: searchStaff

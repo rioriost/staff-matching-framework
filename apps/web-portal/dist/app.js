@@ -1,10 +1,11 @@
+const UNREGISTERED_DEMO_OPERATOR_ID = "demo-default";
+
 const state = {
   demoMode: true,
   tenants: [],
-  allOperators: [],
   operators: [],
   currentTenantId: "11111111-1111-1111-1111-111111111111",
-  currentOperatorId: "op-a",
+  currentOperatorId: UNREGISTERED_DEMO_OPERATOR_ID,
   currentRole: "Operator",
   copilotMode: "query_parse",
   copilotReqSeq: 0,
@@ -23,6 +24,7 @@ const state = {
   pinnedByJob: {},
   feedbackDrafts: {},
   pendingFeedback: new Set(),
+  tenantViewSeq: 0,
   operatorViewSeq: 0,
   deepDiveReqSeq: 0,
   evidenceWriteSeq: 0,
@@ -309,26 +311,20 @@ function renderTenantSelect() {
     .join("");
 }
 
-function renderOperatorSelectForTenant(tenantId) {
+function renderOperatorSelect() {
   const opSelect = document.getElementById("operator-select");
   if (!opSelect) return;
-  const scoped = state.allOperators.filter((o) => o.tenant_id === tenantId);
-  state.operators = scoped.length > 0 ? scoped : state.allOperators;
-  if (!state.operators.some((o) => o.operator_id === state.currentOperatorId)) {
-    state.currentOperatorId = state.operators[0]
-      ? state.operators[0].operator_id
-      : "op-a";
-  }
+  opSelect.disabled = state.operators.length === 0;
   opSelect.innerHTML = state.operators
     .map((o) => {
       const label = state.demoMode
         ? `${o.operator_name} (定着率 ${o.historical_6m_retention_pct.toFixed(1)}%)`
         : o.operator_name;
-      return `<option value="${o.operator_id}" ${
+      return `<option value="${escapeHtml(o.operator_id)}" ${
         o.operator_id === state.currentOperatorId ? "selected" : ""
-      }>${label}</option>`;
+      }>${escapeHtml(label)}</option>`;
     })
-    .join("");
+    .join("") || "<option>担当オペレーター未選択</option>";
 }
 
 function applyDemoMode(isDemo, notify = true) {
@@ -362,7 +358,7 @@ function applyDemoMode(isDemo, notify = true) {
   }
 
   renderTenantSelect();
-  renderOperatorSelectForTenant(state.currentTenantId);
+  renderOperatorSelect();
   renderJobSidebarList(state.jobs);
 
   if (state.selectedJob) {
@@ -390,17 +386,32 @@ function applyDemoMode(isDemo, notify = true) {
   }
 }
 
+async function loadTenantOperators() {
+  const { currentTenantId: tenantId, tenantViewSeq } = state;
+  const { status, data } = await apiFetch("/api/v1/operators");
+  if (tenantViewSeq !== state.tenantViewSeq) return;
+  if (status !== 200 || data?.tenant_id !== tenantId || !Array.isArray(data.operators)
+      || data.operators.some((operator) => operator?.tenant_id !== tenantId)) {
+    const reason = status === 200 ? "対象テナントまたは応答形式が不正" : data?.error || status;
+    throw new Error(`テナントのオペレーター一覧を取得できませんでした (${reason})`);
+  }
+  state.operators = data.operators;
+  if (!state.operators.some((operator) => operator.operator_id === state.currentOperatorId)) {
+    const operatorId = state.operators[0]?.operator_id ?? UNREGISTERED_DEMO_OPERATOR_ID;
+    if (operatorId !== state.currentOperatorId) {
+      state.currentOperatorId = operatorId;
+      resetOperatorView();
+    }
+  }
+  renderOperatorSelect();
+}
+
 async function loadInitialContext() {
-  const [tenantsRes, opsRes] = await Promise.all([
-    apiFetch("/api/v1/saas/tenants"),
-    apiFetch("/api/v1/operators?tenant_id=all"),
-  ]);
+  const { tenantViewSeq } = state;
+  const [tenantsRes] = await Promise.all([apiFetch("/api/v1/saas/tenants"), loadTenantOperators()]);
+  if (tenantViewSeq !== state.tenantViewSeq) return;
   state.tenants = tenantsRes.data.tenants || [];
-  state.allOperators = opsRes.data.operators || [];
-
   renderTenantSelect();
-  renderOperatorSelectForTenant(state.currentTenantId);
-
   await refreshAllPanels();
 }
 
@@ -2356,8 +2367,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   document.getElementById("tenant-select").addEventListener("change", async (e) => {
+    const tenantViewSeq = ++state.tenantViewSeq;
     state.currentTenantId = e.target.value;
-    const isCurrent = resetOperatorView();
+    state.currentOperatorId = UNREGISTERED_DEMO_OPERATOR_ID;
+    state.operators = [];
+    resetOperatorView();
     clearAuditList("監査記録を取得中...");
     state.jobs = [];
     state.selectedJobId = null;
@@ -2367,9 +2381,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.candidateLimit = 500;
     document.getElementById("job-count-badge").textContent = "0件";
     renderJobSidebarList(state.jobs);
-    renderOperatorSelectForTenant(state.currentTenantId);
-    setToast(`テナント切替: ${state.currentTenantId} (オペレーター: ${state.currentOperatorId})`);
+    renderOperatorSelect();
+    const isCurrentTenant = () => tenantViewSeq === state.tenantViewSeq;
+    let isCurrent = isCurrentTenant;
+    setToast(`テナント切替: ${state.currentTenantId} — オペレーター取得中`);
     try {
+      await loadTenantOperators();
+      if (!isCurrentTenant()) return;
+      isCurrent = captureOperatorView();
+      const operator = state.operators.length ? state.currentOperatorId : "未選択";
+      setToast(`テナント切替: ${state.currentTenantId} (オペレーター: ${operator})`);
       await refreshAllPanels();
     } catch (err) {
       if (isCurrent()) setToast(`テナント切替エラー: ${err.message || err}`);
@@ -2649,8 +2670,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     document.getElementById("tenant-stack-output").textContent =
       res.data.stack_plan.az_cli_create_command;
-    setToast(`新規テナント ${name} (${mode}) を登録し Deployment Stack コマンドを生成しました`);
-    await loadInitialContext();
+    const confirmation = `新規テナント ${name} (${mode}) を登録し Deployment Stack コマンドを生成しました`;
+    setToast(confirmation);
+    const { tenantViewSeq } = state;
+    try {
+      await loadInitialContext();
+    } catch (err) {
+      if (tenantViewSeq === state.tenantViewSeq) setToast(`${confirmation}。一覧の再取得エラー: ${err.message || err}`);
+    }
   });
 
   document.getElementById("btn-sim-wasm").addEventListener("click", async () => {
@@ -2673,7 +2700,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     `;
   });
 
-  await loadInitialContext();
+  const { tenantViewSeq } = state;
+  try {
+    await loadInitialContext();
+  } catch (err) {
+    if (tenantViewSeq === state.tenantViewSeq) setToast(`初期表示エラー: ${err.message || err}`);
+  }
   await loadFabricIqExample();
   await loadCopilotExample();
 });

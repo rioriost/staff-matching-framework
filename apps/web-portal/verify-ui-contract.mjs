@@ -434,6 +434,7 @@ let failFeedbackNetwork = false;
 let feedbackPostCount = 0;
 let feedbackResponseGate = null;
 let candidateRequestCount = 0;
+let lastCandidateOperator;
 let rejectCandidateRefresh = false;
 let auditResponseGate = null;
 let rejectAudit = false;
@@ -449,6 +450,33 @@ let evidenceFailure = null;
 
 const firstTenant = "11111111-1111-1111-1111-111111111111";
 const secondTenant = "22222222-2222-2222-2222-222222222222";
+const mockOperators = [
+  {
+    tenant_id: firstTenant,
+    operator_id: "op-a",
+    operator_name: "オペレータA",
+    weights_bp: [1500, 1800, 1500, 1500, 1500],
+    feedback_count: 1,
+    historical_6m_retention_pct: 91.8,
+  },
+  {
+    tenant_id: firstTenant,
+    operator_id: "op-b",
+    operator_name: "オペレータB",
+    weights_bp: [2000, 2000, 2000, 2000, 2000],
+    feedback_count: 0,
+    historical_6m_retention_pct: 90.0,
+  },
+  {
+    tenant_id: secondTenant,
+    operator_id: "op-med-1",
+    operator_name: "第二テナントのオペレーター",
+    weights_bp: [1700, 1900, 1850, 1200, 1950],
+    feedback_count: 89,
+    historical_6m_retention_pct: 95.1,
+  },
+];
+let secondTenantDirectory = "scoped";
 
 const mockStaffProfile = {
   staff_id: "stf-1001",
@@ -563,8 +591,10 @@ const sandbox = {
   },
   fetch: async (url, options = {}) => {
     const roleHdr = (options.headers && options.headers["x-operator-role"]) || "Operator";
+    const tenantId = options.headers?.["x-tenant-id"];
+    const operatorId = options.headers?.["x-operator-id"];
     const staffId = /^\/api\/v1\/staff\/([^/?]+)/.exec(url)?.[1];
-    const evidenceKey = `${options.headers?.["x-tenant-id"]}:${staffId}`;
+    const evidenceKey = `${tenantId}:${staffId}`;
     const evidenceSnapshot = mockEvidence.get(evidenceKey) ?? mockStaffProfile.evidence_items;
     if (operatorViewResponseGate?.matches(url, options.headers)) {
       await operatorViewResponseGate.promise;
@@ -617,40 +647,23 @@ const sandbox = {
           },
         ],
       };
-    } else if (url.startsWith("/api/v1/operators")) {
+    } else if (url === "/api/v1/operators") {
+      const filterTenant = tenantId === secondTenant && secondTenantDirectory === "foreign" ? firstTenant : tenantId;
       payload = {
-        operators: [
-          {
-            operator_id: "op-a",
-            operator_name: "オペレータA",
-            weights_bp: [1500, 1800, 1500, 1500, 1500],
-            feedback_count: 1,
-            historical_6m_retention_pct: 91.8,
-          },
-          {
-            operator_id: "op-b",
-            operator_name: "オペレータB",
-            weights_bp: [2000, 2000, 2000, 2000, 2000],
-            feedback_count: 0,
-            historical_6m_retention_pct: 90.0,
-          },
-        ],
+        tenant_id: tenantId,
+        operators: tenantId === secondTenant && secondTenantDirectory === "empty"
+          ? [] : mockOperators.filter((op) => op.tenant_id === filterTenant),
       };
     } else if (url.includes("/candidates")) {
       candidateRequestCount++;
+      lastCandidateOperator = operatorId;
       if (rejectCandidateRefresh) {
         return { status: 503, json: async () => ({ error: "CANDIDATES_UNAVAILABLE" }) };
       }
       payload = {
         caller_role: roleHdr,
         job: mockJob,
-        operator_weights: {
-          operator_id: "op-a",
-          operator_name: "オペレータA",
-          weights_bp: [1500, 1800, 1500, 1500, 1500],
-          feedback_count: 1,
-          historical_6m_retention_pct: 91.8,
-        },
+        operator_weights: mockOperators.find((op) => op.tenant_id === tenantId && op.operator_id === operatorId),
         solver_elapsed_ms: 0.42,
         summary: {
           total_evaluated: 3,
@@ -824,8 +837,10 @@ const sandbox = {
     } else if (url.startsWith("/api/v1/introductions")) {
       payload = { introductions: [{ ...mockIntroduction }] };
     } else if (url.startsWith("/api/v1/audit/chain")) {
-      const tenantId = options.headers?.["x-tenant-id"];
-      if (auditResponseGate?.tenantId === tenantId) await auditResponseGate.promise;
+      if (auditResponseGate?.tenantId === tenantId) {
+        auditResponseGate.started();
+        await auditResponseGate.promise;
+      }
       if (rejectAudit) return { status: 503, json: async () => ({ error: "AUDIT_UNAVAILABLE" }) };
       payload = {
         verified: true,
@@ -1283,9 +1298,16 @@ if (candidateRequestCount !== readsAfterOperatorChange
 const switchTenant = (value) => elements.get("tenant-select")._on_change({ target: { value } });
 const auditList = elements.get("audit-chain-list");
 let releaseAudit;
-auditResponseGate = { tenantId: secondTenant, promise: new Promise((resolve) => { releaseAudit = resolve; }) };
+let startAudit;
+const auditStarted = new Promise((resolve) => { startAudit = resolve; });
+auditResponseGate = {
+  tenantId: secondTenant,
+  started: startAudit,
+  promise: new Promise((resolve) => { releaseAudit = resolve; }),
+};
 const slowSwitch = switchTenant(secondTenant);
 const clearedDuringSwitch = auditList.innerHTML === "";
+await auditStarted;
 await switchTenant(firstTenant);
 releaseAudit();
 await slowSwitch;
@@ -1331,6 +1353,44 @@ const delayViewResponses = (matches) => {
     },
   };
 };
+
+const operatorSelect = elements.get("operator-select");
+const delayedDirectory = delayViewResponses(
+  (url, headers) => url === "/api/v1/operators" && headers["x-tenant-id"] === secondTenant
+);
+const waitingForOperators = switchTenant(secondTenant);
+if (!operatorSelect.disabled || operatorSelect.innerHTML.includes("op-a")) {
+  throw new Error("The operator selector must clear and disable before the new tenant's directory arrives");
+}
+await switchTenant(firstTenant);
+delayedDirectory.release();
+await waitingForOperators;
+if (delayedDirectory.requests.length !== 1 || operatorSelect.disabled
+    || !operatorSelect.innerHTML.includes("op-a") || operatorSelect.innerHTML.includes("op-med-1")) {
+  throw new Error("A late operator directory must not overwrite the current tenant's choices");
+}
+
+await switchTenant(secondTenant);
+if (operatorSelect.disabled || !operatorSelect.innerHTML.includes("op-med-1")
+    || operatorSelect.innerHTML.includes("op-a") || lastCandidateOperator !== "op-med-1") {
+  throw new Error("Candidate requests must use the operator selected from the current tenant's directory");
+}
+secondTenantDirectory = "empty";
+await switchTenant(secondTenant);
+if (!operatorSelect.disabled || lastCandidateOperator !== "demo-default"
+    || !operatorSelect.innerHTML.includes("担当オペレーター未選択")) {
+  throw new Error("An empty operator directory must not fall back to another tenant's operator");
+}
+secondTenantDirectory = "foreign";
+const readsBeforeInvalidDirectory = candidateRequestCount;
+await switchTenant(secondTenant);
+if (!operatorSelect.disabled || candidateRequestCount !== readsBeforeInvalidDirectory
+    || !elements.get("status-toast").textContent.includes("オペレーター一覧を取得できませんでした")) {
+  throw new Error("A directory containing foreign operators must not populate the selector or start matching");
+}
+secondTenantDirectory = "scoped";
+await switchTenant(firstTenant);
+
 await switchRole("ComplianceOfficer");
 if (!scopedPiiPanels.every(showsPrivilegedPii)) {
   throw new Error("The scoped-panel reset check needs a rendered privileged projection");

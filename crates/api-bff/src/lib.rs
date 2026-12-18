@@ -125,6 +125,18 @@ impl AppState {
             &self.auth_secret,
         )
     }
+
+    fn demo_weights_for(&self, tenant_id: &str, operator_id: &str) -> OperatorWeights {
+        self.operator_weights
+            .read()
+            .expect("op lock")
+            .get(operator_id)
+            .filter(|op| op.tenant_id == tenant_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                OperatorWeights::default_for(tenant_id, operator_id, "標準オペレーター", 90.0)
+            })
+    }
 }
 
 pub fn build_app(state: AppState) -> Router {
@@ -321,12 +333,7 @@ async fn global_mcmf_solve_handler(
             .cloned()
             .collect()
     };
-    let op_weights = {
-        let guard = state.operator_weights.read().expect("op lock");
-        guard.get(&operator_id).cloned().unwrap_or_else(|| {
-            OperatorWeights::default_for(&caller_tenant, &operator_id, "標準オペレーター", 90.0)
-        })
-    };
+    let op_weights = state.demo_weights_for(&caller_tenant, &operator_id);
     let enabled_plugins = {
         let t_guard = state.tenants.read().expect("tenants lock");
         t_guard
@@ -1100,12 +1107,7 @@ async fn get_job_detail_handler(
         .iter()
         .map(|s| project_staff_for_role(s, caller_role))
         .collect();
-    let op_weights = {
-        let guard = state.operator_weights.read().expect("op lock");
-        guard.get(&operator_id).cloned().unwrap_or_else(|| {
-            OperatorWeights::default_for(&caller_tenant, &operator_id, "標準オペレーター", 90.0)
-        })
-    };
+    let op_weights = state.demo_weights_for(&caller_tenant, &operator_id);
     let enabled_plugins = {
         let t_guard = state.tenants.read().expect("tenants lock");
         t_guard
@@ -1271,32 +1273,21 @@ async fn get_job_candidates_handler(
 
 async fn list_operators_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<TenantFilterQuery>,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, q.tenant_id.as_deref())?;
     let ops = state.operator_weights.read().expect("ops lock");
-    let total_operators = ops.len();
-    let mut list: Vec<OperatorWeights> = ops
+    let list: Vec<_> = ops
         .values()
-        .filter(|op| {
-            if let Some(ref tid) = q.tenant_id {
-                let t = tid.trim();
-                if t.is_empty() || t.eq_ignore_ascii_case("all") {
-                    true
-                } else {
-                    op.tenant_id == t
-                }
-            } else {
-                true
-            }
-        })
-        .cloned()
+        .filter(|op| op.tenant_id == principal.tenant_id)
         .collect();
-    list.sort_by(|a, b| a.operator_id.cmp(&b.operator_id));
-    Json(serde_json::json!({
-        "total_operators": total_operators,
-        "operators_per_tenant": 5,
+    Ok(Json(serde_json::json!({
+        "tenant_id": principal.tenant_id,
+        "total_operators": list.len(),
+        "operators_per_tenant": list.len(),
         "operators": list
-    }))
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1348,12 +1339,7 @@ async fn generate_proposals_handler(
         .cloned()
         .collect();
 
-    let op_weights = {
-        let guard = state.operator_weights.read().expect("op lock");
-        guard.get(&operator_id).cloned().unwrap_or_else(|| {
-            OperatorWeights::default_for(&caller_tenant, &operator_id, "標準オペレーター", 90.0)
-        })
-    };
+    let op_weights = state.demo_weights_for(&caller_tenant, &operator_id);
 
     let enabled_plugins = {
         let t_guard = state.tenants.read().expect("tenants lock");
@@ -2560,6 +2546,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_operator_directory_stays_in_the_selected_tenant() {
+        let app = build_app(AppState::new_seeded());
+        let get_directory = |query: &str| {
+            app.clone().oneshot(
+                Request::get(format!("/api/v1/operators{query}"))
+                    .header("x-tenant-id", seed_data::TENANT_2_ID)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        for query in ["", "?tenant_id=all"] {
+            let response = get_directory(query).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            let directory: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let operators = directory["operators"].as_array().unwrap();
+            assert_eq!(operators.len(), 5);
+            assert_eq!(directory["total_operators"], operators.len());
+            assert_eq!(directory["tenant_id"], seed_data::TENANT_2_ID);
+            assert!(operators
+                .iter()
+                .all(|operator| operator["tenant_id"] == seed_data::TENANT_2_ID));
+        }
+        let mismatched = get_directory(&format!("?tenant_id={}", seed_data::TENANT_1_ID))
+            .await
+            .unwrap();
+        assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn demo_matching_uses_only_the_callers_operator_weights() {
+        let app = build_app(AppState::new_seeded());
+        let send = |path: &str, body: Option<serde_json::Value>| {
+            let request = match body {
+                Some(body) => Request::post(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string())),
+                None => Request::get(path).body(Body::empty()),
+            };
+            app.clone().oneshot(request.unwrap())
+        };
+        let read_json = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let foreign_operator = "op-med-1";
+        let candidates = read_json(
+            send(
+                &format!(
+                    "/api/v1/jobs/job-3001/candidates?operator_id={foreign_operator}&limit=10"
+                ),
+                None,
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let proposals = read_json(
+            send(
+                "/api/v1/matching/proposals",
+                Some(serde_json::json!({"job_id": "job-3001", "operator_id": foreign_operator})),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let default = OperatorWeights::default_for(
+            seed_data::TENANT_1_ID,
+            foreign_operator,
+            "標準オペレーター",
+            90.0,
+        );
+        for payload in [candidates, proposals] {
+            assert_eq!(
+                payload["operator_weights"],
+                serde_json::to_value(&default).unwrap()
+            );
+        }
+
+        let allocation = |operator_id| {
+            send(
+                "/api/v1/matching/global-mcmf",
+                Some(serde_json::json!({"delta_job_id": "job-3001", "operator_id": operator_id})),
+            )
+        };
+        let foreign = read_json(allocation(foreign_operator).await.unwrap()).await;
+        let unknown = read_json(allocation("demo-unregistered").await.unwrap()).await;
+        assert!(!unknown["result"]["assignments"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            foreign["result"]["assignments"],
+            unknown["result"]["assignments"]
+        );
+        assert_eq!(
+            foreign["result"]["total_utility_score"],
+            unknown["result"]["total_utility_score"]
+        );
+    }
+
+    #[tokio::test]
     async fn mismatched_feedback_does_not_change_weights_or_history() {
         let state = AppState::new_seeded();
         let app = build_app(state.clone());
@@ -3066,7 +3155,7 @@ mod tests {
         state.horizon_repo.readonly_endpoint = None;
         let app = build_app(state);
 
-        // Step 0: Verify 5 tenants, 5 operators per tenant (25 total), 1,000 jobs, and 500 staff
+        // Step 0: Verify 5 tenants and the selected tenant's 5 operators, 1,000 jobs, and 500 staff.
         let tenants_res = app
             .clone()
             .oneshot(
@@ -3096,7 +3185,7 @@ mod tests {
         assert_eq!(ops_res.status(), StatusCode::OK);
         let ops_body = to_bytes(ops_res.into_body(), 1024 * 64).await.unwrap();
         let ops_json: serde_json::Value = serde_json::from_slice(&ops_body).unwrap();
-        assert_eq!(ops_json["total_operators"], 25);
+        assert_eq!(ops_json["total_operators"], 5);
         assert_eq!(ops_json["operators"].as_array().unwrap().len(), 5);
 
         let all_jobs_res = app
@@ -3436,6 +3525,18 @@ mod tests {
             AppRole::Operator,
             u64::MAX / 2,
         );
+
+        let demo_directory = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/operators")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(demo_directory.status(), StatusCode::NOT_FOUND);
 
         // 4. Cross-tenant spoofing attempt via query param or header returns 403 Forbidden
         let spoof_tenant_res = app
