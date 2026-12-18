@@ -2522,30 +2522,54 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   document.getElementById("btn-create-intro").addEventListener("click", async () => {
-    if (!state.selectedJob || !state.selectedCandidateStaffId) return;
-    const isCurrent = captureOperatorView();
-    const { selectedJob, selectedCandidateStaffId } = state;
+    const { selectedJob: job, selectedCandidateStaffId: staffId } = state;
+    if (!job || !staffId || job.job_id !== state.selectedJobId) {
+      setToast("候補選定に登録する案件と候補者を選択してください");
+      return;
+    }
+    const isCurrentView = captureOperatorView();
+    const isCurrent = () => isCurrentView()
+      && state.selectedJobId === job.job_id && state.selectedCandidateStaffId === staffId;
     const noteEl = document.getElementById("intro-note-input");
-    const note = noteEl ? noteEl.value.trim() : "";
+    const originalNote = noteEl.value;
+    const unconfirmed = "⚠️ 候補選定の登録を確認できませんでした。再送する前に記録を確認してください。";
 
-    const res = await apiFetch("/api/v1/introductions", {
-      method: "POST",
-      body: JSON.stringify({
-        job_id: selectedJob.job_id,
-        staff_id: selectedCandidateStaffId,
-        note: note || "オペレーターが案件別マッチング画面より候補選定",
-      }),
-    });
-    if (!isCurrent() || state.selectedJobId !== selectedJob.job_id
-        || state.selectedCandidateStaffId !== selectedCandidateStaffId) return;
-    if (res.status === 201 || res.status === 200) {
-      if (noteEl) noteEl.value = "";
-      setToast(
-        `案件 ${state.selectedJob.job_code} × 人材 ${state.selectedCandidateStaffId} を候補選定に登録しました`
-      );
-      await renderCandidateDeepDive(state.selectedJob, state.selectedCandidateStaffId);
-    } else {
-      setToast(`候補選定登録エラー: ${res.data.message || res.data.error}`);
+    let res;
+    try {
+      res = await apiFetch("/api/v1/introductions", {
+        method: "POST",
+        body: JSON.stringify({
+          job_id: job.job_id,
+          staff_id: staffId,
+          note: originalNote.trim() || "オペレーターが案件別マッチング画面より候補選定",
+        }),
+      });
+    } catch {
+      if (isCurrent()) setToast(unconfirmed);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (res.status >= 400 && res.status < 500) {
+      setToast(`⛔ 候補選定に登録できませんでした (${res.data?.message || res.data?.error || res.status})`);
+      return;
+    }
+    const introduction = res.data?.introduction;
+    const created = res.status === 201 && res.data?.created === true;
+    const existing = res.status === 200 && res.data?.created === false;
+    if ((!created && !existing) || introduction?.job_id !== job.job_id || introduction.staff_id !== staffId) {
+      setToast(unconfirmed);
+      return;
+    }
+
+    const message = created
+      ? `案件 ${job.job_code} × 人材 ${staffId} を候補選定に登録しました`
+      : `既存の紹介記録があります (${formatIntroStatusJa(introduction)})。入力したコメントは保存していません。`;
+    if (created && noteEl.value === originalNote) noteEl.value = "";
+    setToast(message);
+    try {
+      await renderCandidateDeepDive(job, staffId);
+    } catch {
+      if (isCurrent()) setToast(`${message} 一覧を再取得できませんでした。`);
     }
   });
 

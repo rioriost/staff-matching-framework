@@ -43,6 +43,7 @@ const requiredIds = [
   "evidence-source-select",
   "evidence-note-input",
   "introductions-list",
+  "intro-note-input",
   "fabric-question-input",
   "fabric-iq-result",
   "copilot-assist-result",
@@ -491,9 +492,11 @@ let hdbArchitectureUnavailable = false;
 let fabricResponseUnavailable = false;
 let copilotExampleFailure = null;
 let introductionFailure = null;
+let introductionCreateOutcome = "existing";
 const mockIntroduction = {
   intro_id: "intro-5001",
   job_id: "job-3001",
+  staff_id: "stf-1001",
   staff_masked_name: "高* 健太",
   job_title: mockJob.title,
   business_type: "dispatch",
@@ -783,6 +786,20 @@ const sandbox = {
           }),
         ],
       };
+    } else if (url === "/api/v1/introductions" && options.method === "POST") {
+      if (introductionCreateOutcome === "network") throw new TypeError("Failed to fetch");
+      if (introductionCreateOutcome === "ineligible") {
+        return {
+          status: 422,
+          json: async () => ({ error: "INTRODUCTION_PAIR_INELIGIBLE", message: "現在の派遣条件を満たしていません" }),
+        };
+      }
+      const created = introductionCreateOutcome === "created";
+      if (created) {
+        const { job_id, staff_id, note } = JSON.parse(options.body);
+        Object.assign(mockIntroduction, { job_id, staff_id, note, status: "shortlisted", candidate_consent: false });
+      }
+      return { status: created ? 201 : 200, json: async () => ({ created, introduction: { ...mockIntroduction } }) };
     } else if (url === "/api/v1/introductions/intro-5001/action") {
       if (introductionFailure === "network") throw new TypeError("Failed to fetch");
       if (introductionFailure === "http") {
@@ -1532,6 +1549,28 @@ if (!statusToast.textContent.includes("就業決定を記録済（デモ）")
     || !introductionsPanel.innerHTML.includes("就業決定を記録済（デモ）")
     || /明示書発行済|btn-intro-action/.test(introductionsPanel.innerHTML)) {
   throw new Error("Placement confirmation must render an inert demo record, not claim document issuance");
+}
+
+const createIntro = () => elements.get("btn-create-intro")._on_click();
+const introNote = elements.get("intro-note-input");
+introNote.value = "候補選定のコメント";
+for (const [outcome, expectedMessage] of [
+  ["ineligible", "現在の派遣条件を満たしていません"],
+  ["existing", "入力したコメントは保存していません"],
+  ["network", "候補選定の登録を確認できませんでした"],
+]) {
+  introductionCreateOutcome = outcome;
+  await createIntro();
+  if (introNote.value !== "候補選定のコメント" || !statusToast.textContent.includes(expectedMessage)
+      || statusToast.textContent.includes("候補選定に登録しました")) {
+    throw new Error(`Introduction creation must not clear input or report a new save on ${outcome}`);
+  }
+}
+introductionCreateOutcome = "created";
+await createIntro();
+if (introNote.value !== "" || !statusToast.textContent.includes("候補選定に登録しました")
+    || !introductionsPanel.innerHTML.includes("候補選定のコメント")) {
+  throw new Error("A confirmed new introduction must display its saved note and clear the draft");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

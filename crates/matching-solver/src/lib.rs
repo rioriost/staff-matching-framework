@@ -106,9 +106,9 @@ fn meets_minimum_wage(offered: u32, minimum: u32) -> bool {
     offered >= minimum
 }
 
-fn has_valid_wage(job: &JobRequisition) -> bool {
+pub fn meets_job_minimum_wage(job: &JobRequisition, hourly_pay_yen: i32) -> bool {
     job.regional_min_hourly_wage_yen
-        .zip(u32::try_from(job.hourly_pay_yen).ok())
+        .zip(u32::try_from(hourly_pay_yen).ok())
         .is_some_and(|(minimum, offered)| minimum > 0 && meets_minimum_wage(offered, minimum))
 }
 
@@ -125,7 +125,7 @@ fn missing_statutory_qualifications(staff: &StaffProfile, job: &JobRequisition) 
 pub fn is_candidate_eligible(staff: &StaffProfile, job: &JobRequisition) -> bool {
     staff.tenant_id == job.tenant_id
         && (job.status == "open" || job.status.is_empty())
-        && has_valid_wage(job)
+        && meets_job_minimum_wage(job, job.hourly_pay_yen)
         && is_labor_law_compliant(&build_placement_ctx(staff, job))
         && !missing_statutory_qualifications(staff, job)
 }
@@ -523,7 +523,7 @@ pub fn evaluate_job_candidates(
             );
         }
 
-        if !has_valid_wage(job) {
+        if !meets_job_minimum_wage(job, job.hourly_pay_yen) {
             ineligibility_reasons
                 .push("適用最低賃金の未確認、または提示時給が最低賃金未満のため配置不可".into());
         }

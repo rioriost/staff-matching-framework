@@ -30,8 +30,8 @@ use staff_matching_security_guard::{
 };
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
-    is_candidate_eligible, solve_global_matching, solve_incremental_component,
-    solve_tenant_global_matching, GlobalMcmfSummary,
+    is_candidate_eligible, meets_job_minimum_wage, solve_global_matching,
+    solve_incremental_component, solve_tenant_global_matching, GlobalMcmfSummary,
 };
 use staff_matching_wasm_plugins::{
     PluginExecutionReceipt, TenantPluginDescriptor, WasmPluginSandbox,
@@ -1653,7 +1653,6 @@ async fn create_introduction_handler(
     let Some(job) = jobs_guard
         .iter()
         .find(|j| j.job_id == req.job_id && j.tenant_id == caller_tenant)
-        .cloned()
     else {
         return Ok((
             StatusCode::NOT_FOUND,
@@ -1661,13 +1660,10 @@ async fn create_introduction_handler(
         )
             .into_response());
     };
-    drop(jobs_guard);
-
     let staff_guard = state.staff.read().expect("staff lock");
     let Some(staff) = staff_guard
         .iter()
         .find(|s| s.staff_id == req.staff_id && s.tenant_id == caller_tenant)
-        .cloned()
     else {
         return Ok((
             StatusCode::NOT_FOUND,
@@ -1675,8 +1671,6 @@ async fn create_introduction_handler(
         )
             .into_response());
     };
-    drop(staff_guard);
-
     let mut intro_guard = state.introductions.write().expect("intro write lock");
     if let Some(existing) = intro_guard
         .iter()
@@ -1695,21 +1689,25 @@ async fn create_introduction_handler(
             .into_response());
     }
 
+    if !is_candidate_eligible(staff, job) {
+        return Ok(introduction_ineligible());
+    }
+
     let rec = IntroductionRecord {
         intro_id: format!("intro-{}", 5001 + intro_guard.len()),
         tenant_id: caller_tenant,
-        job_id: job.job_id,
-        job_code: job.job_code,
-        job_title: job.title,
-        client_name: job.client_name,
+        job_id: req.job_id,
+        job_code: job.job_code.clone(),
+        job_title: job.title.clone(),
+        client_name: job.client_name.clone(),
         business_type: if job.business_type.is_empty() {
             "dispatch".into()
         } else {
-            job.business_type
+            job.business_type.clone()
         },
-        staff_id: staff.staff_id,
-        staff_code: staff.staff_code,
-        staff_masked_name: staff.masked_display_name,
+        staff_id: req.staff_id,
+        staff_code: staff.staff_code.clone(),
+        staff_masked_name: staff.masked_display_name.clone(),
         status: "shortlisted".into(),
         candidate_consent: false,
         proposed_slots: Vec::new(),
@@ -1732,6 +1730,17 @@ async fn create_introduction_handler(
         })),
     )
         .into_response())
+}
+
+fn introduction_ineligible() -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({
+            "error": "INTRODUCTION_PAIR_INELIGIBLE",
+            "message": "現在の求人・候補者・時給の派遣条件を確認できないか、条件を満たしていません。"
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1763,6 +1772,9 @@ async fn advance_introduction_handler(
 ) -> Result<Response, AuthError> {
     let principal = state.authenticate(&headers, None)?;
     let caller_tenant = principal.tenant_id;
+    // Keep the job and staff data stable until the introduction update is complete.
+    let jobs_guard = state.jobs.read().expect("jobs lock");
+    let staff_guard = state.staff.read().expect("staff lock");
     let mut intro_guard = state.introductions.write().expect("intro write lock");
     let Some(intro) = intro_guard
         .iter_mut()
@@ -1814,6 +1826,34 @@ async fn advance_introduction_handler(
             .into_response());
     }
 
+    if !matches!(req.action, IntroductionAction::Cancel) {
+        let job = jobs_guard
+            .iter()
+            .find(|job| job.tenant_id == caller_tenant && job.job_id == intro.job_id);
+        let staff = staff_guard
+            .iter()
+            .find(|staff| staff.tenant_id == caller_tenant && staff.staff_id == intro.staff_id);
+        let Some((job, staff)) = job.zip(staff) else {
+            return Ok(introduction_ineligible());
+        };
+        if !is_candidate_eligible(staff, job)
+            || (matches!(req.action, IntroductionAction::ProposeInterview)
+                && job.business_type != "placement")
+        {
+            return Ok(introduction_ineligible());
+        }
+        if matches!(req.action, IntroductionAction::ConfirmPlacement) {
+            let wage = req
+                .agreed_hourly_pay_yen
+                .or(intro.agreed_hourly_pay_yen)
+                .unwrap_or(job.hourly_pay_yen);
+            if !meets_job_minimum_wage(job, wage) {
+                return Ok(introduction_ineligible());
+            }
+            intro.agreed_hourly_pay_yen = Some(wage);
+        }
+    }
+
     match req.action {
         IntroductionAction::RequestConsent => {
             intro.status = "requested".into();
@@ -1845,9 +1885,6 @@ async fn advance_introduction_handler(
         }
         IntroductionAction::ConfirmPlacement => {
             intro.status = "placed".into();
-            if let Some(pay) = req.agreed_hourly_pay_yen {
-                intro.agreed_hourly_pay_yen = Some(pay);
-            }
             if let Some(dt) = req.agreed_start_date {
                 intro.agreed_start_date = Some(dt);
             }
@@ -2584,6 +2621,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deletion.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn introductions_enforce_current_matching_eligibility_and_agreed_wage() {
+        let state = AppState::new_seeded();
+        let app = build_app(state.clone());
+        let post = |path, body: serde_json::Value| {
+            app.clone().oneshot(
+                Request::post(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let snapshot = || serde_json::to_value(&*state.introductions.read().unwrap()).unwrap();
+        let initial = snapshot();
+        for (job_id, staff_id) in [
+            ("job-3004-prohibited", "stf-1001"),
+            ("job-3001", "stf-1005-conflict"),
+        ] {
+            let rejected = post(
+                "/api/v1/introductions",
+                serde_json::json!({ "job_id": job_id, "staff_id": staff_id }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                rejected.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{job_id}/{staff_id}"
+            );
+            let bytes = to_bytes(rejected.into_body(), 65536).await.unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error["error"], "INTRODUCTION_PAIR_INELIGIBLE");
+            assert_eq!(snapshot(), initial);
+        }
+
+        let confirm = |wage| {
+            post(
+                "/api/v1/introductions/intro-5001/action",
+                serde_json::json!({ "action": "confirm_placement", "agreed_hourly_pay_yen": wage }),
+            )
+        };
+        let update_job = |job_id: &str, status: &str| {
+            let mut jobs = state.jobs.write().unwrap();
+            let job = jobs.iter_mut().find(|job| job.job_id == job_id).unwrap();
+            job.status = status.to_owned();
+            job.regional_min_hourly_wage_yen.unwrap()
+        };
+        let minimum = update_job("job-3003", "open");
+        assert_eq!(
+            confirm(minimum - 1).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        update_job("job-3003", "closed");
+        assert_eq!(
+            confirm(minimum).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(snapshot(), initial);
+        update_job("job-3003", "open");
+        let accepted = confirm(minimum).await.unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let bytes = to_bytes(accepted.into_body(), 65536).await.unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["introduction"]["agreed_hourly_pay_yen"], minimum);
+        assert_eq!(snapshot()[0]["status"], "placed");
+
+        let register = |note| {
+            post(
+                "/api/v1/introductions",
+                serde_json::json!({ "job_id": "job-3001", "staff_id": "stf-1001", "note": note }),
+            )
+        };
+        let created = register("initial note").await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let bytes = to_bytes(created.into_body(), 65536).await.unwrap();
+        let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let intro_id = original["introduction"]["intro_id"].as_str().unwrap();
+        update_job("job-3001", "closed");
+        let existing = register("replacement note").await.unwrap();
+        assert_eq!(existing.status(), StatusCode::OK);
+        let bytes = to_bytes(existing.into_body(), 65536).await.unwrap();
+        let duplicate: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(duplicate["created"], false);
+        assert_eq!(duplicate["introduction"], original["introduction"]);
+        let cancelled = post(
+            &format!("/api/v1/introductions/{intro_id}/action"),
+            serde_json::json!({ "action": "cancel" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled.status(), StatusCode::OK);
+        assert_eq!(snapshot()[0]["status"], "cancelled");
     }
 
     #[tokio::test]

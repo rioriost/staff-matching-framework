@@ -371,7 +371,7 @@ paths:
                 type: object
     post:
       operationId: createIntroduction
-      summary: Create or update an introduction record for a job-staff match
+      summary: Register an eligible job-staff pair or return its existing demo introduction
       requestBody:
         required: true
         content:
@@ -379,19 +379,27 @@ paths:
             schema:
               type: object
       responses:
+        "200":
+          description: Existing introduction with created set to false; no record or note was changed
         "201":
           description: Created introduction record
           content:
             application/json:
               schema:
                 type: object
+        "404":
+          description: No job or staff record for this pair in the caller's demo tenant
+        "422":
+          description: The pair does not pass matching eligibility (INTRODUCTION_PAIR_INELIGIBLE)
   /api/v1/introductions/{intro_id}/action:
     post:
       operationId: advanceIntroductionLifecycle
       summary: Record an introduction transition (demo only)
       description: >
         Record a consent request before recording consent. Interview scheduling requires recorded consent
-        and a placement-intended dispatch. Placement confirmation requires recorded consent.
+        and a placement-intended dispatch. Forward transitions recheck the current pair against
+        matching eligibility. Placement confirmation requires recorded consent and an agreed wage
+        that meets the job's minimum wage. Cancellation remains possible when eligibility has changed.
         Placed and cancelled records are terminal. This endpoint does not notify candidates,
         verify their consent, or issue employment documents.
       parameters:
@@ -411,6 +419,7 @@ paths:
                 action:
                   type: string
                   enum: [request_consent, record_consent, propose_interview, confirm_placement, confirm_assignment, cancel]
+                agreed_hourly_pay_yen: { type: integer, format: int32 }
       responses:
         "200":
           description: Updated introduction lifecycle record
@@ -425,7 +434,7 @@ paths:
         "409":
           description: The record's current status or consent does not allow this transition (INTRODUCTION_TRANSITION_CONFLICT)
         "422":
-          description: Missing or unsupported action
+          description: Missing or unsupported action, or current eligibility or wage check failed (INTRODUCTION_PAIR_INELIGIBLE)
   /api/v1/tenants/{tenant_id}/match:
     post:
       operationId: runGlobalMatching
