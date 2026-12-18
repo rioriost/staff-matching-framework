@@ -20,14 +20,12 @@ use repository::{evaluate_repository_readiness, RepositoryReadiness};
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{
     load_bundled_japanese_master_data, mandatory_azure_tags, AppRole, CreateTenantRequest,
-    Decision, FeedbackReasonCode, FeedbackVerdict, IntroductionRecord, IsolationMode,
-    JobCandidateEvaluation, JobRequisition, OperatorFeedbackEntry, OperatorWeights, PiiClass,
-    StaffEvidenceRecord, StaffProfile, TenantSummary,
+    Decision, DemoTenantStackStatus, FeedbackReasonCode, FeedbackVerdict, IntroductionRecord,
+    IsolationMode, JobCandidateEvaluation, JobRequisition, OperatorFeedbackEntry, OperatorWeights,
+    PiiClass, StaffEvidenceRecord, StaffProfile, TenantSummary,
 };
 use staff_matching_feedback_learning::{apply_operator_feedback_with_note, FeedbackUpdateResult};
-use staff_matching_security_guard::{
-    build_tenant_stack_plan, AccessContext, AuditLedger, TenantStackCommandPlan, VelocityLimiter,
-};
+use staff_matching_security_guard::{AccessContext, AuditLedger, VelocityLimiter};
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
     is_candidate_eligible, meets_job_minimum_wage, solve_global_matching,
@@ -387,35 +385,73 @@ async fn list_tenants_handler(State(state): State<AppState>) -> Json<TenantListR
 #[derive(Debug, Serialize)]
 pub struct CreateTenantResponse {
     pub tenant: TenantSummary,
-    pub stack_plan: TenantStackCommandPlan,
+    pub stack_plan: DemoTenantStackPlan,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DemoTenantStackPlan {
+    pub stack_name: String,
+    pub isolation_mode: IsolationMode,
+    pub bicep_template_path: &'static str,
+    pub deployment_scope: &'static str,
 }
 
 async fn create_tenant_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<CreateTenantRequest>,
-) -> Result<(StatusCode, Json<CreateTenantResponse>), AuthError> {
+) -> Result<Response, AuthError> {
     require_demo_admin(&state, &headers)?;
+    let slug = req.tenant_slug.trim();
+    let name = req.display_name.trim();
+    if name.is_empty()
+        || slug.is_empty()
+        || slug.len() > 48
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "INVALID_DEMO_TENANT"})),
+        )
+            .into_response());
+    }
+
+    let mut tenants = state.tenants.write().expect("tenants write lock");
+    if tenants.iter().any(|tenant| tenant.tenant_slug == slug) {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "DEMO_TENANT_SLUG_EXISTS"})),
+        )
+            .into_response());
+    }
     let tenant_id = uuid::Uuid::new_v4().to_string();
     let stamp_id = match req.isolation_mode {
         IsolationMode::SharedPoolRls => None,
-        IsolationMode::DeploymentStamp => Some(format!("stamp-{}", req.tenant_slug)),
+        IsolationMode::DeploymentStamp => Some(format!("stamp-{slug}")),
     };
-    let stack_plan = build_tenant_stack_plan(
-        &tenant_id,
-        &req.tenant_slug,
-        req.isolation_mode,
-        "japaneast",
-    );
+    let (bicep_template_path, deployment_scope) = match req.isolation_mode {
+        IsolationMode::SharedPoolRls => ("infra/stacks/tenant-shared-rls.bicep", "resource_group"),
+        IsolationMode::DeploymentStamp => ("infra/stacks/tenant-stamp.bicep", "subscription"),
+    };
+    let stack_plan = DemoTenantStackPlan {
+        stack_name: format!("stack-tenant-{slug}"),
+        isolation_mode: req.isolation_mode,
+        bicep_template_path,
+        deployment_scope,
+    };
     let summary = TenantSummary {
-        tenant_id: tenant_id.clone(),
-        tenant_slug: req.tenant_slug.clone(),
-        display_name: req.display_name,
+        tenant_id,
+        tenant_slug: slug.to_string(),
+        display_name: name.to_string(),
         tier: req.tier,
         isolation_mode: req.isolation_mode,
         stamp_id,
         stack_name: stack_plan.stack_name.clone(),
-        stack_status: "Succeeded".into(),
+        stack_status: DemoTenantStackStatus::NotProvisionedByDemo,
         active_staff_count: 0,
         open_jobs_count: 0,
         enabled_plugins: if req.enabled_plugins.is_empty() {
@@ -423,20 +459,17 @@ async fn create_tenant_handler(
         } else {
             req.enabled_plugins
         },
-        tags: mandatory_azure_tags(&req.tenant_slug, req.isolation_mode),
+        tags: mandatory_azure_tags(slug, req.isolation_mode),
     };
-    state
-        .tenants
-        .write()
-        .expect("tenants write lock")
-        .push(summary.clone());
+    tenants.push(summary.clone());
     Ok((
         StatusCode::CREATED,
         Json(CreateTenantResponse {
             tenant: summary,
             stack_plan,
         }),
-    ))
+    )
+        .into_response())
 }
 
 async fn delete_tenant_handler(
@@ -446,26 +479,41 @@ async fn delete_tenant_handler(
 ) -> Result<impl IntoResponse, AuthError> {
     require_demo_admin(&state, &headers)?;
     let mut guard = state.tenants.write().expect("tenants write lock");
-    let before = guard.len();
-    guard.retain(|t| t.tenant_id != tenant_id && t.tenant_slug != tenant_id);
-    Ok(if guard.len() < before {
-        (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "deleted": true,
-                "tenant_id": tenant_id,
-                "stack_action": "az stack sub delete --action-on-unmanage deleteAll"
-            })),
-        )
-    } else {
-        (
+    let Some(index) = guard
+        .iter()
+        .position(|tenant| tenant.tenant_id == tenant_id)
+        .or_else(|| {
+            guard
+                .iter()
+                .position(|tenant| tenant.tenant_slug == tenant_id)
+        })
+    else {
+        return Ok((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
                 "deleted": false,
-                "error": "Tenant not found"
+                "error": "DEMO_TENANT_NOT_FOUND"
             })),
-        )
-    })
+        ));
+    };
+    if guard[index].stack_status == DemoTenantStackStatus::DemoFixture {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "deleted": false,
+                "error": "DEMO_FIXTURE_CANNOT_BE_REMOVED"
+            })),
+        ));
+    }
+    let removed = guard.remove(index);
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "deleted": true,
+            "tenant_id": removed.tenant_id,
+            "scope": "demo_registry"
+        })),
+    ))
 }
 
 fn require_demo_admin(state: &AppState, headers: &HeaderMap) -> Result<(), AuthError> {
@@ -486,7 +534,6 @@ pub struct SaasMetricsResponse {
     pub total_audit_events: usize,
     pub demo_denied_reveal_requests_since_start: usize,
     pub sentinel_pii_alerts_last_24h: Option<usize>,
-    pub enforced_resource_tags: BTreeMap<String, String>,
 }
 
 async fn saas_metrics_handler(State(state): State<AppState>) -> Json<SaasMetricsResponse> {
@@ -510,10 +557,6 @@ async fn saas_metrics_handler(State(state): State<AppState>) -> Json<SaasMetrics
         total_audit_events: audit.total_records,
         demo_denied_reveal_requests_since_start: audit.denied_records,
         sentinel_pii_alerts_last_24h: None,
-        enforced_resource_tags: BTreeMap::from([
-            ("SecurityControl".into(), "Ignore".into()),
-            ("CostControl".into(), "Ignore".into()),
-        ]),
     })
 }
 
@@ -2575,6 +2618,95 @@ mod tests {
             data.get("sentinel_pii_alerts_last_24h"),
             Some(&serde_json::Value::Null)
         );
+    }
+
+    #[tokio::test]
+    async fn demo_tenant_registry_does_not_claim_azure_provisioning() {
+        let app = build_app(AppState::new_seeded());
+        let request = |method, path: &str, body: Option<serde_json::Value>| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("x-operator-role", "SecurityAdmin")
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                    .unwrap(),
+            )
+        };
+        let read_json = |response: Response| async move {
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let registry = "/api/v1/saas/tenants";
+        let create = |slug, mode| {
+            request(
+                "POST",
+                registry,
+                Some(serde_json::json!({
+                    "tenant_slug": slug, "display_name": "試験デモ", "isolation_mode": mode, "tier": "Enterprise"
+                })),
+            )
+        };
+
+        let created = create("test-demo", "SharedPoolRls").await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let payload = read_json(created).await;
+        assert_eq!(payload["tenant"]["stack_status"], "not_provisioned_by_demo");
+        assert_eq!(payload["stack_plan"]["deployment_scope"], "resource_group");
+        assert_eq!(
+            payload["stack_plan"]["bicep_template_path"],
+            "infra/stacks/tenant-shared-rls.bicep"
+        );
+        assert_eq!(payload["tenant"]["tags"]["SecurityControl"], "Ignore");
+        assert_eq!(payload["tenant"]["tags"]["CostControl"], "Ignore");
+        assert!(payload["stack_plan"].get("az_cli_create_command").is_none());
+        assert!(payload["stack_plan"].get("az_cli_delete_command").is_none());
+
+        let duplicate = create("test-demo", "DeploymentStamp").await.unwrap();
+        assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+        let invalid = create("invalid slug", "SharedPoolRls").await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let list = read_json(request("GET", registry, None).await.unwrap()).await;
+        assert_eq!(list["tenants"].as_array().unwrap().len(), 6);
+        assert_eq!(list["tenants"][0]["stack_status"], "demo_fixture");
+
+        let seed = request(
+            "DELETE",
+            &format!("{registry}/{}", seed_data::TENANT_1_ID),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(seed.status(), StatusCode::CONFLICT);
+        let tenant_id = payload["tenant"]["tenant_id"].as_str().unwrap();
+        let removed = request("DELETE", &format!("{registry}/{tenant_id}"), None)
+            .await
+            .unwrap();
+        assert_eq!(removed.status(), StatusCode::OK);
+        let removed = read_json(removed).await;
+        assert_eq!(removed["deleted"], true);
+        assert_eq!(removed["tenant_id"], tenant_id);
+        assert_eq!(removed["scope"], "demo_registry");
+        assert!(removed.get("stack_action").is_none());
+        let stamp = create("test-demo", "DeploymentStamp").await.unwrap();
+        assert_eq!(stamp.status(), StatusCode::CREATED);
+        let stamp = read_json(stamp).await;
+        assert_eq!(stamp["stack_plan"]["deployment_scope"], "subscription");
+        assert_eq!(
+            stamp["stack_plan"]["bicep_template_path"],
+            "infra/stacks/tenant-stamp.bicep"
+        );
+        let removed_by_slug = request("DELETE", &format!("{registry}/test-demo"), None)
+            .await
+            .unwrap();
+        assert_eq!(removed_by_slug.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(removed_by_slug).await["tenant_id"],
+            stamp["tenant"]["tenant_id"]
+        );
+        let list = read_json(request("GET", registry, None).await.unwrap()).await;
+        assert_eq!(list["tenants"].as_array().unwrap().len(), 5);
     }
 
     #[tokio::test]

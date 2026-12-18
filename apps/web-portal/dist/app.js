@@ -306,9 +306,9 @@ function renderTenantSelect() {
       const label = state.demoMode
         ? `${t.display_name} [${t.isolation_mode}]`
         : t.display_name;
-      return `<option value="${t.tenant_id}" ${
+      return `<option value="${escapeHtml(t.tenant_id)}" ${
         t.tenant_id === state.currentTenantId ? "selected" : ""
-      }>${label}</option>`;
+      }>${escapeHtml(label)}</option>`;
     })
     .join("");
 }
@@ -2219,7 +2219,7 @@ async function loadSaasAdminAndMasterData() {
   const demoSample = m.demo_mcmf_sample;
   document.getElementById("saas-metrics-summary").innerHTML = `
     <div class="kpi-box">
-      <small>契約テナント数 (RLS / Stamp)</small>
+      <small>デモ台帳のテナント数 (RLS / Stamp)</small>
       <strong>${m.active_tenants}社 (${m.shared_pool_rls_tenants} / ${m.dedicated_stamp_tenants})</strong>
     </div>
     <div class="kpi-box">
@@ -2233,18 +2233,23 @@ async function loadSaasAdminAndMasterData() {
     </div>
   `;
 
-  const tenants = tenantsRes.data.tenants || [];
-  document.getElementById("tenants-table-container").innerHTML = tenants
-    .map(
-      (t) => `
-      <div class="mini-card">
-        <strong>${t.display_name} (<code>${t.tenant_slug}</code>)</strong> — 分離方式: <b>${t.isolation_mode}</b>
-        <div>Deployment Stack: <code>${t.stack_name}</code> (${t.stack_status}) | 有効Wasm拡張: ${t.enabled_plugins.join(", ")}</div>
-        <div style="font-size:12px;color:#047857">必須タグ適用済: SecurityControl=${t.tags.SecurityControl}, CostControl=${t.tags.CostControl}</div>
-      </div>
-    `
-    )
-    .join("");
+  const tenants = tenantsRes.data?.tenants;
+  const tenantTable = document.getElementById("tenants-table-container");
+  if (tenantsRes.status === 200 && Array.isArray(tenants)) {
+    tenantTable.innerHTML = tenants.map((t) => {
+      const status = t.stack_status === "not_provisioned_by_demo" ? "デモ登録のみ・Azure 未操作"
+        : t.stack_status === "demo_fixture" ? "初期デモデータ・Azure 未確認" : "Azure 状態未確認";
+      return `
+        <div class="mini-card">
+          <strong>${escapeHtml(t.display_name)} (<code>${escapeHtml(t.tenant_slug)}</code>)</strong> — 分離方式例: <b>${escapeHtml(t.isolation_mode)}</b>
+          <div>スタック名の例: <code>${escapeHtml(t.stack_name)}</code> (${status}) | デモの有効Wasm拡張: ${escapeHtml(t.enabled_plugins.join(", "))}</div>
+          <div style="font-size:12px;color:#475569">タグ設定例（適用未確認）: SecurityControl=${escapeHtml(t.tags?.SecurityControl ?? "未設定")}, CostControl=${escapeHtml(t.tags?.CostControl ?? "未設定")}</div>
+        </div>
+      `;
+    }).join("");
+  } else {
+    tenantTable.textContent = "デモ台帳を取得できませんでした";
+  }
 
   const md = masterRes.data;
   document.getElementById("master-data-summary").innerHTML = `
@@ -2703,31 +2708,50 @@ document.addEventListener("DOMContentLoaded", async () => {
     const slug = document.getElementById("new-tenant-slug").value.trim();
     const name = document.getElementById("new-tenant-name").value.trim();
     const mode = document.getElementById("new-tenant-mode").value;
-    if (!slug || !name) return;
-
-    const res = await apiFetch("/api/v1/saas/tenants", {
-      method: "POST",
-      body: JSON.stringify({
-        tenant_slug: slug,
-        display_name: name,
-        isolation_mode: mode,
-        tier: mode === "DeploymentStamp" ? "DedicatedStamp" : "Enterprise",
-        enabled_plugins: ["it-cloud-cert-accelerator"],
-      }),
-    });
-    if (res.status !== 201) {
-      setToast(`⛔ テナントを登録できませんでした (${res.data?.error || res.status})`);
+    const output = document.getElementById("tenant-stack-output");
+    output.textContent = "";
+    if (!slug || !name) {
+      setToast("デモ台帳に登録するテナントの識別名と表示名を入力してください");
       return;
     }
-    document.getElementById("tenant-stack-output").textContent =
-      res.data.stack_plan.az_cli_create_command;
-    const confirmation = `新規テナント ${name} (${mode}) を登録し Deployment Stack コマンドを生成しました`;
+    const isCurrent = captureOperatorView();
+    const unconfirmed = "⚠️ デモ台帳への登録を確認できませんでした。再送する前に一覧を確認してください。";
+    let res;
+    try {
+      res = await apiFetch("/api/v1/saas/tenants", {
+        method: "POST",
+        body: JSON.stringify({
+          tenant_slug: slug,
+          display_name: name,
+          isolation_mode: mode,
+          tier: mode === "DeploymentStamp" ? "DedicatedStamp" : "Enterprise",
+          enabled_plugins: ["it-cloud-cert-accelerator"],
+        }),
+      });
+    } catch {
+      if (isCurrent()) setToast(unconfirmed);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (res.status >= 400 && res.status < 500) {
+      setToast(`⛔ デモ台帳に登録できませんでした (${res.data?.error || res.status})`);
+      return;
+    }
+    const { tenant, stack_plan: plan } = res.data ?? {};
+    if (res.status !== 201 || !tenant?.tenant_id || tenant.tenant_slug !== slug
+        || tenant.stack_status !== "not_provisioned_by_demo" || tenant.isolation_mode !== mode
+        || plan?.stack_name !== tenant.stack_name || typeof plan?.bicep_template_path !== "string"
+        || plan.deployment_scope !== (mode === "DeploymentStamp" ? "subscription" : "resource_group")) {
+      setToast(unconfirmed);
+      return;
+    }
+    output.textContent = `テンプレート参照（未実行）: ${plan.bicep_template_path} (${plan.deployment_scope})`;
+    const confirmation = `テナント ${name} をデモ台帳に登録しました。Azure は操作していません`;
     setToast(confirmation);
-    const { tenantViewSeq } = state;
     try {
       await loadInitialContext();
     } catch (err) {
-      if (tenantViewSeq === state.tenantViewSeq) setToast(`${confirmation}。一覧の再取得エラー: ${err.message || err}`);
+      if (isCurrent()) setToast(`${confirmation}。一覧の再取得エラー: ${err.message || err}`);
     }
   });
 

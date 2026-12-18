@@ -44,10 +44,103 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MasterDataSummary"
+  /api/v1/saas/tenants:
+    get:
+      operationId: listDemoTenants
+      summary: List the in-memory demo tenant registry
+      responses:
+        "200":
+          description: Demo tenant records and planned tags, not live Azure resources
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenants]
+                properties:
+                  tenants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DemoTenantSummary"
+    post:
+      operationId: registerDemoTenant
+      summary: Register a demo tenant and return a Bicep template reference
+      description: Requires the demo SecurityAdmin role. The API does not create resources, apply tags, or generate CLI commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_slug, display_name, isolation_mode, tier]
+              properties:
+                tenant_slug:
+                  type: string
+                  pattern: '^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$'
+                display_name: { type: string, minLength: 1 }
+                isolation_mode: { type: string, enum: [SharedPoolRls, DeploymentStamp] }
+                tier: { type: string }
+                enabled_plugins:
+                  type: array
+                  items: { type: string }
+      responses:
+        "201":
+          description: Created local demo entry and a non-executable template reference
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant, stack_plan]
+                properties:
+                  tenant:
+                    $ref: "#/components/schemas/DemoTenantSummary"
+                  stack_plan:
+                    type: object
+                    required: [stack_name, isolation_mode, bicep_template_path, deployment_scope]
+                    properties:
+                      stack_name: { type: string }
+                      isolation_mode: { type: string, enum: [SharedPoolRls, DeploymentStamp] }
+                      bicep_template_path: { type: string }
+                      deployment_scope: { type: string, enum: [resource_group, subscription] }
+        "403":
+          description: Caller does not have the demo SecurityAdmin role
+        "409":
+          description: Tenant slug is already in the demo registry
+        "422":
+          description: Invalid slug, missing display name, or invalid request body
+  /api/v1/saas/tenants/{tenant_id}:
+    delete:
+      operationId: removeRegisteredDemoTenant
+      summary: Remove a locally registered demo entry without deleting Azure resources
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          description: Registered tenant ID or slug; an ID match takes precedence.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Removed the entry from the demo registry only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, tenant_id, scope]
+                properties:
+                  deleted: { type: boolean, const: true }
+                  tenant_id: { type: string }
+                  scope: { type: string, const: demo_registry }
+        "403":
+          description: Caller does not have the demo SecurityAdmin role
+        "404":
+          description: No matching demo entry
+        "409":
+          description: Seeded demo tenants cannot be removed
   /api/v1/control-plane/tenants:
     get:
       operationId: listTenants
       summary: SaaS Provider Control Plane — List all tenants and their Azure Deployment Stack status
+      description: Planned control-plane endpoint, not implemented by the BFF.
       responses:
         "200":
           description: List of tenants
@@ -60,6 +153,7 @@ paths:
     post:
       operationId: createTenant
       summary: SaaS Provider Control Plane — Dynamically onboard a tenant via Azure Deployment Stacks (RLS or Stamp)
+      description: Planned control-plane endpoint, not implemented by the BFF.
       requestBody:
         required: true
         content:
@@ -77,6 +171,7 @@ paths:
     delete:
       operationId: deleteTenant
       summary: SaaS Provider Control Plane — Offboard tenant and purge Azure Deployment Stack (actionOnUnmanage=deleteAll)
+      description: Planned control-plane endpoint, not implemented by the BFF.
       parameters:
         - name: tenant_id
           in: path
@@ -94,6 +189,7 @@ paths:
     get:
       operationId: getControlPlaneMonitoring
       summary: SaaS Provider Control Plane — HorizonDB, MCMF Solver, and Tenant SLA telemetry
+      description: Planned control-plane endpoint. The demo exposes local counts and samples, not verified Azure resource telemetry.
       responses:
         "200":
           description: Platform telemetry snapshot
@@ -788,6 +884,20 @@ components:
         job_categories_count: { type: integer }
         labor_law_rules_count: { type: integer }
         contract_templates_count: { type: integer }
+    DemoTenantSummary:
+      type: object
+      required: [tenant_id, tenant_slug, display_name, isolation_mode, stack_name, stack_status, tags]
+      properties:
+        tenant_id: { type: string }
+        tenant_slug: { type: string }
+        display_name: { type: string }
+        isolation_mode: { type: string, enum: [SharedPoolRls, DeploymentStamp] }
+        stack_name: { type: string, description: "Suggested stack name, not a resource lookup." }
+        stack_status: { type: string, enum: [demo_fixture, not_provisioned_by_demo] }
+        tags:
+          type: object
+          description: Planned tag values, not verified assignments.
+          additionalProperties: { type: string }
     TenantRecord:
       type: object
       required: [tenant_id, tenant_name, isolation_mode, deployment_stack_name, stack_status, region, tags]

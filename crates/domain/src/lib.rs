@@ -119,6 +119,13 @@ pub fn mandatory_azure_tags(
     tags
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DemoTenantStackStatus {
+    DemoFixture,
+    NotProvisionedByDemo,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantSummary {
     pub tenant_id: String,
@@ -128,7 +135,7 @@ pub struct TenantSummary {
     pub isolation_mode: IsolationMode,
     pub stamp_id: Option<String>,
     pub stack_name: String,
-    pub stack_status: String,
+    pub stack_status: DemoTenantStackStatus,
     pub active_staff_count: usize,
     pub open_jobs_count: usize,
     pub enabled_plugins: Vec<String>,

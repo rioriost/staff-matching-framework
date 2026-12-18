@@ -288,62 +288,6 @@ impl AuditLedger {
     }
 }
 
-/// Generates Azure Deployment Stack CLI commands for dynamic tenant provisioning
-/// while strictly enforcing `SecurityControl=Ignore` and `CostControl=Ignore` tags.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TenantStackCommandPlan {
-    pub stack_name: String,
-    pub isolation_mode: IsolationMode,
-    pub bicep_template_path: String,
-    pub az_cli_create_command: String,
-    pub az_cli_delete_command: String,
-    pub enforced_tags: Vec<(String, String)>,
-}
-
-pub fn build_tenant_stack_plan(
-    tenant_id: &str,
-    tenant_slug: &str,
-    isolation_mode: IsolationMode,
-    location: &str,
-) -> TenantStackCommandPlan {
-    let stack_name = format!("stack-tenant-{}", tenant_slug);
-    let template_path = match isolation_mode {
-        IsolationMode::SharedPoolRls => "infra/stacks/tenant-shared-rls.bicep".to_string(),
-        IsolationMode::DeploymentStamp => "infra/stacks/tenant-stamp.bicep".to_string(),
-    };
-    let create_cmd = format!(
-        "az stack sub create --name {} --location {} --template-file {} --parameters tenantId='{}' tenantSlug='{}' location='{}' --action-on-unmanage deleteAll --deny-settings-mode none --tags SecurityControl=Ignore CostControl=Ignore TenantSlug={} IsolationMode={} --yes",
-        stack_name,
-        location,
-        template_path,
-        tenant_id,
-        tenant_slug,
-        location,
-        tenant_slug,
-        isolation_mode.as_str()
-    );
-    let delete_cmd = format!(
-        "az stack sub delete --name {} --action-on-unmanage deleteAll --yes",
-        stack_name
-    );
-    TenantStackCommandPlan {
-        stack_name,
-        isolation_mode,
-        bicep_template_path: template_path,
-        az_cli_create_command: create_cmd,
-        az_cli_delete_command: delete_cmd,
-        enforced_tags: vec![
-            ("SecurityControl".to_string(), "Ignore".to_string()),
-            ("CostControl".to_string(), "Ignore".to_string()),
-            ("TenantSlug".to_string(), tenant_slug.to_string()),
-            (
-                "IsolationMode".to_string(),
-                isolation_mode.as_str().to_string(),
-            ),
-        ],
-    }
-}
-
 /// Exact Lean 4 `PrincipalContext` and `StaffResource` check (`checkTenantIsolation` & `canRevealPii` in `TenancyAndPii.lean`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeanPrincipalContext {
@@ -688,21 +632,6 @@ mod tests {
             ),
             (Decision::Allow, 1)
         );
-    }
-
-    #[test]
-    fn stack_plan_always_includes_ignore_tags() {
-        let plan = build_tenant_stack_plan(
-            "22222222-2222-2222-2222-222222222222",
-            "mirai-med",
-            IsolationMode::DeploymentStamp,
-            "japaneast",
-        );
-        assert!(plan
-            .az_cli_create_command
-            .contains("SecurityControl=Ignore"));
-        assert!(plan.az_cli_create_command.contains("CostControl=Ignore"));
-        assert_eq!(plan.bicep_template_path, "infra/stacks/tenant-stamp.bicep");
     }
 
     mod proptests {

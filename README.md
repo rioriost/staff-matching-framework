@@ -285,46 +285,14 @@ Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、
 
 ### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択
 
-SaaS 事業者は、契約した人材派遣企業のセキュリティ要件や規模に応じて、2 種類のテナント分離モードを選択してオンボーディングできます。
+テナント分離方式に対応するテンプレートは次のとおりです。どちらも、テナントの DB 登録、所属ロールの付与、分離の検証までを完了するものではありません。
 
-#### 方式 A: `shared_rls`（共有 HorizonDB クラスタ + `FORCE ROW LEVEL SECURITY`）
-中堅・標準テナント向け。共有 HorizonDB クラスタ上で `app.current_tenant_id` セッションコンテキストによる `FORCE RLS` と、共有 Storage アカウント内のテナント専用コンテナ、Key Vault テナント別キーにより論理分離します。
+| 方式 | テンプレートのスコープ・必須パラメーター | テンプレートが定義するもの |
+|---|---|---|
+| `shared_rls` | [`tenant-shared-rls.bicep`](infra/stacks/tenant-shared-rls.bicep): リソースグループ。`tenantId`、`tenantName`、`sharedStorageAccountName` | 既存の共有 Storage にテナント用の非公開コンテナ |
+| `deployment_stamp` | [`tenant-stamp.bicep`](infra/stacks/tenant-stamp.bicep): サブスクリプション。`tenantSlug`、`tenantName`、`location` | 専用リソースグループと Storage、および `deployDedicatedHorizonDb` に応じた HorizonDB |
 
-```bash
-# Bicep Deployment Stack による shared_rls テナントのプロビジョニング
-az stack group create \
-  --name "stack-tenant-acme-staffing" \
-  --resource-group "$RG_NAME" \
-  --template-file infra/stacks/tenant-shared-rls.bicep \
-  --parameters \
-    tenantId="66666666-6666-6666-6666-666666666666" \
-    tenantSlug="acme-staffing" \
-    sharedStorageAccountName="$(azd env get-value AZURE_STORAGE_ACCOUNT_NAME)" \
-    sharedKeyVaultName="<your-keyvault-name>" \
-  --action-on-unmanage deleteResources \
-  --deny-settings-mode none \
-  --yes
-```
-
-#### 方式 B: `deployment_stamp`（専用リソースグループ + 専用 Storage / Key Vault / 独立 Stamp）
-大手・厳格コンプライアンス要件テナント向け。サブスクリプションスコープの Deployment Stack により、独立したリソースグループ（`rg-staffmatch-stamp-<slug>`）・専用 Storage・専用 Key Vault（CMK）をプロビジョニングします。
-
-```bash
-# Bicep Deployment Stack による deployment_stamp テナントのプロビジョニング
-az stack sub create \
-  --name "stack-stamp-enterprise-hr" \
-  --location japaneast \
-  --template-file infra/stacks/tenant-stamp.bicep \
-  --parameters \
-    tenantId="77777777-7777-7777-7777-777777777777" \
-    tenantSlug="enterprise-hr" \
-    location="japaneast" \
-  --action-on-unmanage deleteAll \
-  --deny-settings-mode none \
-  --yes
-```
-
-また、Web コンソールの **「4. SaaS テナント・基盤管理」タブ** または Control Plane API（`POST /api/v1/admin/tenants`）からもテナント登録・Deployment Stack テンプレート計画の生成が可能です。
+デモポータルの **「4. SaaS 統制・Wasm拡張・初期データ」タブ** と `POST /api/v1/saas/tenants` は、インメモリのデモ台帳に登録し、対応する Bicep テンプレートの場所とスコープを返すだけです。タグは設定例であり、Azure リソースの作成・削除、タグの適用確認、CLI コマンドの生成は行いません。`DELETE /api/v1/saas/tenants/{tenant_id}` が削除するのはこの API から追加した台帳エントリーだけで、同梱のデモテナントは削除できません。登録・削除にはデモの `SecurityAdmin` ロールが必要です。これらの操作は本番 BFF にはありません。
 
 ---
 

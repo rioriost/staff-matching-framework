@@ -50,6 +50,10 @@ const requiredIds = [
   "staff-pii-list",
   "audit-chain-list",
   "create-tenant-form",
+  "new-tenant-slug",
+  "new-tenant-name",
+  "new-tenant-mode",
+  "tenant-stack-output",
   "wasm-sim-result",
   "master-data-summary",
   "global-mcmf-banner",
@@ -454,6 +458,29 @@ let evidenceFailure = null;
 
 const firstTenant = "11111111-1111-1111-1111-111111111111";
 const secondTenant = "22222222-2222-2222-2222-222222222222";
+const mockTenants = [
+  {
+    tenant_id: firstTenant,
+    tenant_slug: "tokyo-staffing-alpha",
+    display_name: "東京エキスパート派遣",
+    isolation_mode: "SharedPoolRls",
+    stack_name: "stack-rls",
+    stack_status: "demo_fixture",
+    enabled_plugins: ["it-cloud-cert-accelerator"],
+    tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
+  },
+  {
+    tenant_id: secondTenant,
+    tenant_slug: "second-demo-tenant",
+    display_name: "第二テナント",
+    isolation_mode: "DeploymentStamp",
+    stack_name: "stack-second",
+    stack_status: "demo_fixture",
+    enabled_plugins: [],
+    tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
+  },
+];
+let tenantRegistrationResult;
 const mockOperators = [
   {
     tenant_id: firstTenant,
@@ -626,31 +653,39 @@ const sandbox = {
           : `⛔ Class A アクセス拒否 (${roleHdr})`,
     };
     let payload = {};
-    if (url.startsWith("/api/v1/saas/tenants")) {
-      payload = {
-        tenants: [
-          {
-            tenant_id: firstTenant,
-            tenant_slug: "tokyo-staffing-alpha",
-            display_name: "東京エキスパート派遣",
-            isolation_mode: "SharedPoolRls",
-            stack_name: "stack-rls",
-            stack_status: "Succeeded",
-            enabled_plugins: ["it-cloud-cert-accelerator"],
-            tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
-          },
-          {
-            tenant_id: secondTenant,
-            tenant_slug: "second-demo-tenant",
-            display_name: "第二テナント",
-            isolation_mode: "DeploymentStamp",
-            stack_name: "stack-second",
-            stack_status: "Succeeded",
-            enabled_plugins: [],
-            tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
-          },
-        ],
+    if (url === "/api/v1/saas/tenants" && options.method === "POST") {
+      if (roleHdr !== "SecurityAdmin") return { status: 403, json: async () => ({ error: "AUTH_INSUFFICIENT_ROLE" }) };
+      if (tenantRegistrationResult === "network") throw new TypeError("Failed to fetch");
+      if (tenantRegistrationResult === "duplicate") {
+        return { status: 409, json: async () => ({ error: "DEMO_TENANT_SLUG_EXISTS" }) };
+      }
+      const request = JSON.parse(options.body);
+      const tenant = {
+        ...request, tenant_id: "demo-new-tenant", stack_name: `stack-tenant-${request.tenant_slug}`,
+        stack_status: "not_provisioned_by_demo", tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
       };
+      if (tenantRegistrationResult === "legacy") {
+        return {
+          status: 201,
+          json: async () => ({
+            tenant: { ...tenant, stack_status: "Succeeded" },
+            stack_plan: { az_cli_create_command: "LEGACY_COMMAND_EXAMPLE" },
+          }),
+        };
+      }
+      mockTenants.push(tenant);
+      return {
+        status: 201,
+        json: async () => ({
+          tenant,
+          stack_plan: {
+            stack_name: tenant.stack_name, bicep_template_path: "infra/stacks/tenant-shared-rls.bicep",
+            deployment_scope: "resource_group",
+          },
+        }),
+      };
+    } else if (url === "/api/v1/saas/tenants") {
+      payload = { tenants: mockTenants };
     } else if (url === "/api/v1/operators") {
       const filterTenant = tenantId === secondTenant && secondTenantDirectory === "foreign" ? firstTenant : tenantId;
       payload = {
@@ -1040,6 +1075,12 @@ for (const failure of ["http", "network", "missing provenance"]) {
 copilotExampleFailure = null;
 
 const hdbPanel = elements.get("horizondb-core-status");
+const tenantsTable = elements.get("tenants-table-container");
+if (!tenantsTable.innerHTML.includes("初期デモデータ・Azure 未確認")
+    || !tenantsTable.innerHTML.includes("タグ設定例（適用未確認）")
+    || /Succeeded|必須タグ適用済/.test(tenantsTable.innerHTML)) {
+  throw new Error("The tenant registry must identify fixtures and planned tags without claiming Azure deployment");
+}
 for (const wireStatus of ["DEMO_IN_MEMORY_MODE", "DISCONNECTED", "CONNECTED_POSTGRES_WIRE_VERIFIED"]) {
   if (hdbWireStatus !== wireStatus) {
     hdbWireStatus = wireStatus;
@@ -1739,6 +1780,36 @@ await createIntro();
 if (introNote.value !== "" || !statusToast.textContent.includes("候補選定に登録しました")
     || !introductionsPanel.innerHTML.includes("候補選定のコメント")) {
   throw new Error("A confirmed new introduction must display its saved note and clear the draft");
+}
+
+await switchRole("SecurityAdmin");
+const tenantSlug = elements.get("new-tenant-slug");
+const tenantName = elements.get("new-tenant-name");
+const stackOutput = elements.get("tenant-stack-output");
+tenantSlug.value = "demo-registry-east";
+tenantName.value = "地域 <人材>";
+elements.get("new-tenant-mode").value = "SharedPoolRls";
+const registerTenant = () => elements.get("create-tenant-form")._on_submit({ preventDefault() {} });
+for (const [result, message] of [
+  ["duplicate", "DEMO_TENANT_SLUG_EXISTS"],
+  ["network", "登録を確認できませんでした"],
+  ["legacy", "登録を確認できませんでした"],
+]) {
+  tenantRegistrationResult = result;
+  await registerTenant();
+  if (stackOutput.textContent !== "" || !statusToast.textContent.includes(message)
+      || tenantSlug.value !== "demo-registry-east" || tenantName.value !== "地域 <人材>") {
+    throw new Error(`Tenant registration must preserve the draft and not display a plan on ${result}`);
+  }
+}
+tenantRegistrationResult = null;
+await registerTenant();
+if (!stackOutput.textContent.includes("テンプレート参照（未実行）: infra/stacks/tenant-shared-rls.bicep")
+    || !statusToast.textContent.includes("Azure は操作していません")
+    || !tenantsTable.innerHTML.includes("デモ登録のみ・Azure 未操作")
+    || !tenantsTable.innerHTML.includes("地域 &lt;人材&gt;")
+    || !elements.get("tenant-select").innerHTML.includes("地域 &lt;人材&gt;")) {
+  throw new Error("Registration must confirm only a demo record and render the template reference and escaped label");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");
