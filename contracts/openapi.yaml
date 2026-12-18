@@ -580,7 +580,7 @@ paths:
   /api/v1/tenants/{tenant_id}/copilot/assist:
     post:
       operationId: runOperatorCopilotAssist
-      summary: AI Operator Copilot assistance with deterministic Fail-Open fallback
+      summary: Planned AI Operator Copilot assistance (not served by the current BFF)
       parameters:
         - name: tenant_id
           in: path
@@ -600,6 +600,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CopilotAssistResponse"
+  /api/v1/copilot/assist:
+    post:
+      operationId: getDemoCopilotExample
+      summary: Return a fixed operator assistance example (demo only)
+      description: Only the mode selects the example. Legacy prompt and operator_id fields are ignored. No live query, LLM invocation, PII scrubbing, or compliance evaluation runs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  $ref: "#/components/schemas/DemoCopilotExampleMode"
+      responses:
+        "200":
+          description: A predefined example, not a result for the caller's data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DemoCopilotExample"
+        "422":
+          description: Missing or unsupported example mode
   /api/v1/fabric/nl-analytics:
     post:
       operationId: getDemoFabricAnalyticsExample
@@ -857,6 +881,24 @@ components:
         mode: { type: string, enum: [AiAssisted, DeterministicFallback] }
         summary: { type: string }
         structured_payload: { type: object }
+    DemoCopilotExampleMode:
+      type: string
+      enum: [query_parse, proposal_explain, scout_draft, onboarding_guide]
+    DemoCopilotExample:
+      type: object
+      required: [mode, assist_source, llm_called, pii_scrubbed_before_llm, title, reply_markdown, structured_filters, compliance_considerations]
+      properties:
+        mode:
+          $ref: "#/components/schemas/DemoCopilotExampleMode"
+        assist_source: { const: demo_fixture }
+        llm_called: { const: false }
+        pii_scrubbed_before_llm: { type: "null" }
+        title: { type: string }
+        reply_markdown: { type: string }
+        structured_filters: { type: object }
+        compliance_considerations:
+          type: array
+          items: { type: string }
     RetentionAnalyticsResponse:
       type: object
       required: [tenant_id, operator_a, operator_b, retention_gap_pct, p_value, primary_causal_factors, copilot_narrative]

@@ -45,6 +45,7 @@ const requiredIds = [
   "introductions-list",
   "fabric-question-input",
   "fabric-iq-result",
+  "copilot-assist-result",
   "staff-pii-list",
   "audit-chain-list",
   "create-tenant-form",
@@ -67,6 +68,10 @@ if (!indexHtml.includes("Azure リソースや各機能の稼働を確認した�
 
 if (!/<textarea id="fabric-question-input"[^>]* readonly>/.test(indexHtml)) {
   throw new Error("The sample Fabric prompt must not be editable");
+}
+
+if (indexHtml.includes('id="copilot-prompt-input"') || indexHtml.includes("PII スクラブ済推論")) {
+  throw new Error("The Copilot demo must not solicit free text or claim that inference or scrubbing ran");
 }
 
 if (!stylesCss.includes("@media (max-width: 1024px)") || !stylesCss.includes("@media (max-width: 640px)")) {
@@ -477,6 +482,9 @@ const mockStaffProfile = {
 let hdbWireStatus = "DEMO_IN_MEMORY_MODE";
 let hdbArchitectureUnavailable = false;
 let fabricResponseUnavailable = false;
+let copilotExampleFailure = null;
+const copilotButtons = ["query_parse", "proposal_explain", "scout_draft", "onboarding_guide"]
+  .map((mode) => Object.assign(makeEl(mode), { getAttribute: () => mode }));
 const bodyClassSet = new Set();
 const sandbox = {
   console,
@@ -524,7 +532,8 @@ const sandbox = {
     querySelector(sel) {
       return makeEl(sel);
     },
-    querySelectorAll() {
+    querySelectorAll(selector) {
+      if (selector === ".copilot-mode-bar .copilot-mode-btn") return copilotButtons;
       return [];
     },
     addEventListener(ev, fn) {
@@ -883,11 +892,23 @@ const sandbox = {
         privacy_governance: { fabric_rls_applied: null, min_cohort_size_in_result: null },
       };
     } else if (url.startsWith("/api/v1/copilot/assist")) {
+      const request = JSON.parse(options.body);
+      if (Object.keys(request).length !== 1 || typeof request.mode !== "string") {
+        throw new Error("The Copilot example request must send only the selected mode in its body");
+      }
+      if (copilotExampleFailure === "network") throw new TypeError("Failed to fetch");
+      if (copilotExampleFailure === "http") {
+        return { status: 503, json: async () => ({ error: "UNAVAILABLE" }) };
+      }
       payload = {
-        title: "Copilot 支援",
-        reply_markdown: JSON.parse(options.body).prompt || "構造化完了",
-        structured_filters: {},
-        compliance_checks: ["36協定OK"],
+        mode: request.mode,
+        assist_source: copilotExampleFailure === "missing provenance" ? null : "demo_fixture",
+        llm_called: false,
+        pii_scrubbed_before_llm: null,
+        title: `業務支援の例 (${request.mode})`,
+        reply_markdown: "架空の場面 <例示>",
+        structured_filters: { condition: "<通勤時間>" },
+        compliance_considerations: ["実際の条件を確認"],
       };
     }
     return {
@@ -918,6 +939,24 @@ if (fabricResult.textContent !== "Fabric の分析例を取得できませんで
   throw new Error("The Fabric demo should report an unavailable example explicitly");
 }
 fabricResponseUnavailable = false;
+
+const copilotResult = elements.get("copilot-assist-result");
+const reloadCopilotExample = () => elements.get("btn-run-copilot")._on_click();
+if (!copilotResult.innerHTML.includes("業務支援の例 (query_parse)")
+    || !copilotResult.innerHTML.includes("PII スクラブ、法令適合性の判定は行っていません")
+    || !copilotResult.innerHTML.includes("&lt;例示&gt;")
+    || !copilotResult.innerHTML.includes("&lt;通勤時間&gt;")) {
+  throw new Error("The Copilot panel must render the mode-only fixture as text without claiming live checks");
+}
+for (const failure of ["http", "network", "missing provenance"]) {
+  copilotExampleFailure = failure;
+  await reloadCopilotExample();
+  if (!copilotResult.innerHTML.includes("業務支援の例を取得できませんでした")
+      || copilotResult.innerHTML.includes("query_parse")) {
+    throw new Error(`The Copilot panel must discard stale results after ${failure}`);
+  }
+}
+copilotExampleFailure = null;
 
 const hdbPanel = elements.get("horizondb-core-status");
 for (const wireStatus of ["DEMO_IN_MEMORY_MODE", "DISCONNECTED", "CONNECTED_POSTGRES_WIRE_VERIFIED"]) {
@@ -1293,16 +1332,27 @@ if (detailResponse.requests.length !== 1 || !detailStayedClear || showsPrivilege
   throw new Error("A detail request already in flight must not redraw after switching roles");
 }
 
-const copilotPrompt = elements.get("copilot-prompt-input");
-copilotPrompt.value = "synthetic-operator-only-prompt";
+let heldCopilotExample = false;
+const olderCopilotMode = delayViewResponses((url) => {
+  if (url !== "/api/v1/copilot/assist" || heldCopilotExample) return false;
+  heldCopilotExample = true;
+  return true;
+});
+const oldMode = reloadCopilotExample();
+await copilotButtons[2]._on_click();
+olderCopilotMode.release();
+await oldMode;
+if (olderCopilotMode.requests.length !== 1 || !copilotResult.innerHTML.includes("業務支援の例 (scout_draft)")) {
+  throw new Error("A late Copilot example must not replace the newly selected mode");
+}
+
 const copilotResponse = delayViewResponses((url) => url === "/api/v1/copilot/assist");
-const oldCopilot = elements.get("btn-run-copilot")._on_click();
+const oldCopilot = reloadCopilotExample();
 await elements.get("operator-select")._on_change({ target: { value: "op-b" } });
 copilotResponse.release();
 await oldCopilot;
-if (copilotResponse.requests.length !== 1 || copilotPrompt.value !== copilotPrompt.defaultValue
-    || elements.get("copilot-assist-result").innerHTML !== "") {
-  throw new Error("An operator change must remove the previous prompt and ignore its late reply");
+if (copilotResponse.requests.length !== 1 || copilotResult.innerHTML !== "") {
+  throw new Error("An operator change must clear the panel and ignore its previous example request");
 }
 
 const revealPanels = [

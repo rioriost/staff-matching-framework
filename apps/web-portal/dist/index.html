@@ -297,26 +297,24 @@
 
         <div class="card">
           <div class="card-header">
-            <h2>AI オペレーター業務支援 Copilot</h2>
-            <span class="pill-accent">PII スクラブ済推論</span>
+            <h2>オペレーター業務支援 Copilot のデモ</h2>
+            <span class="badge badge-lean">固定のサンプル</span>
           </div>
           <p class="card-desc">
-            自然言語での検索条件構造化、マッチング提案の根拠解説、スカウト文面＆就業条件明示書（派遣法第34条）ドラフト生成をワンクリックで支援します。
+            検索条件、提案の説明、スカウト文面、操作案内の架空の例を表示します。自由入力は受け付けず、実データの検索や LLM 推論は行いません。
           </p>
           <div class="copilot-mode-bar">
-            <button class="btn btn-secondary copilot-mode-btn active" data-mode="query_parse">① 自然言語→検索条件変換</button>
-            <button class="btn btn-secondary copilot-mode-btn" data-mode="proposal_explain">② スコア・労務根拠解説</button>
-            <button class="btn btn-secondary copilot-mode-btn" data-mode="scout_draft">③ スカウト＆明示書生成</button>
-            <button class="btn btn-secondary copilot-mode-btn" data-mode="onboarding_guide">④ システム操作ガイド</button>
+            <button class="btn btn-secondary copilot-mode-btn active" data-mode="query_parse">① 検索条件の例</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="proposal_explain">② 提案説明の例</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="scout_draft">③ スカウト文面の例</button>
+            <button class="btn btn-secondary copilot-mode-btn" data-mode="onboarding_guide">④ 操作案内の例</button>
           </div>
           <div class="prompt-box">
-            <label for="copilot-prompt-input" class="ctrl-label">オペレーター指示テキスト</label>
-            <input id="copilot-prompt-input" type="text" value="東京駅から通勤40分以内で、RustとAzure設計経験があり残業月30時間以内の候補者を探して" />
             <div class="prompt-actions">
-              <button id="btn-run-copilot" class="btn btn-primary">AI Copilot 実行</button>
+              <button id="btn-run-copilot" class="btn btn-primary">選択した例を表示</button>
             </div>
           </div>
-          <div id="copilot-assist-result" class="analysis-output"></div>
+          <div id="copilot-assist-result" class="analysis-output" aria-live="polite"></div>
         </div>
       </div>
     </section>

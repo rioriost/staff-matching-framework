@@ -1871,73 +1871,78 @@ async fn simulate_plugin_handler(
     Json(receipt)
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CopilotExampleMode {
+    QueryParse,
+    ProposalExplain,
+    ScoutDraft,
+    OnboardingGuide,
+}
+
 #[derive(Debug, Deserialize)]
-pub struct CopilotAssistRequest {
-    pub mode: String,
-    pub prompt: String,
-    pub operator_id: Option<String>,
+struct CopilotAssistRequest {
+    mode: CopilotExampleMode,
 }
 
 async fn copilot_assist_handler(Json(req): Json<CopilotAssistRequest>) -> Json<serde_json::Value> {
-    let (title, reply_markdown, structured_filters, compliance_checks) = match req.mode.as_str() {
-        "query_parse" => (
-            "自然言語条件 → HorizonDB ハイブリッド検索クエリ変換",
-            format!(
-                "ご入力「{}」を解析し、HorizonDB の **DiskANN ベクトル検索 + Apache AGE 資格グラフ + PostGIS 通勤圏フィルタ + 36協定ハードガード** に変換しました。",
-                req.prompt
-            ),
+    let (title, reply_markdown, structured_filters, compliance_considerations) = match req.mode {
+        CopilotExampleMode::QueryParse => (
+            "自然言語から検索条件への変換例",
+            "架空の依頼：「東京駅まで片道40分以内、残業月30時間以内、RustとAzure設計経験のある候補者」。下記の条件はこの依頼に対応する固定例です。",
             serde_json::json!({
                 "isco_codes": ["ISCO-2512", "ISCO-2522"],
                 "max_commute_minutes": 40,
                 "required_credentials": ["Azure Solutions Architect Expert", "Rust"],
-                "three_six_monthly_overtime_cap_hours": 45
+                "example_monthly_overtime_limit_hours": 30
             }),
             vec![
-                "労働者派遣法第4条（港湾・建設・警備業務）対象外を確認",
-                "36協定一般条項（月45h・年360h）以内を強制適用",
-                "同一事業所抵触日（3年＝1,095日）残日数を自動検証",
+                "派遣禁止業務の該当性は実際の業務内容で確認",
+                "残業条件は適用される36協定と照合",
             ],
         ),
-        "proposal_explain" => (
-            "マッチング提案スコア＆労務コンプライアンス根拠解説",
-            "上位提案 **STF-TYO-1001（山* 太郎）× JOB-TYO-3001** は、DiskANN スキル類似度 `92%`、AGE 資格・過去派遣先評価グラフ `95%`、新宿→東京の通勤利便性 `85%` に加え、テナントWasmプラグイン `it-cloud-cert-accelerator` による `+0.095` 加点が反映されています。".into(),
+        CopilotExampleMode::ProposalExplain => (
+            "マッチング提案の説明例",
+            "架空の提案では、スキル類似度92%、資格・過去の就業実績95%、通勤利便性85%を説明に使います。表示中の候補者の実測値ではありません。",
             serde_json::json!({
-                "top_candidate": "STF-TYO-1001",
+                "top_candidate": "DEMO-CANDIDATE-A",
                 "final_score": 0.948,
                 "wasm_plugin_delta": 0.095
             }),
             vec![
-                "抵触日残日数: 775日（安全圏）",
-                "労働者派遣法第34条 就業条件明示書ドラフト生成可能",
+                "抵触日は対象の事業所・組織単位・派遣契約に基づいて確認",
+                "スコアだけで派遣可否や採否を決定しない",
             ],
         ),
-        "scout_draft" => (
-            "パーソナライズド・スカウト文面＆就業条件明示書ドラフト生成",
-            "【件名】【東京駅直結・時給3,350円】Rust / Azure HorizonDB 次世代決済基盤プロジェクトのご案内（残業月30h以内・ハイブリッド勤務）\n\n山* 太郎 様\nこれまでの決済系システムおよび Azure Solutions Architect Expert のご経験を活かし、メトロポリタンフィンテック社でのコア開発案件をご提案いたします。通勤時間約18分、36協定上限内（月平均25〜30h）で長期定着率96%の職場環境です。".into(),
+        CopilotExampleMode::ScoutDraft => (
+            "スカウト連絡文の例",
+            "【架空の文面】候補者A 様\nRustを使う開発案件（例：時給3,350円）をご案内します。関心がございましたら、業務内容と就業条件をご確認ください。",
             serde_json::json!({
-                "template_code": "TPL-WORKING-CONDITIONS-NOTICE",
-                "hourly_pay_yen": 3350,
-                "conflict_date_notice_included": true
+                "document_type": "scout_message",
+                "hourly_pay_yen": 3350
             }),
             vec![
-                "PII保護: スカウト文面生成時にマイナンバー・電話番号等のClass A/B PIIをLLMへ一切送信していません",
+                "文面例は正式な就業条件明示書ではない",
+                "送付前に対象案件の実際の就業条件を確認",
             ],
         ),
-        _ => (
-            "オペレーター操作ナビゲーション＆労務ガードレール案内",
-            "画面上部の「ターゲット画面切替」から **オペレーターワークスペース / SaaS コントロールプレーン / Fabric IQ 分析** を切り替えられます。各マッチング提案カードの「採用(Accept) / 条件調整(Modify) / 見送り(Reject)」を押すと、あなたの評価ノウハウ（重みベクトル w_u）が即時学習され、次回ランキングに反映されます。".into(),
-            serde_json::json!({ "guided_tour_ready": true }),
-            vec!["PII開示は15分間に20件までのToken Bucket制限が適用されます"],
+        CopilotExampleMode::OnboardingGuide => (
+            "オペレーター画面の案内例",
+            "求人一覧から案件を選び、候補者カードを開くと詳細を確認できます。所見は、対象の案件と候補者を確認してから登録します。",
+            serde_json::json!({ "example_steps": ["案件を選択", "候補者詳細を確認", "所見を登録"] }),
+            vec!["候補者の詳細や連絡先は担当業務に必要な範囲で参照"],
         ),
     };
 
     Json(serde_json::json!({
         "mode": req.mode,
+        "assist_source": "demo_fixture",
+        "llm_called": false,
         "title": title,
         "reply_markdown": reply_markdown,
         "structured_filters": structured_filters,
-        "compliance_checks": compliance_checks,
-        "pii_scrubbed_before_llm": true
+        "compliance_considerations": compliance_considerations,
+        "pii_scrubbed_before_llm": null
     }))
 }
 
@@ -2541,6 +2546,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deletion.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn copilot_examples_do_not_process_prompts_or_claim_live_checks() {
+        let app = build_app(AppState::new_seeded());
+        let post = |body: serde_json::Value| {
+            app.clone().oneshot(
+                Request::post("/api/v1/copilot/assist")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        for (mode, example_field) in [
+            ("query_parse", "max_commute_minutes"),
+            ("proposal_explain", "final_score"),
+            ("scout_draft", "hourly_pay_yen"),
+            ("onboarding_guide", "example_steps"),
+        ] {
+            let mut replies = Vec::new();
+            for body in [
+                serde_json::json!({ "mode": mode }),
+                serde_json::json!({
+                    "mode": mode,
+                    "prompt": "synthetic input not used by the example",
+                    "operator_id": "unrelated-fixture-operator"
+                }),
+            ] {
+                let response = post(body).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+                replies.push(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+            }
+            assert_eq!(replies[0], replies[1]);
+            let reply = &replies[0];
+            assert_eq!(reply["mode"], mode);
+            assert_eq!(reply["assist_source"], "demo_fixture");
+            assert_eq!(reply["llm_called"], false);
+            assert_eq!(
+                reply.get("pii_scrubbed_before_llm"),
+                Some(&serde_json::Value::Null)
+            );
+            assert!(reply.get("compliance_checks").is_none());
+            assert!(reply["structured_filters"].get(example_field).is_some());
+        }
+        assert_eq!(
+            post(serde_json::json!({ "mode": "unknown_example" }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 
     #[tokio::test]

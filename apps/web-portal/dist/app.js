@@ -7,6 +7,7 @@ const state = {
   currentOperatorId: "op-a",
   currentRole: "Operator",
   copilotMode: "query_parse",
+  copilotReqSeq: 0,
   jobs: [],
   jobPage: 0,
   jobPageSize: 20,
@@ -436,7 +437,7 @@ function resetOperatorView() {
   }
   for (const id of [
     "evidence-note-input", "intro-note-input", "jit-ticket-input",
-    "pii-reason-input", "copilot-prompt-input",
+    "pii-reason-input",
   ]) {
     const input = document.getElementById(id);
     if (input) input.value = input.defaultValue;
@@ -2076,26 +2077,42 @@ async function loadFabricIqExample() {
   `;
 }
 
-async function runCopilotAssist() {
-  const isCurrent = captureOperatorView();
-  const prompt = document.getElementById("copilot-prompt-input").value;
-  const res = await apiFetch("/api/v1/copilot/assist", {
-    method: "POST",
-    body: JSON.stringify({
-      mode: state.copilotMode,
-      prompt,
-      operator_id: state.currentOperatorId,
-    }),
-  });
+async function loadCopilotExample() {
+  const seq = ++state.copilotReqSeq;
+  const isCurrentView = captureOperatorView();
+  const isCurrent = () => seq === state.copilotReqSeq && isCurrentView();
+  const mode = state.copilotMode;
+  const out = document.getElementById("copilot-assist-result");
+  const showUnavailable = () => {
+    if (isCurrent()) out.innerHTML = "<p>業務支援の例を取得できませんでした</p>";
+  };
+  out.textContent = "業務支援の例を取得中...";
+
+  let res;
+  try {
+    res = await apiFetch("/api/v1/copilot/assist", {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    });
+  } catch {
+    showUnavailable();
+    return;
+  }
   if (!isCurrent()) return;
   const d = res.data;
-  const out = document.getElementById("copilot-assist-result");
+  if (res.status !== 200 || d?.assist_source !== "demo_fixture" || d.mode !== mode
+      || d.llm_called !== false || d.pii_scrubbed_before_llm !== null
+      || !Array.isArray(d.compliance_considerations)) {
+    showUnavailable();
+    return;
+  }
   out.innerHTML = `
-    <div style="font-weight:700;margin-bottom:6px">🤖 ${d.title}</div>
-    <p style="white-space:pre-line;margin-bottom:8px">${d.reply_markdown}</p>
-    <div class="code-preview">${JSON.stringify(d.structured_filters, null, 2)}</div>
-    <div style="font-size:12px;color:#047857;font-weight:600">
-      ${(d.compliance_checks || []).map((c) => `✔ ${c}`).join(" | ")}
+    <p>固定のサンプルです。LLM 呼び出し、PII スクラブ、法令適合性の判定は行っていません。</p>
+    <div style="font-weight:700;margin-bottom:6px">${escapeHtml(d.title)}</div>
+    <p style="white-space:pre-line;margin-bottom:8px">${escapeHtml(d.reply_markdown)}</p>
+    <div class="code-preview">${escapeHtml(JSON.stringify(d.structured_filters, null, 2))}</div>
+    <div style="font-size:12px;color:#475569">
+      確認事項の例: ${d.compliance_considerations.map(escapeHtml).join(" | ")}
     </div>
   `;
 }
@@ -2538,13 +2555,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         .forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.copilotMode = btn.getAttribute("data-mode");
-      runCopilotAssist();
+      return loadCopilotExample();
     });
   });
 
   document
     .getElementById("btn-run-copilot")
-    .addEventListener("click", () => runCopilotAssist());
+    .addEventListener("click", () => loadCopilotExample());
 
   document.getElementById("create-tenant-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2595,5 +2612,5 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await loadInitialContext();
   await loadFabricIqExample();
-  await runCopilotAssist();
+  await loadCopilotExample();
 });
