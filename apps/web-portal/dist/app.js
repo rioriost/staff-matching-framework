@@ -17,10 +17,12 @@ const state = {
   candidatePageSize: 20,
   candidateLimit: 500,
   lastSummary: null,
+  globalMcmfSummary: null,
   selectedCandidateStaffId: null,
   pinnedByJob: {},
   feedbackDrafts: {},
   pendingFeedback: new Set(),
+  operatorViewSeq: 0,
   deepDiveReqSeq: 0,
   auditReqSeq: 0,
   recalcCount: 0,
@@ -108,12 +110,12 @@ function renderFeedbackHistoryStrip(feedbackHistory) {
   `;
 }
 
-function feedbackContextKey(jobId) {
+function operatorJobKey(jobId) {
   return `${state.currentTenantId}::${state.currentOperatorId}::${jobId}`;
 }
 
 function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
-  const draftKey = `${feedbackContextKey(job.job_id)}::${c.staff_id}`;
+  const draftKey = `${operatorJobKey(job.job_id)}::${c.staff_id}`;
   const draft = state.feedbackDrafts[draftKey] || {
     reasonCode: "NATURAL_LANGUAGE_AUTO",
     note: "",
@@ -408,7 +410,41 @@ async function refreshAllPanels() {
   ]);
 }
 
+function captureOperatorView() {
+  // Comparing identities alone would accept a response after switching away and back.
+  const seq = state.operatorViewSeq;
+  return () => seq === state.operatorViewSeq;
+}
+
+function resetOperatorView() {
+  state.operatorViewSeq += 1;
+  state.selectedJob = null;
+  state.jobCandidates = [];
+  state.lastSummary = null;
+  state.globalMcmfSummary = null;
+  for (const id of [
+    "selected-job-detail", "candidates-summary-bar", "proposals-container",
+    "candidate-pagination-bar", "candidate-radar-svg", "radar-legend", "global-mcmf-banner",
+    "selected-candidate-badge", "candidate-deepdive-header", "commute-map-svg",
+    "commute-route-summary", "candidate-employment-history", "candidate-evidence-list",
+    "introductions-list", "staff-pii-list", "weight-bars-container", "op-retention-badge",
+    "recalc-status-badge", "copilot-assist-result",
+  ]) {
+    const element = document.getElementById(id);
+    if (element) element.innerHTML = "";
+  }
+  for (const id of [
+    "evidence-note-input", "intro-note-input", "jit-ticket-input",
+    "pii-reason-input", "copilot-prompt-input",
+  ]) {
+    const input = document.getElementById(id);
+    if (input) input.value = input.defaultValue;
+  }
+  return captureOperatorView();
+}
+
 async function loadJobsAndProposals(opts = {}) {
+  const viewSeq = state.operatorViewSeq;
   const qEl = document.getElementById("job-search-q");
   const btEl = document.getElementById("job-filter-business-type");
   const stEl = document.getElementById("job-filter-status");
@@ -428,6 +464,7 @@ async function loadJobsAndProposals(opts = {}) {
   });
 
   const jobsRes = await apiFetch(`/api/v1/jobs?${params.toString()}`);
+  if (viewSeq !== state.operatorViewSeq) return;
   const jobs = jobsRes.data.jobs || [];
   state.jobs = jobs;
   if (!opts.keepPage) {
@@ -630,6 +667,7 @@ function renderJobSidebarList(jobs) {
 
   jobSidebar.querySelectorAll(".job-select-card").forEach((card) => {
     card.addEventListener("click", async () => {
+      const isCurrent = captureOperatorView();
       const jobId = card.getAttribute("data-job-id");
       state.selectedJobId = jobId;
       state.selectedCandidateStaffId = null;
@@ -639,16 +677,17 @@ function renderJobSidebarList(jobs) {
       try {
         await loadSelectedJobCandidates(jobId, { isJobSelection: true });
       } catch (err) {
-        setToast(`案件選択エラー: ${err.message || err}`);
+        if (isCurrent() && jobId === state.selectedJobId) setToast(`案件選択エラー: ${err.message || err}`);
       }
     });
   });
 }
 
 async function loadSelectedJobCandidates(jobId, opts = {}) {
+  const viewSeq = state.operatorViewSeq;
   const showIneligibleEl = document.getElementById("toggle-show-ineligible");
   const includeIneligible = showIneligibleEl ? showIneligibleEl.checked : true;
-  const pinnedList = state.pinnedByJob[jobId] || [];
+  const pinnedList = state.pinnedByJob[operatorJobKey(jobId)] || [];
   const pinsParam = pinnedList.join(",");
 
   const [candRes, propRes] = await Promise.all([
@@ -670,8 +709,9 @@ async function loadSelectedJobCandidates(jobId, opts = {}) {
     }),
   ]);
 
-  if (opts.isCurrent && !opts.isCurrent()) return;
-  if (opts.afterFeedbackVerdict && (candRes.status !== 200 || !candRes.data?.job)) {
+  if (viewSeq !== state.operatorViewSeq || jobId !== state.selectedJobId
+      || (opts.isCurrent && !opts.isCurrent())) return;
+  if ((opts.afterFeedbackVerdict || opts.isRoleChange) && (candRes.status !== 200 || !candRes.data?.job)) {
     throw new Error(`候補人材の再取得エラー (${candRes.data?.error || candRes.status})`);
   }
 
@@ -1348,8 +1388,10 @@ function renderCandidateCards(job, candidates, globalMcmf) {
     });
   });
 
-  const feedbackContext = feedbackContextKey(job.job_id);
-  const isCurrentFeedbackView = () => feedbackContext === feedbackContextKey(state.selectedJobId);
+  const feedbackContext = operatorJobKey(job.job_id);
+  const inSameFeedbackContext = () => feedbackContext === operatorJobKey(state.selectedJobId);
+  const isCurrentOperatorView = captureOperatorView();
+  const isCurrentFeedbackView = () => isCurrentOperatorView() && inSameFeedbackContext();
   const feedbackDraftKey = (staffId) => `${feedbackContext}::${staffId}`;
   propContainer.querySelectorAll(".feedback-note-input").forEach((textarea) => {
     textarea.addEventListener("input", (ev) => {
@@ -1470,26 +1512,23 @@ function renderCandidateCards(job, candidates, globalMcmf) {
         // Each edit replaces the draft, even if the user re-enters the same text.
         const draftUnchanged = state.feedbackDrafts[draftKey] === submittedDraft;
         if (draftUnchanged) delete state.feedbackDrafts[draftKey];
-        if (!isCurrentFeedbackView()) return;
-
-        if (draftUnchanged) {
+        if (draftUnchanged && inSameFeedbackContext()) {
           const renderedCard = currentCard();
           const note = renderedCard?.querySelector(".feedback-note-input");
           const reason = renderedCard?.querySelector(".reason-select");
           if (note) note.value = "";
           if (reason) reason.value = "NATURAL_LANGUAGE_AUTO";
         }
+        if (!isCurrentFeedbackView()) return;
         if (staffId) state.selectedCandidateStaffId = staffId;
         if (res.data.operator_weights) {
           renderOperatorWeights(res.data.operator_weights);
         }
-        const refreshRole = state.currentRole;
-        const isCurrentRefresh = () => isCurrentFeedbackView() && state.currentRole === refreshRole;
         await loadSelectedJobCandidates(job.job_id, {
           afterFeedbackVerdict: verdict,
-          isCurrent: isCurrentRefresh,
+          isCurrent: isCurrentFeedbackView,
         });
-        if (!isCurrentRefresh()) return;
+        if (!isCurrentFeedbackView()) return;
 
         const lr = res.data.learning_result || {};
         const tagsSummary = Array.isArray(lr.extracted_tags) && lr.extracted_tags.length > 0
@@ -1506,19 +1545,20 @@ function renderCandidateCards(job, candidates, globalMcmf) {
         }
       } finally {
         state.pendingFeedback.delete(draftKey);
-        if (isCurrentFeedbackView()) setVerdictsDisabled(false);
+        if (inSameFeedbackContext()) setVerdictsDisabled(false);
       }
     });
   });
 }
 
 async function togglePinCandidate(jobId, staffId) {
-  const current = state.pinnedByJob[jobId] || [];
+  const key = operatorJobKey(jobId);
+  const current = state.pinnedByJob[key] || [];
   if (current.includes(staffId)) {
-    state.pinnedByJob[jobId] = current.filter((id) => id !== staffId);
+    state.pinnedByJob[key] = current.filter((id) => id !== staffId);
     setToast(`候補者 ${staffId} の優先ピン留めを解除しました`);
   } else {
-    state.pinnedByJob[jobId] = [...current, staffId];
+    state.pinnedByJob[key] = [...current, staffId];
     setToast(`候補者 ${staffId} を優先ピン留めしました（案件推奨リスト最上位に固定）`);
   }
   await loadSelectedJobCandidates(jobId);
@@ -1541,14 +1581,15 @@ async function selectCandidateForDeepDive(staffId) {
 
 async function renderCandidateDeepDive(job, staffId) {
   const reqSeq = ++state.deepDiveReqSeq;
+  const viewSeq = state.operatorViewSeq;
+  const isCurrent = () => reqSeq === state.deepDiveReqSeq && viewSeq === state.operatorViewSeq
+    && state.selectedJobId === job.job_id && state.selectedCandidateStaffId === staffId;
   const candEval = state.jobCandidates.find((c) => c.staff_id === staffId);
   const [staffRes, introRes] = await Promise.all([
     apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}`),
     apiFetch(`/api/v1/introductions?job_id=${encodeURIComponent(job.job_id)}`),
   ]);
-  if (reqSeq !== state.deepDiveReqSeq) {
-    return;
-  }
+  if (!isCurrent()) return;
 
   const staff = staffRes.data.staff;
   const piiStatus = staffRes.data.pii_status || (candEval && candEval.pii_status) || {
@@ -1600,39 +1641,9 @@ async function renderCandidateDeepDive(job, staffId) {
     `;
 
     headerBox.querySelectorAll(".btn-deepdive-reveal").forEach((btn) => {
-      btn.addEventListener("click", async (ev) => {
-        const targetStaffId = ev.currentTarget.getAttribute("data-staff");
-        const piiClass = ev.currentTarget.getAttribute("data-class");
-        const jitEl = document.getElementById("jit-ticket-input");
-        const reasonEl = document.getElementById("pii-reason-input");
-        const jitTicket = jitEl ? jitEl.value.trim() : "JIT-2026-8841";
-        const reason = reasonEl ? reasonEl.value.trim() : "マッチング候補選定におけるPII権限検証";
-
-        const res = await apiFetch(`/api/v1/staff/${encodeURIComponent(targetStaffId)}/reveal-pii`, {
-          method: "POST",
-          body: JSON.stringify({
-            pii_class: piiClass,
-            business_reason: reason,
-            jit_ticket_id: jitTicket || null,
-          }),
-        });
-        const msgEl = document.getElementById("deepdive-pii-audit-msg");
-        if (res.status === 200 && res.data.decision === "ALLOW") {
-          if (msgEl) {
-            msgEl.style.color = "#047857";
-            msgEl.textContent = `✅ [${state.currentRole}] ${piiClass} 開示許可 (残り枠 ${res.data.remaining_velocity_budget_15m}/20件・監査 #${res.data.audit_seq}): ${JSON.stringify(res.data.unmasked_data)}`;
-          }
-          setToast(`✅ [${state.currentRole}] ${piiClass} 開示成功 — SHA-256 監査ハッシュ記録 #${res.data.audit_seq}`);
-        } else {
-          const message = formatPiiDenial(piiClass, res.data);
-          if (msgEl) {
-            msgEl.style.color = "#be123c";
-            msgEl.textContent = message;
-          }
-          setToast(message);
-        }
-        await loadAuditOnly();
-      });
+      btn.addEventListener("click", () =>
+        revealPii(staffId, btn.getAttribute("data-class"), "deepdive-pii-audit-msg", isCurrent)
+      );
     });
   }
 
@@ -1835,14 +1846,17 @@ function renderIntroductionsList(job, intros) {
     })
     .join("");
 
+  const isCurrent = captureOperatorView();
   container.querySelectorAll(".btn-intro-action").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
+      if (!isCurrent() || state.selectedJobId !== job.job_id) return;
       const introId = ev.currentTarget.getAttribute("data-intro");
       const action = ev.currentTarget.getAttribute("data-action");
       const res = await apiFetch(`/api/v1/introductions/${encodeURIComponent(introId)}/action`, {
         method: "POST",
         body: JSON.stringify({ action }),
       });
+      if (!isCurrent() || state.selectedJobId !== job.job_id) return;
       if (res.status === 200) {
         setToast(`ライフサイクル更新完了: ${formatIntroStatusJa(res.data.introduction)}`);
       } else {
@@ -1856,14 +1870,17 @@ function renderIntroductionsList(job, intros) {
 }
 
 async function loadStaffAndAuditChain() {
-  const { currentTenantId, currentRole } = state;
+  const isCurrent = captureOperatorView();
   const [staffRes] = await Promise.all([
-    apiFetch(`/api/v1/staff?tenant_id=${encodeURIComponent(currentTenantId)}`),
+    apiFetch(`/api/v1/staff?tenant_id=${encodeURIComponent(state.currentTenantId)}`),
     loadAuditOnly(),
   ]);
-  if (state.currentTenantId !== currentTenantId || state.currentRole !== currentRole) return;
+  if (!isCurrent()) return;
 
-  const staffList = staffRes.data.staff || [];
+  if (staffRes.status !== 200 || !Array.isArray(staffRes.data?.staff)) {
+    throw new Error(`スタッフ一覧の取得エラー (${staffRes.data?.error || staffRes.status})`);
+  }
+  const staffList = staffRes.data.staff;
   const visibleStaff = staffList.slice(0, 50);
   const piiSummaries = staffRes.data.pii_summaries || {};
   const piiTheme = getRolePiiTheme(state.currentRole);
@@ -1900,37 +1917,54 @@ async function loadStaffAndAuditChain() {
     .join("");
 
   staffContainer.querySelectorAll(".btn-reveal-pii").forEach((btn) => {
-    btn.addEventListener("click", async (ev) => {
-      const staffId = ev.currentTarget.getAttribute("data-staff");
-      const piiClass = ev.currentTarget.getAttribute("data-class");
-      const jitTicket = document.getElementById("jit-ticket-input").value.trim();
-      const reason = document.getElementById("pii-reason-input").value.trim();
-
-      const res = await apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}/reveal-pii`, {
-        method: "POST",
-        body: JSON.stringify({
-          pii_class: piiClass,
-          business_reason: reason,
-          jit_ticket_id: jitTicket || null,
-        }),
-      });
-
-      const outBox = document.getElementById(`pii-box-${staffId}`);
-      if (res.status === 200 && res.data.decision === "ALLOW") {
-        outBox.style.color = "#047857";
-        outBox.textContent = `✅ 開示許可 (残り枠 ${res.data.remaining_velocity_budget_15m}/20件): ${JSON.stringify(
-          res.data.unmasked_data
-        )}`;
-        setToast(`PII (${piiClass}) 開示成功 — SHA-256 監査ハッシュ記録 #${res.data.audit_seq}`);
-      } else {
-        const message = formatPiiDenial(piiClass, res.data);
-        outBox.style.color = "#be123c";
-        outBox.textContent = message;
-        setToast(message);
-      }
-      await loadAuditOnly();
-    });
+    const staffId = btn.getAttribute("data-staff");
+    btn.addEventListener("click", () =>
+      revealPii(staffId, btn.getAttribute("data-class"), `pii-box-${staffId}`, isCurrent)
+    );
   });
+}
+
+async function revealPii(staffId, piiClass, outputId, isCurrent) {
+  if (!isCurrent()) return;
+  const output = document.getElementById(outputId);
+  if (!output) return;
+  const canDisplay = () => isCurrent() && document.getElementById(outputId) === output;
+  const display = (message, color, toast = message) => {
+    output.style.color = color;
+    output.textContent = message;
+    setToast(toast);
+  };
+  const jitTicket = document.getElementById("jit-ticket-input")?.value.trim();
+  const reason = document.getElementById("pii-reason-input")?.value.trim();
+  const showUnconfirmed = () => display(`⛔ ${piiClass} 開示結果を確認できませんでした`, "#be123c");
+
+  let res;
+  try {
+    res = await apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}/reveal-pii`, {
+      method: "POST",
+      body: JSON.stringify({
+        pii_class: piiClass,
+        business_reason: reason || "",
+        jit_ticket_id: jitTicket || null,
+      }),
+    });
+  } catch {
+    if (canDisplay()) showUnconfirmed();
+    return;
+  }
+  if (!canDisplay()) return;
+  if (res.status === 200 && res.data?.decision === "ALLOW") {
+    display(
+      `✅ [${state.currentRole}] ${piiClass} 開示許可 (残り枠 ${res.data.remaining_velocity_budget_15m}件・デモ監査 #${res.data.audit_seq}): ${JSON.stringify(res.data.unmasked_data)}`,
+      "#047857",
+      `✅ [${state.currentRole}] ${piiClass} 開示成功 — SHA-256 監査ハッシュ記録 #${res.data.audit_seq}`
+    );
+  } else if (res.status >= 400 && res.status < 500) {
+    display(formatPiiDenial(piiClass, res.data), "#be123c");
+  } else {
+    showUnconfirmed();
+  }
+  await loadAuditOnly();
 }
 
 function formatPiiDenial(piiClass, data) {
@@ -2043,6 +2077,7 @@ async function loadFabricIqExample() {
 }
 
 async function runCopilotAssist() {
+  const isCurrent = captureOperatorView();
   const prompt = document.getElementById("copilot-prompt-input").value;
   const res = await apiFetch("/api/v1/copilot/assist", {
     method: "POST",
@@ -2052,6 +2087,7 @@ async function runCopilotAssist() {
       operator_id: state.currentOperatorId,
     }),
   });
+  if (!isCurrent()) return;
   const d = res.data;
   const out = document.getElementById("copilot-assist-result");
   out.innerHTML = `
@@ -2265,25 +2301,39 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("tenant-select").addEventListener("change", async (e) => {
     state.currentTenantId = e.target.value;
+    const isCurrent = resetOperatorView();
     clearAuditList("監査記録を取得中...");
+    state.jobs = [];
     state.selectedJobId = null;
     state.selectedCandidateStaffId = null;
     state.jobPage = 0;
     state.candidatePage = 0;
     state.candidateLimit = 500;
+    document.getElementById("job-count-badge").textContent = "0件";
+    renderJobSidebarList(state.jobs);
     renderOperatorSelectForTenant(state.currentTenantId);
     setToast(`テナント切替: ${state.currentTenantId} (オペレーター: ${state.currentOperatorId})`);
-    await refreshAllPanels();
+    try {
+      await refreshAllPanels();
+    } catch (err) {
+      if (isCurrent()) setToast(`テナント切替エラー: ${err.message || err}`);
+    }
   });
 
   document.getElementById("operator-select").addEventListener("change", async (e) => {
     state.currentOperatorId = e.target.value;
+    const isCurrent = resetOperatorView();
     setToast(`オペレーター切替: ${state.currentOperatorId}`);
-    await loadJobsAndProposals();
+    try {
+      await Promise.all([loadJobsAndProposals(), loadStaffAndAuditChain()]);
+    } catch (err) {
+      if (isCurrent()) setToast(`オペレーター切替エラー: ${err.message || err}`);
+    }
   });
 
   document.getElementById("role-select").addEventListener("change", async (e) => {
     state.currentRole = e.target.value;
+    const isCurrent = resetOperatorView();
     setToast(`🔐 RBACロールを [${state.currentRole}] に切替中 — PII保護ポリシーを再評価しています...`);
     try {
       await Promise.all([
@@ -2292,6 +2342,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           : loadJobsAndProposals({ isRoleChange: true }),
         loadStaffAndAuditChain(),
       ]);
+      if (!isCurrent()) return;
       const staffPiiList = document.getElementById("staff-pii-list");
       if (staffPiiList) {
         staffPiiList.classList.remove("recalc-flash");
@@ -2302,20 +2353,22 @@ document.addEventListener("DOMContentLoaded", async () => {
         `🔐 RBACロール切替 [${state.currentRole}] 反映完了 — ${getRolePiiHeadlineJa(state.currentRole)}`
       );
     } catch (err) {
-      setToast(`RBACロール切替エラー: ${err.message || err}`);
+      if (isCurrent()) setToast(`RBACロール切替エラー: ${err.message || err}`);
     }
   });
 
   document
     .getElementById("btn-search-jobs")
     .addEventListener("click", async () => {
+      const isCurrent = captureOperatorView();
       await loadJobsAndProposals();
-      setToast(`求人案件検索完了: ${state.jobs.length}件ヒット`);
+      if (isCurrent()) setToast(`求人案件検索完了: ${state.jobs.length}件ヒット`);
     });
 
   const resetBtn = document.getElementById("btn-reset-jobs");
   if (resetBtn) {
     resetBtn.addEventListener("click", async () => {
+      const isCurrent = captureOperatorView();
       const qEl = document.getElementById("job-search-q");
       const btEl = document.getElementById("job-filter-business-type");
       const stEl = document.getElementById("job-filter-status");
@@ -2325,7 +2378,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (stEl) stEl.value = "open";
       if (occEl) occEl.value = "";
       await loadJobsAndProposals();
-      setToast("検索条件を初期状態にリセットしました");
+      if (isCurrent()) setToast("検索条件を初期状態にリセットしました");
     });
   }
 
@@ -2355,6 +2408,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("add-evidence-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!state.selectedCandidateStaffId || !state.selectedJob) return;
+    const isCurrent = captureOperatorView();
+    const staffId = state.selectedCandidateStaffId;
     const kind = document.getElementById("evidence-kind-select").value;
     const source = document.getElementById("evidence-source-select").value;
     const noteEl = document.getElementById("evidence-note-input");
@@ -2362,7 +2417,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!note) return;
 
     await apiFetch(
-      `/api/v1/staff/${encodeURIComponent(state.selectedCandidateStaffId)}/evidence`,
+      `/api/v1/staff/${encodeURIComponent(staffId)}/evidence`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -2373,6 +2428,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         }),
       }
     );
+    if (!isCurrent() || state.selectedCandidateStaffId !== staffId || !state.selectedJob) return;
     noteEl.value = "";
     setToast(`候補者 ${state.selectedCandidateStaffId} に客観エビデンスを追記しました`);
     await renderCandidateDeepDive(state.selectedJob, state.selectedCandidateStaffId);
@@ -2380,17 +2436,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btn-create-intro").addEventListener("click", async () => {
     if (!state.selectedJob || !state.selectedCandidateStaffId) return;
+    const isCurrent = captureOperatorView();
+    const { selectedJob, selectedCandidateStaffId } = state;
     const noteEl = document.getElementById("intro-note-input");
     const note = noteEl ? noteEl.value.trim() : "";
 
     const res = await apiFetch("/api/v1/introductions", {
       method: "POST",
       body: JSON.stringify({
-        job_id: state.selectedJob.job_id,
-        staff_id: state.selectedCandidateStaffId,
+        job_id: selectedJob.job_id,
+        staff_id: selectedCandidateStaffId,
         note: note || "オペレーターが案件別マッチング画面より候補選定",
       }),
     });
+    if (!isCurrent() || state.selectedJobId !== selectedJob.job_id
+        || state.selectedCandidateStaffId !== selectedCandidateStaffId) return;
     if (res.status === 201 || res.status === 200) {
       if (noteEl) noteEl.value = "";
       setToast(
@@ -2405,26 +2465,34 @@ document.addEventListener("DOMContentLoaded", async () => {
   document
     .getElementById("btn-refresh-proposals")
     .addEventListener("click", async (ev) => {
+      const isCurrent = captureOperatorView();
       const btn = ev.currentTarget;
       const originalText = btn.textContent;
       btn.disabled = true;
       btn.textContent = "⏳ 再計算中...";
+      let completed = false;
       try {
         await new Promise((r) => setTimeout(r, 120));
+        if (!isCurrent()) return;
         if (state.selectedJobId) {
           await loadSelectedJobCandidates(state.selectedJobId, { isManualRecalc: true });
         } else {
           await loadJobsAndProposals({ isManualRecalc: true });
         }
+        if (!isCurrent()) return;
+        completed = true;
         btn.textContent = "✔ 再計算完了";
         setTimeout(() => {
           btn.textContent = originalText;
           btn.disabled = false;
         }, 550);
       } catch (err) {
-        btn.textContent = originalText;
-        btn.disabled = false;
-        setToast(`マッチング再計算エラー: ${err.message || err}`);
+        if (isCurrent()) setToast(`マッチング再計算エラー: ${err.message || err}`);
+      } finally {
+        if (!completed) {
+          btn.textContent = originalText;
+          btn.disabled = false;
+        }
       }
     });
 

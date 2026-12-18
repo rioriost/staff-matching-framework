@@ -234,6 +234,7 @@ function makeProposalCardMocks(container) {
 
 function makeEl(id) {
   let htmlValue = "";
+  let revealOutputIds = [];
   const el = {
     id,
     get innerHTML() {
@@ -241,11 +242,19 @@ function makeEl(id) {
     },
     set innerHTML(v) {
       htmlValue = String(v);
+      el.textContent = "";
       if (id === "proposals-container") {
         makeProposalCardMocks(el);
       }
+      if (id === "candidate-deepdive-header" || id === "staff-pii-list") {
+        for (const childId of revealOutputIds) elements.delete(childId);
+        revealOutputIds = Array.from(htmlValue.matchAll(/<div id="(deepdive-pii-audit-msg|pii-box-[^"]+)"/g), (match) => match[1]);
+        for (const childId of revealOutputIds) elements.set(childId, makeEl(childId));
+        el._revealButton = null;
+      }
     },
     textContent: "",
+    defaultValue: "",
     value: id === "job-filter-status" ? "open" : id === "job-filter-business-type" ? "all" : "",
     checked: true,
     disabled: false,
@@ -412,6 +421,10 @@ let candidateRequestCount = 0;
 let rejectCandidateRefresh = false;
 let auditResponseGate = null;
 let rejectAudit = false;
+let operatorViewResponseGate = null;
+let revealResponseGate = null;
+let failRevealNetwork = false;
+let revealPostCount = 0;
 
 const firstTenant = "11111111-1111-1111-1111-111111111111";
 const secondTenant = "22222222-2222-2222-2222-222222222222";
@@ -496,6 +509,7 @@ const sandbox = {
       },
     },
     getElementById(id) {
+      if (id === "deepdive-pii-audit-msg" || id.startsWith("pii-box-")) return elements.get(id) ?? null;
       if (!elements.has(id)) elements.set(id, makeEl(id));
       return elements.get(id);
     },
@@ -511,6 +525,9 @@ const sandbox = {
   },
   fetch: async (url, options = {}) => {
     const roleHdr = (options.headers && options.headers["x-operator-role"]) || "Operator";
+    if (operatorViewResponseGate?.matches(url, options.headers)) {
+      await operatorViewResponseGate.promise;
+    }
     const roleDisplayName =
       roleHdr === "ComplianceOfficer"
         ? "高橋 健太 (タカハシ ケンタ) [STF-TYO-1001 / ComplianceOfficer Class A+B特権開示]"
@@ -673,6 +690,20 @@ const sandbox = {
     } else if (url.startsWith("/api/v1/matching/proposals")) {
       payload = { proposals: [] };
     } else if (options.method === "POST" && url.endsWith("/reveal-pii")) {
+      revealPostCount++;
+      if (failRevealNetwork) throw new TypeError("Failed to fetch");
+      if (revealResponseGate) {
+        await revealResponseGate;
+        return {
+          status: 200,
+          json: async () => ({
+            decision: "ALLOW",
+            remaining_velocity_budget_15m: 19,
+            audit_seq: 10,
+            unmasked_data: { fixture: "synthetic-reveal-result" },
+          }),
+        };
+      }
       return {
         status: 429,
         json: async () => ({ decision: "DENY_VELOCITY_LIMIT", audit_seq: 9, sentinel_alert_emitted: false }),
@@ -827,7 +858,7 @@ const sandbox = {
     } else if (url.startsWith("/api/v1/copilot/assist")) {
       payload = {
         title: "Copilot 支援",
-        reply_markdown: "構造化完了",
+        reply_markdown: JSON.parse(options.body).prompt || "構造化完了",
         structured_filters: {},
         compliance_checks: ["36協定OK"],
       };
@@ -1167,15 +1198,131 @@ if (auditList.innerHTML !== ""
 }
 rejectAudit = false;
 
-for (const [panelId, messageId] of [
+const switchRole = (value) => elements.get("role-select")._on_change({ target: { value } });
+const scopedPiiPanels = ["candidate-deepdive-header", "staff-pii-list", "proposals-container"];
+const showsPrivilegedPii = (id) => elements.get(id).innerHTML.includes("Class A+B特権開示");
+const delayViewResponses = (matches) => {
+  let release;
+  const gate = {
+    requests: [],
+    matches(url, headers) {
+      if (!matches(url, headers)) return false;
+      this.requests.push(url);
+      return true;
+    },
+    promise: new Promise((resolve) => { release = resolve; }),
+  };
+  operatorViewResponseGate = gate;
+  return {
+    requests: gate.requests,
+    release() {
+      if (operatorViewResponseGate === gate) operatorViewResponseGate = null;
+      release();
+    },
+  };
+};
+await switchRole("ComplianceOfficer");
+if (!scopedPiiPanels.every(showsPrivilegedPii)) {
+  throw new Error("The scoped-panel reset check needs a rendered privileged projection");
+}
+const regularView = delayViewResponses(
+  (url, headers) => headers["x-operator-role"] === "Operator" && url.includes("/candidates")
+);
+const loadingOperatorView = switchRole("Operator");
+const clearedImmediately = scopedPiiPanels.every((id) => elements.get(id).innerHTML === "");
+regularView.release();
+await loadingOperatorView;
+const privilegedView = delayViewResponses(
+  (url, headers) => headers["x-operator-role"] === "ComplianceOfficer"
+    && (url.includes("/candidates") || url.startsWith("/api/v1/staff?"))
+);
+const oldPrivilegedView = switchRole("ComplianceOfficer");
+await switchRole("Operator");
+const currentRoleToast = elements.get("status-toast").textContent;
+privilegedView.release();
+await oldPrivilegedView;
+if (!clearedImmediately || privilegedView.requests.length !== 2 || scopedPiiPanels.some(showsPrivilegedPii)
+    || !currentRoleToast.includes("[Operator]")
+    || elements.get("status-toast").textContent !== currentRoleToast) {
+  throw new Error("Role changes must clear privileged projections immediately and reject late renders and notifications");
+}
+
+await switchRole("ComplianceOfficer");
+const detailResponse = delayViewResponses(
+  (url, headers) => headers["x-operator-role"] === "ComplianceOfficer" && url.startsWith("/api/v1/staff/")
+);
+const oldCard = elements.get("proposals-container")._mockCards[0];
+const oldDetail = oldCard._on_click({ target: { closest: () => null } });
+const nextCandidates = delayViewResponses(
+  (url, headers) => headers["x-operator-role"] === "Operator" && url.includes("/candidates")
+);
+const nextRole = switchRole("Operator");
+detailResponse.release();
+await oldDetail;
+const detailStayedClear = elements.get("candidate-deepdive-header").innerHTML === "";
+nextCandidates.release();
+await nextRole;
+if (detailResponse.requests.length !== 1 || !detailStayedClear || showsPrivilegedPii("candidate-deepdive-header")) {
+  throw new Error("A detail request already in flight must not redraw after switching roles");
+}
+
+const copilotPrompt = elements.get("copilot-prompt-input");
+copilotPrompt.value = "synthetic-operator-only-prompt";
+const copilotResponse = delayViewResponses((url) => url === "/api/v1/copilot/assist");
+const oldCopilot = elements.get("btn-run-copilot")._on_click();
+await elements.get("operator-select")._on_change({ target: { value: "op-b" } });
+copilotResponse.release();
+await oldCopilot;
+if (copilotResponse.requests.length !== 1 || copilotPrompt.value !== copilotPrompt.defaultValue
+    || elements.get("copilot-assist-result").innerHTML !== "") {
+  throw new Error("An operator change must remove the previous prompt and ignore its late reply");
+}
+
+const revealPanels = [
   ["candidate-deepdive-header", "deepdive-pii-audit-msg"],
   ["staff-pii-list", "pii-box-stf-1001"],
-]) {
+];
+const clickReveal = (panelId) => {
   const reveal = elements.get(panelId)._revealButton;
-  await reveal._on_click({ currentTarget: reveal });
+  return reveal._on_click({ currentTarget: reveal });
+};
+revealResponseGate = Promise.resolve();
+for (const [panelId, messageId] of revealPanels) {
+  await clickReveal(panelId);
+  if (!elements.get(messageId).textContent.includes("synthetic-reveal-result")) {
+    throw new Error(`${panelId} must still display a successful reveal in the active view`);
+  }
+}
+let releaseReveal;
+revealResponseGate = new Promise((resolve) => { releaseReveal = resolve; });
+const revealsBeforeSwitch = revealPostCount;
+const oldReveals = revealPanels.map(([panelId]) => clickReveal(panelId));
+const secondView = switchTenant(secondTenant);
+const previousOutputsRemoved = revealPanels.every(([, id]) => !elements.has(id));
+await secondView;
+await switchTenant(firstTenant);
+const currentTenantToast = elements.get("status-toast").textContent;
+releaseReveal();
+await Promise.all(oldReveals);
+revealResponseGate = null;
+if (!previousOutputsRemoved || revealPostCount !== revealsBeforeSwitch + 2
+    || revealPanels.some(([, id]) => elements.get(id).textContent.includes("synthetic-reveal-result"))
+    || elements.get("status-toast").textContent !== currentTenantToast) {
+  throw new Error("Pending PII reveals must not return to the view after switching away and back");
+}
+
+for (const [panelId, messageId] of revealPanels) {
+  await clickReveal(panelId);
   const message = elements.get(messageId).textContent;
   if (!message.includes("DENY_VELOCITY_LIMIT") || !message.includes("デモ監査 #9") || message.includes("Sentinel")) {
     throw new Error(`${panelId} must display only the recorded local audit result for a denied reveal`);
+  }
+  failRevealNetwork = true;
+  await clickReveal(panelId);
+  failRevealNetwork = false;
+  if (!elements.get(messageId).textContent.includes("開示結果を確認できませんでした")
+      || elements.get("status-toast").textContent.includes("開示成功")) {
+    throw new Error(`${panelId} must report an uncertain reveal result after a connection failure`);
   }
 }
 if (!elements.get("saas-metrics-summary").innerHTML.includes("デモの開示拒否（起動後累計）: 7")) {
