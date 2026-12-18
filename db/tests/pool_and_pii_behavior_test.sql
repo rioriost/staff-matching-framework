@@ -142,41 +142,66 @@ BEGIN
 END
 $$;
 
--- Part C: Verify AI Publication Gate Views exclude quarantined/discriminatory/low-confidence rows
--- and `matching_core.fetch_eligible_candidate_edges` executes hybrid RRF scoring cleanly.
+-- Part C: Mutate actual staging rows and verify publication boundaries and scoring.
 DO $$
 DECLARE
-    v_published_jobs INT;
-    v_quarantined_leaked INT;
-    v_edges_count INT;
+    tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
+    target_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
+    target_staff CONSTANT uuid := 'aaaaaaaa-0001-0001-0001-000000000001';
+    test_case RECORD;
+    similarity DOUBLE PRECISION;
 BEGIN
-    SELECT count(*)::int INTO v_published_jobs
-      FROM matching_core.v_published_job_order_ai
-     WHERE tenant_id = '11111111-1111-1111-1111-111111111111';
+    FOR test_case IN
+        SELECT * FROM (VALUES
+            ('lower boundary', 0.85::float8, 'false'::jsonb, 'human_approved', true, true),
+            ('upper boundary', 1.0, 'false', 'auto_approved', true, true),
+            ('below confidence range', 0.849, 'false', 'auto_approved', false, false),
+            ('above confidence range', 1.001, 'false', 'auto_approved', false, false),
+            ('NaN confidence', 'NaN', 'false', 'auto_approved', false, false),
+            ('infinite confidence', 'Infinity', 'false', 'auto_approved', false, false),
+            ('quarantined', 0.95, 'false', 'quarantined', false, false),
+            ('discrimination flagged', 0.95, 'true', 'auto_approved', false, true),
+            ('missing flag', 0.95, NULL, 'auto_approved', false, true),
+            ('JSON null flag', 0.95, 'null', 'auto_approved', false, true),
+            ('string flag', 0.95, '"false"', 'auto_approved', false, true),
+            ('malformed object flag', 0.95, '{}', 'auto_approved', false, true)
+        ) AS cases(label, confidence, flag, status, publish_job, publish_staff)
+    LOOP
+        UPDATE matching_core.job_order_ai_staging
+           SET confidence_score = test_case.confidence,
+               gate_status = test_case.status,
+               extracted_json = CASE WHEN test_case.flag IS NULL
+                   THEN extracted_json - 'contains_discriminatory_terms'
+                   ELSE jsonb_set(extracted_json, '{contains_discriminatory_terms}', test_case.flag)
+               END
+         WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+        UPDATE matching_core.staff_ai_staging
+           SET confidence_score = test_case.confidence, gate_status = test_case.status
+         WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
 
-    IF v_published_jobs < 1 THEN
-        RAISE EXCEPTION 'Expected at least 1 published job order in v_published_job_order_ai, got %', v_published_jobs;
-    END IF;
+        IF EXISTS (
+            SELECT 1 FROM matching_core.v_published_job_order_ai
+             WHERE tenant_id = tenant AND order_id = target_order
+        ) IS DISTINCT FROM test_case.publish_job THEN
+            RAISE EXCEPTION 'Job AI publication for %: expected %', test_case.label, test_case.publish_job;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM matching_core.v_published_staff_ai
+             WHERE tenant_id = tenant AND staff_id = target_staff
+        ) IS DISTINCT FROM test_case.publish_staff THEN
+            RAISE EXCEPTION 'Staff AI publication for %: expected %', test_case.label, test_case.publish_staff;
+        END IF;
+    END LOOP;
 
-    SELECT count(*)::int INTO v_quarantined_leaked
-      FROM matching_core.v_published_job_order_ai
-     WHERE confidence_score < 0.85;
-
-    IF v_quarantined_leaked <> 0 THEN
-        RAISE EXCEPTION 'Quarantined or low-confidence AI staging row leaked into v_published_job_order_ai!';
-    END IF;
-
-    SELECT count(*)::int INTO v_edges_count
+    -- The malformed job row must not abort scoring or supply an embedding.
+    SELECT e.published_feature_vec[1] INTO STRICT similarity
       FROM matching_core.fetch_eligible_candidate_edges(
-          '11111111-1111-1111-1111-111111111111'::uuid,
-          'b0000000-0000-0000-0000-000000000001'::uuid,
-          '00000000-0000-0000-0000-000000000001'::uuid,
-          ARRAY['cccccccc-0001-0001-0001-000000000001'::uuid],
-          10
-      );
-
-    IF v_edges_count < 1 THEN
-        RAISE EXCEPTION 'Expected fetch_eligible_candidate_edges to return >= 1 candidate edge, got %', v_edges_count;
+          tenant, 'b0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000099',
+          ARRAY[target_order], 10
+      ) e
+     WHERE e.staff_id = target_staff;
+    IF similarity IS DISTINCT FROM 0.5::float8 THEN
+        RAISE EXCEPTION 'Expected the missing-embedding score, got %', similarity;
     END IF;
 END
 $$;

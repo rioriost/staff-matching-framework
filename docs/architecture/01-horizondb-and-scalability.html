@@ -236,14 +236,16 @@ SELECT ai.create_pipeline(
 );
 
 -- 2. Publication Gate ビュー: 3つの整合性 (Transactional / Derivation / Semantic) を満たす行のみ公開
-CREATE OR REPLACE VIEW matching_core.v_published_job_order_ai AS
+CREATE OR REPLACE VIEW matching_core.v_published_job_order_ai
+WITH (security_invoker = true) AS
 SELECT s.tenant_id,
        s.order_id,
        s.source_revision,
        s.extracted_json-&gt;'inferred_skills' AS inferred_skills,
        s.extracted_json-&gt;'workplace_env_tags' AS workplace_env_tags,
        s.extracted_json-&gt;&gt;'ojt_support_level' AS ojt_support_level,
-       s.embedding AS job_embedding,
+       s.embedding_vec AS job_embedding,
+       s.confidence_score,
        s.validated_at
   FROM matching_core.job_order_ai_staging s
   JOIN matching_core.job_orders o
@@ -251,8 +253,8 @@ SELECT s.tenant_id,
    AND o.order_id = s.order_id
  WHERE s.source_revision = o.revision                                           -- [派生データ整合性] 最新リビジョンと一致
    AND s.schema_valid = TRUE                                                    -- [意味的整合性①] JSON Schema適合
-   AND COALESCE((s.extracted_json-&gt;&gt;'contains_discriminatory_terms')::bool, TRUE) = FALSE -- [意味的整合性②] 差別的表現なし
-   AND s.confidence_score &gt;= 0.85                                               -- [意味的整合性③] 信頼度閾値クリア
+   AND s.extracted_json-&gt;'contains_discriminatory_terms' = 'false'::jsonb       -- [意味的整合性②] フラグが JSON の false
+   AND s.confidence_score BETWEEN 0.85 AND 1.0                                   -- [意味的整合性③] 信頼度が有効範囲内
    AND s.gate_status IN ('auto_approved', 'human_approved');                    -- [ガバナンス] 昇格承認済み</code></pre>
       </section>
 
