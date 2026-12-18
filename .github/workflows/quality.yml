@@ -144,10 +144,10 @@ jobs:
           cargo test --locked -p staff-matching-api-bff production_ -- --ignored
 
   # ===========================================================================
-  # Stage 1 (PR Gate): UI Contract, Fabric K-Anonymity & Invariants Registry
+  # Stage 1 (PR Gate): UI Contract, Static Fabric Config & Invariants Registry
   # ===========================================================================
   contracts-and-governance:
-    name: "G4/G5: Web UI Contract, Fabric K-Anonymity & 12-Theorem Registry"
+    name: "G4/G5 local: Web UI Contract, Static Fabric Config & 12-Theorem Registry"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -156,8 +156,8 @@ jobs:
           node-version: '22'
       - name: Verify Web Portal UI contract
         run: node apps/web-portal/verify-ui-contract.mjs
-      - name: Verify Fabric OneLake / DirectLake K-Anonymity & RLS governance
-        run: node fabric/verify-fabric-governance.mjs
+      - name: Check Fabric definitions without reaching any live workspace
+        run: bash scripts/gates/verify-gate.sh G5-local
       - name: Verify 12-theorem synchronization in contracts/invariants.json
         run: |
           node -e '

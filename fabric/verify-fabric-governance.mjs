@@ -20,9 +20,12 @@ if (
   throw new Error("Missing SecurityControl=Ignore or CostControl=Ignore in horizondb-mirroring.json");
 }
 
-// 2. Verify zero Class A / Class B PII columns in mirrored tables
+// 2. Check configured vault and column exclusions, not mirrored data.
 const forbiddenCols = new Set(mirroring.securityPolicy.excludedColumnsGlobal);
 for (const table of mirroring.mirroredTables) {
+  if (["pii_vault", "tenant_pii_vault"].includes(table.sourceSchema.toLowerCase())) {
+    throw new Error(`PII vault schema "${table.sourceSchema}" configured as a mirroring source`);
+  }
   for (const col of table.includedColumns) {
     if (forbiddenCols.has(col)) {
       throw new Error(`Forbidden PII column "${col}" found in mirrored table ${table.targetDeltaTable}`);
@@ -30,7 +33,7 @@ for (const table of mirroring.mirroredTables) {
   }
 }
 
-// 3. Verify K-anonymity (Cohort Size >= 5) and Dynamic RLS in model.bim
+// 3. Inspect DAX guard references and tenant filters without evaluating either.
 const factTable = modelBim.model.tables.find((t) => t.name === "FactPlacements");
 for (const m of factTable.measures) {
   if (m.name !== "Cohort Size" && !m.expression.includes("[Cohort Size] >= 5") && !m.expression.includes("[Retention Rate 6M %]")) {
@@ -38,8 +41,14 @@ for (const m of factTable.measures) {
   }
 }
 const rlsRole = modelBim.model.roles.find((r) => r.name === "TenantIsolatedAnalyticsReader");
-if (!rlsRole || rlsRole.tablePermissions.length < 2) {
+if (rlsRole?.modelPermission !== "read") {
   throw new Error("Missing TenantIsolatedAnalyticsReader RLS role in model.bim");
+}
+for (const table of modelBim.model.tables) {
+  const permissions = rlsRole.tablePermissions.filter((p) => p.name === table.name);
+  if (permissions.length !== 1 || !/^\s*\[tenant_id\]\s*=\s*CUSTOMDATA\(\s*\)\s*$/i.test(permissions[0].filterExpression)) {
+    throw new Error(`Missing the expected tenant filter for "${table.name}" in model.bim`);
+  }
 }
 
 // 4. Verify Operator A vs Operator B golden scenario in copilot-grounding.json
@@ -50,4 +59,4 @@ if (!golden || !golden.naturalLanguagePromptJa.includes("オペレータAとオ�
   throw new Error("Missing Operator A vs Operator B retention scenario in copilot-grounding.json");
 }
 
-console.log("[OK] Gate G5: Fabric OneLake Mirroring PII exclusion, DirectLake K-anonymity (k>=5) + RLS, and M365 Copilot IQ grounding verified.");
+console.log("[OK] Static Fabric configuration checks passed. No live OneLake data, tenant isolation, cohort suppression, or Copilot output was verified.");

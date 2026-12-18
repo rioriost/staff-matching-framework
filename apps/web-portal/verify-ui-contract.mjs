@@ -62,6 +62,10 @@ if (!indexHtml.includes("Azure リソースや各機能の稼働を確認した�
   throw new Error("HorizonDB description must distinguish the demo from deployment evidence");
 }
 
+if (!/<textarea id="fabric-question-input"[^>]* readonly>/.test(indexHtml)) {
+  throw new Error("The sample Fabric prompt must not be editable");
+}
+
 if (!stylesCss.includes("@media (max-width: 1024px)") || !stylesCss.includes("@media (max-width: 640px)")) {
   throw new Error("Missing responsive tablet/mobile CSS media queries in styles.css");
 }
@@ -451,6 +455,7 @@ const mockStaffProfile = {
 
 let hdbWireStatus = "DEMO_IN_MEMORY_MODE";
 let hdbArchitectureUnavailable = false;
+let fabricResponseUnavailable = false;
 const bodyClassSet = new Set();
 const sandbox = {
   console,
@@ -803,18 +808,21 @@ const sandbox = {
         ap_payrolls: [],
       };
     } else if (url.startsWith("/api/v1/fabric/nl-analytics")) {
+      if (Object.hasOwn(JSON.parse(options.body), "question")) {
+        throw new Error("The Fabric demo must not send free-text prompts");
+      }
+      if (fabricResponseUnavailable) {
+        return { status: 503, json: async () => ({ error: "UNAVAILABLE" }) };
+      }
       payload = {
-        headline_conclusion: "定着率分析完了",
+        analysis_source: "demo_fixture",
+        headline_conclusion: "架空の定着率分析例",
         operator_comparison: [],
         root_causes: [],
         recommended_action: "通勤重み調整",
-        executed_dax_query: "EVALUATE ...",
-        privacy_governance: {
-          fabric_rls_applied: true,
-          min_cohort_size_in_result: 12,
-          k_anonymity_threshold: 5,
-          lean4_invariant_enforced: "INV-FABRIC-06",
-        },
+        executed_dax_query: null,
+        example_dax_query: "EVALUATE ...",
+        privacy_governance: { fabric_rls_applied: null, min_cohort_size_in_result: null },
       };
     } else if (url.startsWith("/api/v1/copilot/assist")) {
       payload = {
@@ -838,6 +846,20 @@ if (!docReadyHandler) {
   throw new Error("app.js did not register a DOMContentLoaded handler");
 }
 await docReadyHandler();
+
+const fabricResult = elements.get("fabric-iq-result");
+if (!fabricResult.innerHTML.includes("架空の定着率分析例")
+  || !fabricResult.innerHTML.includes("DAX の例（未実行）")
+  || !fabricResult.innerHTML.includes("RLS・k-匿名性の検証は行っていません")
+  || /実行DAX|プライバシー保護証明/.test(fabricResult.innerHTML)) {
+  throw new Error("The Fabric demo did not clearly distinguish examples from executed analysis");
+}
+fabricResponseUnavailable = true;
+await elements.get("btn-run-fabric-iq")._on_click();
+if (fabricResult.textContent !== "Fabric の分析例を取得できませんでした") {
+  throw new Error("The Fabric demo should report an unavailable example explicitly");
+}
+fabricResponseUnavailable = false;
 
 const hdbPanel = elements.get("horizondb-core-status");
 for (const wireStatus of ["DEMO_IN_MEMORY_MODE", "DISCONNECTED", "CONNECTED_POSTGRES_WIRE_VERIFIED"]) {

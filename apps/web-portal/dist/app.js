@@ -1992,19 +1992,26 @@ function renderAuditList(auditData) {
     .join("");
 }
 
-async function runFabricIqAnalysis() {
-  const question = document.getElementById("fabric-question-input").value;
-  const res = await apiFetch("/api/v1/fabric/nl-analytics", {
-    method: "POST",
-    body: JSON.stringify({
-      tenant_id: state.currentTenantId,
-      question,
-    }),
-  });
-  const d = res.data || {};
-  const pg = d.privacy_governance || {};
+async function loadFabricIqExample() {
   const out = document.getElementById("fabric-iq-result");
+  let res;
+  try {
+    res = await apiFetch("/api/v1/fabric/nl-analytics", {
+      method: "POST",
+      body: JSON.stringify({ tenant_id: state.currentTenantId }),
+    });
+  } catch (err) {
+    console.warn("Fabric demo request failed", err);
+    out.textContent = "Fabric の分析例を取得できませんでした";
+    return;
+  }
+  const d = res.data;
+  if (res.status !== 200 || d?.analysis_source !== "demo_fixture") {
+    out.textContent = "Fabric の分析例を取得できませんでした";
+    return;
+  }
   out.innerHTML = `
+    <p>固定のサンプルです。Fabric への接続、DAX の実行、RLS・k-匿名性の検証は行っていません。</p>
     <div style="font-weight:700;color:#1e3a8a;margin-bottom:8px">📊 ${d.headline_conclusion || ""}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
       ${(d.operator_comparison || [])
@@ -2020,18 +2027,17 @@ async function runFabricIqAnalysis() {
         )
         .join("")}
     </div>
-    <strong>🔍 統計的要因分解（Root-Cause Decomposition）:</strong>
+    <strong>🔍 要因分解の例:</strong>
     <ul style="margin:6px 0 10px 18px">
       ${(d.root_causes || [])
         .map((rc) => `<li><b>${rc.factor}:</b> ${rc.detail}</li>`)
         .join("")}
     </ul>
     <div class="mini-card" style="background:#ecfdf5;border-color:#6ee7b7">
-      <strong>💡 AI 推奨アクション:</strong> ${d.recommended_action || ""}
+      <strong>💡 推奨アクションの例:</strong> ${d.recommended_action || ""}
     </div>
     <div style="margin-top:8px;font-size:12px;color:#475569">
-      <div>実行DAX: <code>${d.executed_dax_query || ""}</code></div>
-      <div>プライバシー保護証明: RLS=${pg.fabric_rls_applied} | 最小コホート k=${pg.min_cohort_size_in_result} (閾値 k≥${pg.k_anonymity_threshold}) | <code>${pg.lean4_invariant_enforced || ""}</code></div>
+      <div>DAX の例（未実行）: <code>${escapeHtml(d.example_dax_query)}</code></div>
     </div>
   `;
 }
@@ -2424,7 +2430,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document
     .getElementById("btn-run-fabric-iq")
-    .addEventListener("click", () => runFabricIqAnalysis());
+    .addEventListener("click", () => loadFabricIqExample());
 
   document.querySelectorAll(".copilot-mode-bar .copilot-mode-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2489,6 +2495,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   await loadInitialContext();
-  await runFabricIqAnalysis();
+  await loadFabricIqExample();
   await runCopilotAssist();
 });

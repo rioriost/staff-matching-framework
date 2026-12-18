@@ -43,9 +43,8 @@
    - オペレーターが候補提案に対して行う評価（推薦・条件調整・見送り）および理由軸（スキル・賃金・通勤・定着実績・シフト）を、オペレーター個人の重みベクトル $w_u \in [500\text{bp}, 3000\text{bp}]^5$（$\sum w_u = 10000\text{bp}$）へ即時反映し、次回のマッチング順位をパーソナライズ。
 5. **Rust + 連結成分分解 × 最小費用流（MCMF）ソルバ**
    - 候補グラフ上で充足数を最大化し、同じ充足数では適合度の総和を最大化します。スタッフ容量は 1 です。デモの大規模入力では候補を絞り、`optimality_scope: retained_candidates_only` として全候補に対する最適性と区別します。本番 API は候補を黙って切り捨てず、計算上限を超える要求は `422` で拒否します。
-6. **Microsoft Fabric / Fabric IQ 連携と M365 Copilot 自然言語因果分析**
-   - HorizonDB の `tenant_core` を **OneLake Mirroring** で準リアルタイム同期（`tenant_pii_vault` は物理除外）。
-   - **DirectLake セマンティックモデル（`k >= 5` k-匿名性ガード + RLS）** と **Fabric IQ オントロジー** により、M365 Copilot から *「オペレーターAとオペレーターBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」* といった自然言語の問いに対し、個人情報を保護したまま統計検定・傾向スコア原因分析を返答。
+6. **Microsoft Fabric / Fabric IQ 連携の設計と分析デモ**
+   - OneLake Mirroring、DirectLake セマンティックモデル、Copilot の定着率分析の定義例を同梱しています。デモ API は固定の架空シナリオを返し、自由記述の分析や Fabric へのクエリは行いません。
 7. **Headless API 分離・マルチデバイス UI（デモモード ON/OFF 切替）・Wasm プラグイン拡張**
    - OpenAPI 3.1 準拠の Headless BFF（`/api/v1/*`）により、Web ポータルだけでなくタブレット・スマートフォン・テナント専用ネイティブアプリへの差し替えが容易。
    - Web UI 最上部に **「デモモード ON / OFF」トグル** を備え、アーキテクチャ解説付きのデモ表示（ON）と、実務オペレーターが必要とする情報だけに絞ったクリーンな業務画面（OFF）をワンクリックで切り替え可能。求人一覧・候補人材一覧ともに **10 / 20 / 50 件ページング** に対応。
@@ -122,7 +121,7 @@
 
 ### Step 1: リポジトリのクローンとローカル品質ゲート（G0〜G5）の検証
 
-まずリポジトリを取得し、Lean 4 定理証明・Rust ワークスペース・SQL スキーマ・UI コントラクト・Fabric ガバナンスのすべてが改ざんなく整合していることを検証します。
+まずリポジトリを取得し、Lean 4 定理証明・Rust ワークスペース・SQL スキーマ・UI コントラクト・Fabric 定義のローカルチェックを実行します。
 
 ```bash
 git clone https://github.com/rioriost/staff-matching-framework.git
@@ -131,12 +130,12 @@ cd staff-matching-framework
 # Gate G0: OpenAPI 3.1 / WIT 契約 / Lean 4 定理証明 (sorry = 0) の検証
 ./scripts/gates/verify-gate.sh G0
 
-# Gate G1〜G5: DB マイグレーション・RLS・学習/Wasm・並列 MCMF・UI・Fabric IQ の一括検証
+# DB マイグレーション・RLS・学習/Wasm・並列 MCMF・UI・Fabric のローカルチェック
 ./scripts/gates/verify-gate.sh G1
 ./scripts/gates/verify-gate.sh G2
 ./scripts/gates/verify-gate.sh G3
 ./scripts/gates/verify-gate.sh G4
-./scripts/gates/verify-gate.sh G5
+./scripts/gates/verify-gate.sh G5-local
 ```
 
 ローカルで単体起動して Web コンソール（`http://localhost:8080`）を確認する場合は以下を実行します。
@@ -310,16 +309,11 @@ az stack sub create \
 
 ---
 
-### Step 7: Microsoft Fabric / Fabric IQ および M365 Copilot への接続
+### Step 7: Microsoft Fabric / Fabric IQ 連携の検証（未完了）
 
-1. **OneLake Mirroring の構成**:
-   - Microsoft Fabric ワークスペースにて「Mirrored Azure Database for PostgreSQL (HorizonDB)」を作成し、レプリケーション対象スキーマとして **`tenant_core` のみ** を許可リストに登録します（`tenant_pii_vault` は絶対にミラーリング対象に含めないでください）。
-2. **DirectLake セマンティックモデルのデプロイ**:
-   - [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) を Fabric ワークスペースへインポートします。
-   - このモデルには **テナント境界 RLS** と **`k >= 5` k-匿名性 DAX ガード**（集計母数が 5 名未満のセルを `BLANK()` にマスクして個人の特定を防止）が組み込まれています。
-   - デプロイ前に [`node fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs) を実行して、PII カラム除外と k-匿名性ガードが有効であることを検証できます。
-3. **Fabric IQ オントロジー & M365 Copilot の有効化**:
-   - Fabric Data Agent を公開し、M365 Copilot Studio から接続することで、経営層や支店責任者が自然言語でオペレーター間の定着率比較や原因分析を実行できるようになります。
+`G5-local` は [`fabric/`](./fabric/) のミラーリング定義、DAX のガード参照、テナントフィルター、分析シナリオを静的に確認します。定義はデプロイ手順や PII 保護の証明ではありません。たとえば現在の DAX のコホート母数は配置行数であり、人数ベースの抑制を実証できません。
+
+`G5` は実環境の証跡がないため非ゼロで終了します。OneLake の全パーティションでの PII 検査、少人数コホートの抑制とテナント・支店境界のテスト、既知の因果効果を持つデータでの分析評価が別途必要です。
 
 ---
 

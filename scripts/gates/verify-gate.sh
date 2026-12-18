@@ -170,13 +170,17 @@ run_g4() {
   echo "[PASS] Gate G4 passed."
 }
 
-run_g5() {
+run_g5_local() {
   echo "=================================================================="
-  echo "[Gate G5] Fabric OneLake Mirroring, DirectLake K-Anonymity & Copilot IQ"
+  echo "[G5 local checks] Fabric configuration and demo scenarios"
   echo "=================================================================="
   cd "$ROOT_DIR"
   node fabric/verify-fabric-governance.mjs
-  echo "[PASS] Gate G5 passed."
+}
+
+run_g5() {
+  echo "[NOT VERIFIED] G5 requires live OneLake PII scans, Fabric/Copilot cohort and isolation tests, and measured causal-analysis evaluation. Use G5-local for static checks only." >&2
+  return 1
 }
 
 run_production_smoke() {
@@ -211,6 +215,7 @@ case "$GATE" in
   G3-4|g3-4) run_g3_scale "${2:-}" ;;
   G4|g4) run_g4 ;;
   G5|g5) run_g5 ;;
+  G5-local|g5-local) run_g5_local ;;
   G6|g6) run_g6 ;;
   production-smoke) run_production_smoke ;;
   all|ALL)
@@ -219,11 +224,14 @@ case "$GATE" in
     run_g2
     run_g3
     run_g4
-    run_g5
-    run_g6
+    run_g5_local
+    status=0
+    run_g5 || status=1
+    run_g6 || status=1
+    exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G1|G2|G3|G3-4 <benchmark.json>|G4|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G1|G2|G3|G3-4 <benchmark.json>|G4|G5-local|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac

@@ -600,10 +600,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CopilotAssistResponse"
+  /api/v1/fabric/nl-analytics:
+    post:
+      operationId: getDemoFabricAnalyticsExample
+      summary: Return a fixed retention analysis example (demo only)
+      description: No prompt is processed, no Fabric query is executed, and no live privacy controls are verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id: { type: string }
+      responses:
+        "200":
+          description: Synthetic example, not analytics for the requested tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [analysis_source, executed_dax_query, example_dax_query, privacy_governance]
+                properties:
+                  analysis_source: { const: demo_fixture }
+                  executed_dax_query: { type: "null" }
+                  example_dax_query: { type: string }
+                  privacy_governance:
+                    type: object
+                    properties:
+                      fabric_rls_applied: { type: "null" }
+                      ols_hidden_columns: { type: "null" }
+                      min_cohort_size_in_result: { type: "null" }
+                      lean4_invariant_enforced: { type: "null" }
   /api/v1/tenants/{tenant_id}/analytics/retention:
     get:
       operationId: getOperatorRetentionAnalytics
-      summary: Microsoft Fabric IQ / DirectLake Semantic Model query — Operator retention comparison & causal attribution
+      summary: Planned Fabric IQ / DirectLake retention analytics (not served by the current BFF)
       parameters:
         - name: tenant_id
           in: path

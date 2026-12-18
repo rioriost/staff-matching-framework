@@ -1968,7 +1968,6 @@ async fn copilot_assist_handler(Json(req): Json<CopilotAssistRequest>) -> Json<s
 #[derive(Debug, Deserialize)]
 pub struct FabricNlQueryRequest {
     pub tenant_id: Option<String>,
-    pub question: String,
 }
 
 async fn fabric_nl_analytics_handler(
@@ -1980,9 +1979,9 @@ async fn fabric_nl_analytics_handler(
     let caller_tenant = principal.tenant_id;
     Ok(Json(serde_json::json!({
         "tenant_id": caller_tenant,
-        "question": req.question,
+        "analysis_source": "demo_fixture",
         "semantic_model": "StaffMatching_HorizonDB_DirectLake_IQ",
-        "headline_conclusion": "有意差あり（p = 0.0038 < 0.01）：オペレータA（佐藤）の6ヶ月定着率は 94.2%、オペレータB（鈴木）は 78.4% で +15.8pt の有意差が検出されました。",
+        "headline_conclusion": "架空の分析例：オペレータA（佐藤）の6ヶ月定着率は 94.2%、オペレータB（鈴木）は 78.4%（差 +15.8pt、例示 p = 0.0038）です。",
         "operator_comparison": [
             {
                 "operator_id": "op-a",
@@ -2021,13 +2020,13 @@ async fn fabric_nl_analytics_handler(
             }
         ],
         "recommended_action": "オペレータBの個人重みベクトル w_u のうち `commute_ergonomics` を 1050bp → 1650bp、`predicted_retention` を 1150bp → 1700bp にキャリブレーションすることで、6ヶ月定着率を +11.4pt 改善できると予測されます。",
-        "executed_dax_query": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[OperatorId], 'DimOperator'[OperatorName], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
+        "executed_dax_query": null,
+        "example_dax_query": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[operator_id], 'DimOperator'[operator_name], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
         "privacy_governance": {
-            "fabric_rls_applied": true,
-            "ols_hidden_columns": ["encrypted_pii_class_a", "encrypted_pii_class_b", "legal_full_name", "mobile_phone", "my_number"],
-            "k_anonymity_threshold": 5,
-            "min_cohort_size_in_result": 64,
-            "lean4_invariant_enforced": "INV-PII-02 (fabric_reader_never_accesses_pii)"
+            "fabric_rls_applied": null,
+            "ols_hidden_columns": null,
+            "min_cohort_size_in_result": null,
+            "lean4_invariant_enforced": null
         }
     })))
 }
@@ -2517,7 +2516,7 @@ mod tests {
             .unwrap();
         assert_eq!(cross_res.status(), StatusCode::FORBIDDEN);
 
-        // 4. Fabric IQ NL analytics endpoint
+        // 4. Demo Fabric analytics ignores free text and returns no live evidence.
         let fab_res = app
             .clone()
             .oneshot(
@@ -2526,13 +2525,36 @@ mod tests {
                     .uri("/api/v1/fabric/nl-analytics")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"question":"オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください"}"#,
+                        r#"{"question":"This prompt must not be used or echoed"}"#,
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(fab_res.status(), StatusCode::OK);
+        let body = to_bytes(fab_res.into_body(), 64 * 1024).await.unwrap();
+        let fabric: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(fabric["analysis_source"], "demo_fixture");
+        assert_eq!(
+            fabric.get("executed_dax_query"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(fabric["example_dax_query"]
+            .as_str()
+            .unwrap()
+            .starts_with("EVALUATE "));
+        assert!(fabric.get("question").is_none());
+        for field in [
+            "fabric_rls_applied",
+            "ols_hidden_columns",
+            "min_cohort_size_in_result",
+            "lean4_invariant_enforced",
+        ] {
+            assert_eq!(
+                fabric["privacy_governance"].get(field),
+                Some(&serde_json::Value::Null)
+            );
+        }
 
         // 5. Verify RBAC role header (x-operator-role) dynamically changes PII projection across all 5 roles
         for (role_hdr, expected_mode, expect_b, expect_a) in [
