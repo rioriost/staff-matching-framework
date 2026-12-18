@@ -681,7 +681,7 @@ paths:
     post:
       operationId: solveGlobalMatching
       summary: Compute assignments without persisting placements
-      description: Production validates the signed Bearer token, tenant and principal UUIDs, and allocation role before connecting to PostgreSQL to check active shared-RLS membership. If supplied, operator_id must match the signed principal. When delta_job_id is supplied, only its connected component is solved.
+      description: Production validates the signed Bearer token, tenant and principal UUIDs, and allocation role before connecting to PostgreSQL to check active shared-RLS membership. If supplied, operator_id must match the signed principal. When delta_job_id is supplied, only its connected component is solved. Each production BFF instance admits one allocation at a time, including database loading and solving, with no request queue.
       security:
         - signedPrincipal: []
       requestBody:
@@ -706,7 +706,22 @@ paths:
         "422":
           description: Production graph exceeds 1000 open orders or 25000 eligible edges
         "503":
-          description: Production database unavailable
+          description: The production allocation slot is busy, or the database operation is unavailable.
+          headers:
+            Retry-After:
+              description: Present only for ALLOCATION_BUSY; wait at least this many seconds before retrying.
+              schema:
+                type: integer
+                example: 1
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [ALLOCATION_BUSY, DATABASE_UNAVAILABLE]
   /api/v1/tenants/{tenant_id}/evaluations:
     post:
       operationId: submitOperatorEvaluation

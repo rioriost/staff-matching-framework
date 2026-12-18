@@ -1,10 +1,10 @@
 use crate::{auth::AuthenticatedPrincipal, readyz_handler, AppState};
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header::RETRY_AFTER, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,7 +12,8 @@ use staff_matching_domain::AppRole;
 use staff_matching_solver::{
     decompose_bipartite_graph, solve_via_min_cost_max_flow, BipartiteCandidateEdge,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::Semaphore;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
@@ -27,7 +28,10 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/staff", get(staff))
         .route("/api/v1/staff/{id}", get(staff_member))
-        .route("/api/v1/matching/global-mcmf", post(allocate))
+        .route(
+            "/api/v1/matching/global-mcmf",
+            post(allocate).layer(Extension(Arc::new(Semaphore::new(1)))),
+        )
 }
 
 struct RequestError(StatusCode, &'static str);
@@ -255,6 +259,7 @@ struct AllocationRequest {
 
 async fn allocate(
     State(state): State<AppState>,
+    Extension(allocation_slot): Extension<Arc<Semaphore>>,
     headers: HeaderMap,
     Json(req): Json<AllocationRequest>,
 ) -> ApiResult {
@@ -270,6 +275,14 @@ async fn allocate(
     {
         return Err(forbidden());
     }
+    let permit = allocation_slot.try_acquire_owned().map_err(|_| {
+        let mut response =
+            RequestError(StatusCode::SERVICE_UNAVAILABLE, "ALLOCATION_BUSY").into_response();
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+        response
+    })?;
 
     let tenant = principal.tenant;
     let operator = principal.user;
@@ -288,6 +301,8 @@ async fn allocate(
         .map_err(unavailable)??;
 
     let result = tokio::task::spawn_blocking(move || {
+        // A dropped request does not stop a running blocking task.
+        let _permit = permit;
         let components = decompose_bipartite_graph(people.len(), &job_caps, &edges);
         let mut assignments = Vec::new();
         let mut solved_components = 0;

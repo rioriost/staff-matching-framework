@@ -3731,6 +3731,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn production_allocation_rejects_overlap_without_blocking_reads() {
+        use std::time::Duration;
+        use tokio::{net::TcpListener, time::timeout};
+
+        const DEADLINE: Duration = Duration::from_secs(3);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = build_app(
+            AppState::new_production(
+                HorizonDbRepository::with_connection_config(
+                    Some(format!("host=127.0.0.1 port={port} user=fixture")),
+                    "require",
+                ),
+                FIXTURE_SIGNING_SECRET,
+            )
+            .unwrap(),
+        );
+        let accept = || async {
+            timeout(DEADLINE, listener.accept())
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+        };
+
+        let first = tokio::spawn(
+            app.clone()
+                .oneshot(production_fixture_allocation(FIXTURE_OPERATOR)),
+        );
+        let _stalled_db = accept().await;
+
+        let mut delta = production_fixture_allocation(FIXTURE_OVERSIZED_OPERATOR);
+        *delta.body_mut() =
+            Body::from(r#"{"delta_job_id":"cccccccc-0001-0001-0001-000000000001"}"#);
+        let busy = tokio::select! {
+            biased;
+            connection = listener.accept() => {
+                panic!("overlapping allocation reached PostgreSQL: {connection:?}");
+            }
+            response = timeout(DEADLINE, app.clone().oneshot(delta)) => response.unwrap().unwrap(),
+        };
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(busy.headers()[axum::http::header::RETRY_AFTER], "1");
+        let body = to_bytes(busy.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "ALLOCATION_BUSY"})
+        );
+
+        let mut anonymous = production_fixture_allocation(FIXTURE_OPERATOR);
+        anonymous.headers_mut().remove("authorization");
+        let response = app.clone().oneshot(anonymous).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let job_read = tokio::spawn(
+            app.clone().oneshot(
+                Request::get("/api/v1/jobs")
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", production_fixture_token(FIXTURE_OPERATOR)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        );
+        drop(accept().await);
+        let response = timeout(DEADLINE, job_read).await.unwrap().unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response
+            .headers()
+            .contains_key(axum::http::header::RETRY_AFTER));
+
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let retry = tokio::spawn(app.oneshot(production_fixture_allocation(FIXTURE_OPERATOR)));
+        drop(accept().await);
+        let response = timeout(DEADLINE, retry).await.unwrap().unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "DATABASE_UNAVAILABLE"})
+        );
+    }
+
+    #[tokio::test]
     async fn production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness() {
         const SECRET: &str = "test-only-principal-signing-secret-1234";
         assert!(
