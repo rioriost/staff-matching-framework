@@ -254,6 +254,12 @@ function makeEl(id) {
       if (id === "proposals-container") {
         makeProposalCardMocks(el);
       }
+      if (id === "introductions-list") {
+        el._introActions = Array.from(htmlValue.matchAll(/data-intro="([^"]+)" data-action="([^"]+)"/g),
+          ([, intro, action]) => Object.assign(makeEl(action), {
+            getAttribute: (attr) => attr === "data-intro" ? intro : action,
+          }));
+      }
       if (id === "candidate-deepdive-header" || id === "staff-pii-list") {
         for (const childId of revealOutputIds) elements.delete(childId);
         revealOutputIds = Array.from(htmlValue.matchAll(/<div id="(deepdive-pii-audit-msg|pii-box-[^"]+)"/g), (match) => match[1]);
@@ -290,6 +296,7 @@ function makeEl(id) {
         if (sel === ".fb-btn") return el._mockCards.flatMap((c) => c.fbBtns);
         if (sel === ".btn-inspect-cand" || sel === ".btn-pin-cand") return [];
       }
+      if (id === "introductions-list" && sel === ".btn-intro-action") return el._introActions || [];
       if ((id === "staff-pii-list" && sel === ".btn-reveal-pii")
           || (id === "candidate-deepdive-header" && sel === ".btn-deepdive-reveal")) {
         return [el._revealButton ??= makeEl("reveal-button")];
@@ -483,6 +490,17 @@ let hdbWireStatus = "DEMO_IN_MEMORY_MODE";
 let hdbArchitectureUnavailable = false;
 let fabricResponseUnavailable = false;
 let copilotExampleFailure = null;
+let introductionFailure = null;
+const mockIntroduction = {
+  intro_id: "intro-5001",
+  job_id: "job-3001",
+  staff_masked_name: "高* 健太",
+  job_title: mockJob.title,
+  business_type: "dispatch",
+  status: "shortlisted",
+  candidate_consent: false,
+  note: "選定済",
+};
 const copilotButtons = ["query_parse", "proposal_explain", "scout_draft", "onboarding_guide"]
   .map((mode) => Object.assign(makeEl(mode), { getAttribute: () => mode }));
 const bodyClassSet = new Set();
@@ -765,20 +783,29 @@ const sandbox = {
           }),
         ],
       };
+    } else if (url === "/api/v1/introductions/intro-5001/action") {
+      if (introductionFailure === "network") throw new TypeError("Failed to fetch");
+      if (introductionFailure === "http") {
+        return { status: 503, json: async () => ({ error: "UNAVAILABLE" }) };
+      }
+      if (introductionFailure === "conflict") {
+        return { status: 409, json: async () => ({ error: "INTRODUCTION_TRANSITION_CONFLICT" }) };
+      }
+      const { action } = JSON.parse(options.body);
+      if (action === "propose_interview") {
+        return {
+          status: 400,
+          json: async () => ({
+            error: "PRIOR_INTERVIEW_REQUIRES_PLACEMENT",
+            message: "紹介予定派遣のみです",
+          }),
+        };
+      }
+      mockIntroduction.status = { request_consent: "requested", record_consent: "consented", confirm_placement: "placed" }[action];
+      if (action === "record_consent") mockIntroduction.candidate_consent = true;
+      payload = { introduction: { ...mockIntroduction } };
     } else if (url.startsWith("/api/v1/introductions")) {
-      payload = {
-        introductions: [
-          {
-            intro_id: "intro-5001",
-            job_id: "job-3001",
-            staff_masked_name: "高* 健太",
-            job_title: mockJob.title,
-            business_type: "dispatch",
-            status: "shortlisted",
-            note: "選定済",
-          },
-        ],
-      };
+      payload = { introductions: [{ ...mockIntroduction }] };
     } else if (url.startsWith("/api/v1/audit/chain")) {
       const tenantId = options.headers?.["x-tenant-id"];
       if (auditResponseGate?.tenantId === tenantId) await auditResponseGate.promise;
@@ -1465,6 +1492,46 @@ evidenceResponseGate = null;
 if (evidenceNote.value !== "新しいテナントのメモ" || statusToast.textContent !== newScopeToast
     || evidenceList.innerHTML !== newScopeEvidence) {
   throw new Error("A late evidence receipt must not change another tenant's form, status, or evidence list");
+}
+
+const introductionsPanel = elements.get("introductions-list");
+const introductionButton = (action) => introductionsPanel.querySelectorAll(".btn-intro-action")
+  .find((btn) => btn.getAttribute("data-action") === action);
+const clickIntroduction = (action) => {
+  const btn = introductionButton(action);
+  if (!btn) throw new Error(`Missing introduction action: ${action}`);
+  return btn._on_click({ currentTarget: btn });
+};
+if (introductionButton("confirm_placement") || introductionButton("record_consent")) {
+  throw new Error("The shortlist must not expose consent recording or placement before a consent request");
+}
+await clickIntroduction("propose_interview");
+if (!statusToast.textContent.includes("事前面談の制限: 紹介予定派遣のみです")) {
+  throw new Error("The standard dispatch restriction must report the specific prior interview denial");
+}
+for (const [failure, expectedMessage] of [
+  ["network", "更新を確認できませんでした"],
+  ["http", "更新を確認できませんでした"],
+  ["conflict", "INTRODUCTION_TRANSITION_CONFLICT"],
+]) {
+  introductionFailure = failure;
+  await clickIntroduction("request_consent");
+  if (!statusToast.textContent.includes(expectedMessage) || statusToast.textContent.includes("事前面談の制限")
+      || !introductionButton("request_consent") || introductionButton("confirm_placement")) {
+    throw new Error(`${failure} must not report a legal restriction or advance the shortlist`);
+  }
+}
+introductionFailure = null;
+await clickIntroduction("request_consent");
+if (introductionButton("confirm_placement")) {
+  throw new Error("A consent request alone must not expose placement confirmation");
+}
+await clickIntroduction("record_consent");
+await clickIntroduction("confirm_placement");
+if (!statusToast.textContent.includes("就業決定を記録済（デモ）")
+    || !introductionsPanel.innerHTML.includes("就業決定を記録済（デモ）")
+    || /明示書発行済|btn-intro-action/.test(introductionsPanel.innerHTML)) {
+  throw new Error("Placement confirmation must render an inert demo record, not claim document issuance");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

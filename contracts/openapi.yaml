@@ -388,7 +388,12 @@ paths:
   /api/v1/introductions/{intro_id}/action:
     post:
       operationId: advanceIntroductionLifecycle
-      summary: Advance introduction lifecycle state (propose_interview with Article 26 Clause 6 guardrail, confirm_assignment, cancel)
+      summary: Record an introduction transition (demo only)
+      description: >
+        Record a consent request before recording consent. Interview scheduling requires recorded consent
+        and a placement-intended dispatch. Placement confirmation requires recorded consent.
+        Placed and cancelled records are terminal. This endpoint does not notify candidates,
+        verify their consent, or issue employment documents.
       parameters:
         - name: intro_id
           in: path
@@ -401,6 +406,11 @@ paths:
           application/json:
             schema:
               type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [request_consent, record_consent, propose_interview, confirm_placement, confirm_assignment, cancel]
       responses:
         "200":
           description: Updated introduction lifecycle record
@@ -409,7 +419,13 @@ paths:
               schema:
                 type: object
         "400":
-          description: Blocked by Worker Dispatch Act Article 26 Clause 6 (prohibition of prior client interviews for standard dispatch)
+          description: Prior client interview is only available to placement-intended dispatch (PRIOR_INTERVIEW_REQUIRES_PLACEMENT)
+        "404":
+          description: No introduction with this ID in the caller's demo tenant
+        "409":
+          description: The record's current status or consent does not allow this transition (INTRODUCTION_TRANSITION_CONFLICT)
+        "422":
+          description: Missing or unsupported action
   /api/v1/tenants/{tenant_id}/match:
     post:
       operationId: runGlobalMatching

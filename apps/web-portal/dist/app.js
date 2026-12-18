@@ -212,11 +212,11 @@ function formatIntroStatusJa(intro) {
   if (intro.status_label_ja) return intro.status_label_ja;
   const map = {
     shortlisted: "候補選定済（同意確認待ち）",
-    requested: "本人同意依頼中",
-    consented: "本人応募同意済",
-    interview_scheduled: "紹介予定派遣・事前面談調整済",
-    placed: "就業決定・34条明示書発行済",
-    assigned: "就業決定・34条明示書発行済",
+    requested: "同意依頼を記録済",
+    consented: "本人同意を記録済",
+    interview_scheduled: "事前面談日程を記録済",
+    placed: "就業決定を記録済（デモ）",
+    assigned: "就業決定を記録済（デモ）",
     cancelled: "辞退・見送り",
   };
   return map[intro.status] || intro.status || "進行中";
@@ -1711,8 +1711,11 @@ async function renderCandidateDeepDive(job, staffId) {
   }
 
   // Render Dispatch / Placement Lifecycle Records for this job
-  const intros = (introRes.data.introductions || []).filter((i) => i.job_id === job.job_id);
-  renderIntroductionsList(job, intros);
+  if (introRes.status !== 200 || !Array.isArray(introRes.data?.introductions)) {
+    document.getElementById("introductions-list").textContent = "紹介手続の一覧を取得できませんでした";
+  } else {
+    renderIntroductionsList(job, introRes.data.introductions.filter((i) => i.job_id === job.job_id));
+  }
 }
 
 function renderCandidateEvidence(records) {
@@ -1807,6 +1810,28 @@ function renderCommuteMapSvg(commute) {
   `;
 }
 
+function renderIntroductionActions(intro) {
+  const { status, business_type: businessType, candidate_consent: consent } = intro;
+  if (!["shortlisted", "requested", "consented", "interview_scheduled"].includes(status)) return "";
+  const actions = [];
+  if (status === "shortlisted") actions.push(["request_consent", "同意依頼を記録", "btn-secondary"]);
+  if (status === "requested") actions.push(["record_consent", "本人同意を記録", "btn-secondary"]);
+  if (businessType === "dispatch") {
+    actions.push(["propose_interview", "事前面談の制限を確認", "btn-secondary"]);
+  } else if (businessType === "placement" && status === "consented" && consent) {
+    actions.push(["propose_interview", "事前面談日程を記録", "btn-secondary"]);
+  }
+  if ((status === "consented" || status === "interview_scheduled") && consent) {
+    actions.push(["confirm_placement", "就業決定を記録（デモ）", "btn-accept"]);
+  }
+  actions.push(["cancel", "辞退・見送り", "btn-reject"]);
+  return actions.map(([action, label, style]) => `
+    <button type="button" class="btn ${style} btn-intro-action" data-intro="${escapeHtml(intro.intro_id)}" data-action="${action}">
+      ${label}
+    </button>
+  `).join("");
+}
+
 function renderIntroductionsList(job, intros) {
   const container = document.getElementById("introductions-list");
   if (!container) return;
@@ -1825,46 +1850,60 @@ function renderIntroductionsList(job, intros) {
           : "background:#dbeafe;color:#1e40af";
       const statusLabel = formatIntroStatusJa(intro);
       return `
-        <div class="mini-card" data-intro-id="${intro.intro_id}">
+        <div class="mini-card" data-intro-id="${escapeHtml(intro.intro_id)}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <strong>${intro.staff_masked_name} × ${intro.job_title}</strong>
-            <span class="badge" style="${statusColor}">${statusLabel}</span>
+            <strong>${escapeHtml(intro.staff_masked_name)} × ${escapeHtml(intro.job_title)}</strong>
+            <span class="badge" style="${statusColor}">${escapeHtml(statusLabel)}</span>
           </div>
-          <div style="font-size:12px;color:#475569;margin-top:3px">${intro.note}</div>
+          <div style="font-size:12px;color:#475569;margin-top:3px">${escapeHtml(intro.note)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-            <button type="button" class="btn btn-secondary btn-intro-action" data-intro="${intro.intro_id}" data-action="propose_interview">
-              🗓️ 事前面談設定 ${intro.business_type === "dispatch" ? "(通常派遣は法規制検証)" : "(紹介予定派遣)"}
-            </button>
-            <button type="button" class="btn btn-accept btn-intro-action" data-intro="${intro.intro_id}" data-action="confirm_placement">
-              ✅ 就業決定・34条明示書発行
-            </button>
-            <button type="button" class="btn btn-reject btn-intro-action" data-intro="${intro.intro_id}" data-action="cancel">
-              辞退・見送り
-            </button>
+            ${renderIntroductionActions(intro)}
           </div>
         </div>
       `;
     })
     .join("");
 
-  const isCurrent = captureOperatorView();
+  const isCurrentView = captureOperatorView();
+  const isCurrent = () => isCurrentView() && state.selectedJobId === job.job_id;
   container.querySelectorAll(".btn-intro-action").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
-      if (!isCurrent() || state.selectedJobId !== job.job_id) return;
+      if (!isCurrent()) return;
       const introId = ev.currentTarget.getAttribute("data-intro");
       const action = ev.currentTarget.getAttribute("data-action");
-      const res = await apiFetch(`/api/v1/introductions/${encodeURIComponent(introId)}/action`, {
-        method: "POST",
-        body: JSON.stringify({ action }),
-      });
-      if (!isCurrent() || state.selectedJobId !== job.job_id) return;
-      if (res.status === 200) {
-        setToast(`ライフサイクル更新完了: ${formatIntroStatusJa(res.data.introduction)}`);
-      } else {
-        setToast(`⛔ 法令ガードレール発動: ${res.data.message || res.data.error}`);
+      const unconfirmed = "⚠️ 紹介ステータスの更新を確認できませんでした。再操作の前に記録を確認してください。";
+      let res;
+      try {
+        res = await apiFetch(`/api/v1/introductions/${encodeURIComponent(introId)}/action`, {
+          method: "POST",
+          body: JSON.stringify({ action }),
+        });
+      } catch {
+        if (isCurrent()) setToast(unconfirmed);
+        return;
       }
+      if (!isCurrent()) return;
+      if (res.status === 400 && res.data?.error === "PRIOR_INTERVIEW_REQUIRES_PLACEMENT") {
+        setToast(`⛔ 事前面談の制限: ${res.data.message}`);
+        return;
+      }
+      if (res.status >= 400 && res.status < 500) {
+        setToast(`⛔ 紹介ステータスを変更できませんでした (${res.data?.message || res.data?.error || res.status})`);
+        return;
+      }
+      const updated = res.data?.introduction;
+      if (res.status !== 200 || updated?.intro_id !== introId || updated.job_id !== job.job_id
+          || typeof updated.status !== "string") {
+        setToast(unconfirmed);
+        return;
+      }
+      setToast(`紹介ステータスを更新しました: ${formatIntroStatusJa(updated)}`);
       if (state.selectedJob && state.selectedCandidateStaffId) {
-        await renderCandidateDeepDive(state.selectedJob, state.selectedCandidateStaffId);
+        try {
+          await renderCandidateDeepDive(state.selectedJob, state.selectedCandidateStaffId);
+        } catch {
+          if (isCurrent()) setToast("⚠️ 紹介ステータスは更新しましたが、一覧を再取得できませんでした。");
+        }
       }
     });
   });

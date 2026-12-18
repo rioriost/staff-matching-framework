@@ -1735,13 +1735,24 @@ async fn create_introduction_handler(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AdvanceIntroductionRequest {
-    pub action: String,
-    pub proposed_slots: Option<Vec<String>>,
-    pub confirmed_slot: Option<String>,
-    pub agreed_hourly_pay_yen: Option<i32>,
-    pub agreed_start_date: Option<String>,
-    pub note: Option<String>,
+#[serde(rename_all = "snake_case")]
+enum IntroductionAction {
+    RequestConsent,
+    RecordConsent,
+    ProposeInterview,
+    #[serde(alias = "confirm_assignment")]
+    ConfirmPlacement,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdvanceIntroductionRequest {
+    action: IntroductionAction,
+    proposed_slots: Option<Vec<String>>,
+    confirmed_slot: Option<String>,
+    agreed_hourly_pay_yen: Option<i32>,
+    agreed_start_date: Option<String>,
+    note: Option<String>,
 }
 
 async fn advance_introduction_handler(
@@ -1764,32 +1775,60 @@ async fn advance_introduction_handler(
             .into_response());
     };
 
-    match req.action.as_str() {
-        "request_consent" => {
-            intro.status = "requested".into();
-            intro.note = req.note.unwrap_or_else(|| {
-                "候補者へ案件詳細・労働条件明示書を送付し、紹介同意を依頼".into()
-            });
+    if matches!(req.action, IntroductionAction::ProposeInterview)
+        && intro.business_type != "placement"
+    {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "PRIOR_INTERVIEW_REQUIRES_PLACEMENT",
+                "message": "通常派遣では派遣先による事前面接・選考は設定できません。このデモで面談日程を記録できるのは紹介予定派遣のみです。"
+            })),
+        )
+            .into_response());
+    }
+
+    let allowed = match req.action {
+        IntroductionAction::RequestConsent => intro.status == "shortlisted",
+        IntroductionAction::RecordConsent => intro.status == "requested",
+        IntroductionAction::ProposeInterview => {
+            intro.status == "consented" && intro.candidate_consent
         }
-        "record_consent" => {
+        IntroductionAction::ConfirmPlacement => {
+            matches!(intro.status.as_str(), "consented" | "interview_scheduled")
+                && intro.candidate_consent
+        }
+        IntroductionAction::Cancel => matches!(
+            intro.status.as_str(),
+            "shortlisted" | "requested" | "consented" | "interview_scheduled"
+        ),
+    };
+    if !allowed {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "INTRODUCTION_TRANSITION_CONFLICT",
+                "message": "現在の紹介ステータスまたは同意の記録では、この操作はできません。"
+            })),
+        )
+            .into_response());
+    }
+
+    match req.action {
+        IntroductionAction::RequestConsent => {
+            intro.status = "requested".into();
+            intro.note = req
+                .note
+                .unwrap_or_else(|| "本人同意の依頼を記録（デモ・通知なし）".into());
+        }
+        IntroductionAction::RecordConsent => {
             intro.status = "consented".into();
             intro.candidate_consent = true;
             intro.note = req
                 .note
-                .unwrap_or_else(|| "候補者本人より紹介・就業条件への同意を取得完了".into());
+                .unwrap_or_else(|| "オペレーターが本人同意を記録（デモ）".into());
         }
-        "propose_interview" => {
-            if intro.business_type == "dispatch" {
-                let msg = "労働者派遣法第26条第6項により、通常派遣（dispatch）では派遣先による事前面接・選考は禁止されています。紹介予定派遣（placement）案件のみ選考日程調整が可能です。";
-                return Ok((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": msg,
-                        "message": msg
-                    })),
-                )
-                    .into_response());
-            }
+        IntroductionAction::ProposeInterview => {
             intro.status = "interview_scheduled".into();
             intro.proposed_slots = req.proposed_slots.unwrap_or_else(|| {
                 vec![
@@ -1802,9 +1841,9 @@ async fn advance_introduction_handler(
                 .or_else(|| intro.proposed_slots.first().cloned());
             intro.note = req
                 .note
-                .unwrap_or_else(|| "紹介予定派遣の選考面談日程を設定".into());
+                .unwrap_or_else(|| "紹介予定派遣の面談日程を記録（デモ・通知なし）".into());
         }
-        "confirm_placement" | "confirm_assignment" => {
+        IntroductionAction::ConfirmPlacement => {
             intro.status = "placed".into();
             if let Some(pay) = req.agreed_hourly_pay_yen {
                 intro.agreed_hourly_pay_yen = Some(pay);
@@ -1814,15 +1853,14 @@ async fn advance_introduction_handler(
             }
             intro.note = req
                 .note
-                .unwrap_or_else(|| "就業条件明示・個別契約締結・配置確定".into());
+                .unwrap_or_else(|| "就業決定を記録（デモ・明示書発行なし）".into());
         }
-        "cancel" => {
+        IntroductionAction::Cancel => {
             intro.status = "cancelled".into();
             intro.note = req
                 .note
                 .unwrap_or_else(|| "辞退または見送りによりクローズ".into());
         }
-        _ => {}
     }
     intro.updated_at = "2026-04-15T13:30:00Z".into();
     let updated = intro.clone();
@@ -2546,6 +2584,108 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deletion.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn introductions_require_recorded_consent_and_do_not_reopen_terminal_records() {
+        let state = AppState::new_seeded();
+        let app = build_app(state.clone());
+        let post = |path: String, body: serde_json::Value| {
+            app.clone().oneshot(
+                Request::post(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let create = |job_id: &str| {
+            let response = post(
+                "/api/v1/introductions".into(),
+                serde_json::json!({ "job_id": job_id, "staff_id": "stf-1001" }),
+            );
+            async move {
+                let response = response.await.unwrap();
+                assert_eq!(response.status(), StatusCode::CREATED);
+                let body = to_bytes(response.into_body(), 65536).await.unwrap();
+                let receipt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                receipt["introduction"]["intro_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        let dispatch_id = create("job-3001").await;
+        let placement_id = create("job-3003").await;
+        let (dispatch_id, placement_id) = (dispatch_id.as_str(), placement_id.as_str());
+        let action = |id: &str, action: &str| {
+            post(
+                format!("/api/v1/introductions/{id}/action"),
+                serde_json::json!({ "action": action }),
+            )
+        };
+        let snapshot = |id: &str| {
+            serde_json::to_value(
+                state
+                    .introductions
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .find(|record| record.intro_id == id)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        for (id, command, status) in [
+            (
+                dispatch_id,
+                "unsupported_action",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (dispatch_id, "record_consent", StatusCode::CONFLICT),
+            (dispatch_id, "confirm_placement", StatusCode::CONFLICT),
+            (dispatch_id, "propose_interview", StatusCode::BAD_REQUEST),
+            (placement_id, "propose_interview", StatusCode::CONFLICT),
+        ] {
+            let before = snapshot(id);
+            let response = action(id, command).await.unwrap();
+            assert_eq!(response.status(), status, "{command}");
+            if status == StatusCode::BAD_REQUEST {
+                let body = to_bytes(response.into_body(), 65536).await.unwrap();
+                let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error["error"], "PRIOR_INTERVIEW_REQUIRES_PLACEMENT");
+            }
+            assert_eq!(snapshot(id), before, "{command} changed a rejected record");
+        }
+        for (id, command, status, consent) in [
+            (dispatch_id, "request_consent", "requested", false),
+            (dispatch_id, "record_consent", "consented", true),
+            (dispatch_id, "confirm_assignment", "placed", true),
+            (placement_id, "request_consent", "requested", false),
+            (placement_id, "record_consent", "consented", true),
+            (
+                placement_id,
+                "propose_interview",
+                "interview_scheduled",
+                true,
+            ),
+            (placement_id, "cancel", "cancelled", true),
+        ] {
+            let response = action(id, command).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{command}");
+            let body = to_bytes(response.into_body(), 65536).await.unwrap();
+            let receipt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(receipt["introduction"], snapshot(id));
+            assert_eq!(receipt["introduction"]["status"], status);
+            assert_eq!(receipt["introduction"]["candidate_consent"], consent);
+        }
+        for (id, command) in [(dispatch_id, "cancel"), (placement_id, "request_consent")] {
+            let before = snapshot(id);
+            assert_eq!(
+                action(id, command).await.unwrap().status(),
+                StatusCode::CONFLICT
+            );
+            assert_eq!(snapshot(id), before);
+        }
     }
 
     #[tokio::test]
