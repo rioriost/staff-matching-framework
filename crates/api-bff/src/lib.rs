@@ -776,7 +776,7 @@ pub struct AddStaffEvidenceRequest {
     pub kind: String,
     pub source: Option<String>,
     pub verification: Option<String>,
-    pub observed_on: Option<String>,
+    pub observed_on: Option<chrono::NaiveDate>,
     pub note: String,
     pub url: Option<String>,
     pub operator_id: Option<String>,
@@ -789,6 +789,34 @@ async fn add_staff_evidence_handler(
     Json(req): Json<AddStaffEvidenceRequest>,
 ) -> Result<Response, AuthError> {
     let principal = state.authenticate(&headers, req.tenant_id.as_deref())?;
+    if !matches!(principal.role, AppRole::Operator | AppRole::BranchManager)
+        || req
+            .operator_id
+            .as_ref()
+            .is_some_and(|id| id != &principal.principal_id)
+    {
+        return Err(AuthError::InsufficientRole);
+    }
+    if req
+        .verification
+        .as_deref()
+        .is_some_and(|status| status != "unverified")
+    {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "EVIDENCE_VERIFICATION_NOT_SUPPORTED" })),
+        )
+            .into_response());
+    }
+    let kind = req.kind.trim();
+    let note = req.note.trim();
+    if kind.is_empty() || note.is_empty() {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "EVIDENCE_DETAILS_REQUIRED" })),
+        )
+            .into_response());
+    }
     let caller_tenant = principal.tenant_id;
     let mut staff_guard = state.staff.write().expect("staff write lock");
     let Some(staff) = staff_guard
@@ -806,16 +834,20 @@ async fn add_staff_evidence_handler(
         id: format!("ev-{}-{}", staff_id, staff.evidence_items.len() + 1),
         tenant_id: caller_tenant,
         staff_id: staff_id.clone(),
-        kind: req.kind,
+        kind: kind.to_string(),
         source: req
             .source
-            .unwrap_or_else(|| "authorized_reference".to_string()),
-        verification: req.verification.unwrap_or_else(|| "verified".to_string()),
-        observed_on: req.observed_on.unwrap_or_else(|| "2026-04-15".to_string()),
-        note: req.note,
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unspecified")
+            .to_string(),
+        verification: "unverified".into(),
+        observed_on: req.observed_on.map(|date| date.to_string()),
+        note: note.to_string(),
         url: req.url,
-        recorded_by: req.operator_id.unwrap_or(principal.principal_id),
-        created_at: "2026-04-15T12:00:00Z".into(),
+        recorded_by: principal.principal_id,
+        created_at: chrono::Utc::now().to_rfc3339(),
     };
     staff.evidence_items.insert(0, record.clone());
     let items = staff.evidence_items.clone();
@@ -2546,6 +2578,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_evidence_records_are_not_verified_or_attributed_by_the_caller() {
+        let state = AppState::new_seeded();
+        let app = build_app(state.clone());
+        let records = || {
+            state
+                .staff
+                .read()
+                .unwrap()
+                .iter()
+                .find(|staff| staff.staff_id == "stf-1001")
+                .unwrap()
+                .evidence_items
+                .len()
+        };
+        let post = |role: &str, body: serde_json::Value| {
+            app.clone().oneshot(
+                Request::post("/api/v1/staff/stf-1001/evidence")
+                    .header("content-type", "application/json")
+                    .header("x-operator-id", "op-b")
+                    .header("x-operator-role", role)
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let initial_count = records();
+        let started = chrono::Utc::now();
+        let saved = post(
+            "Operator",
+            serde_json::json!({"kind": "work_fact", "note": "作業記録の申告"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), StatusCode::CREATED);
+        let bytes = to_bytes(saved.into_body(), 65536).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let added = &payload["added"];
+        assert_eq!(added["verification"], "unverified");
+        assert_eq!(added["source"], "unspecified");
+        assert!(added["observed_on"].is_null());
+        assert_eq!(added["recorded_by"], "op-b");
+        let created_at =
+            chrono::DateTime::parse_from_rfc3339(added["created_at"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        assert!(created_at >= started && created_at <= chrono::Utc::now());
+        assert_eq!(payload["evidence_items"][0], *added);
+
+        for (role, extra, status) in [
+            (
+                "Operator",
+                serde_json::json!({"verification": "verified"}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "Operator",
+                serde_json::json!({"operator_id": "op-a"}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "FabricAnalyticsReader",
+                serde_json::json!({}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "Operator",
+                serde_json::json!({"observed_on": "2026-02-30"}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "Operator",
+                serde_json::json!({"note": " \n "}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let mut body = serde_json::json!({"kind": "work_fact", "note": "作業記録の申告"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(post(role, body).await.unwrap().status(), status);
+            assert_eq!(records(), initial_count + 1);
+        }
+
+        let dated = post(
+            "BranchManager",
+            serde_json::json!({
+                "kind": "work_fact", "note": "日付付き作業メモ",
+                "source": "authorized_reference", "observed_on": "2026-03-26",
+                "verification": "unverified", "operator_id": "op-b"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dated.status(), StatusCode::CREATED);
+        let bytes = to_bytes(dated.into_body(), 65536).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["added"]["observed_on"], "2026-03-26");
+        assert_eq!(payload["added"]["source"], "authorized_reference");
+        assert_eq!(payload["added"]["verification"], "unverified");
+    }
+
+    #[tokio::test]
     async fn demo_operator_directory_stays_in_the_selected_tenant() {
         let app = build_app(AppState::new_seeded());
         let get_directory = |query: &str| {
@@ -3308,7 +3441,7 @@ mod tests {
                     .uri("/api/v1/staff/stf-1001/evidence")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"kind":"work_fact","source":"authorized_reference","verification":"verified","note":"決済基盤での追加実績を確認"}"#,
+                        r#"{"kind":"work_fact","source":"authorized_reference","note":"決済基盤での追加実績を確認"}"#,
                     ))
                     .unwrap(),
             )

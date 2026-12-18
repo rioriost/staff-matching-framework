@@ -169,11 +169,11 @@ pub struct StaffEvidenceRecord {
     pub staff_id: String,
     /// `"portfolio"` | `"professional_profile"` | `"work_fact"`
     pub kind: String,
-    /// `"candidate_provided"` | `"authorized_reference"`
+    /// Reported source, such as `"candidate_provided"`, or `"unspecified"`.
     pub source: String,
     /// `"verified"` | `"unverified"`
     pub verification: String,
-    pub observed_on: String,
+    pub observed_on: Option<String>,
     pub note: String,
     pub url: Option<String>,
     pub recorded_by: String,

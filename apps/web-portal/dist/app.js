@@ -1768,16 +1768,20 @@ function renderCandidateEvidence(records) {
   const container = document.getElementById("candidate-evidence-list");
   if (!container) return;
   container.innerHTML = records.length === 0
-    ? `<div class="mini-card">客観エビデンスはまだ登録されていません。</div>`
-    : records.map((ev) => `
+    ? `<div class="mini-card">エビデンスメモはまだ登録されていません。</div>`
+    : records.map((ev) => {
+      const verified = ev.verification === "verified";
+      const source = ev.source === "unspecified" ? "未指定" : ev.source ?? "未指定";
+      return `
         <div class="mini-card">
           <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#475569">
-            <span><strong>[${escapeHtml(ev.kind)}]</strong> 出典: ${escapeHtml(ev.source)} (${escapeHtml(ev.observed_on)})</span>
-            <span style="color:#047857;font-weight:700">✔ ${escapeHtml(ev.verification)}</span>
+            <span><strong>[${escapeHtml(ev.kind)}]</strong> 申告出典: ${escapeHtml(source)} / 観察日: ${escapeHtml(ev.observed_on ?? "未指定")}</span>
+            <strong style="color:${verified ? "#047857" : "#475569"}">${verified ? "確認済み（デモ例）" : "未確認"}</strong>
           </div>
           <div style="margin-top:3px;font-weight:600;color:#0f172a">${escapeHtml(ev.note)}</div>
         </div>
-      `).join("");
+      `;
+    }).join("");
 }
 
 function renderCommuteMapSvg(commute) {
@@ -2530,7 +2534,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     const { selectedCandidateStaffId: staffId, selectedJobId: jobId } = state;
     if (!staffId || !jobId || state.selectedJob?.job_id !== jobId) {
-      setToast("客観エビデンスを追記する候補者を選択してください");
+      setToast("エビデンスメモを追記する候補者を選択してください");
       return;
     }
     const isCurrentView = captureOperatorView();
@@ -2544,21 +2548,21 @@ document.addEventListener("DOMContentLoaded", async () => {
     const originalNote = noteEl.value;
     const note = originalNote.trim();
     if (!note) {
-      setToast("客観エビデンスのメモを入力してください");
+      setToast("エビデンスメモを入力してください");
       return;
     }
 
     const key = `${state.currentTenantId}::${staffId}`;
-    setToast(`候補者 ${staffId} の客観エビデンスを保存中...`);
+    setToast(`候補者 ${staffId} のエビデンスメモを保存中...`);
     if (pendingEvidence.has(key)) return;
     pendingEvidence.add(key);
 
-    const unconfirmed = "⚠️ 客観エビデンスの保存を確認できませんでした。入力内容は保持しています。再送する前に記録を確認してください。";
+    const unconfirmed = "⚠️ エビデンスメモの保存を確認できませんでした。入力内容は保持しています。再送する前に記録を確認してください。";
     let response;
     try {
       response = await apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}/evidence`, {
         method: "POST",
-        body: JSON.stringify({ kind, source, verification: "verified", note }),
+        body: JSON.stringify({ kind, source, note }),
       });
     } catch {
       if (isCurrent()) setToast(unconfirmed);
@@ -2570,11 +2574,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const { status, data } = response;
     if (status >= 400 && status < 500) {
-      setToast(`⛔ 客観エビデンスを保存できませんでした (${data?.error || status})。入力内容は保持しています。`);
+      setToast(`⛔ エビデンスメモを保存できませんでした (${data?.error || status})。入力内容は保持しています。`);
       return;
     }
-    if (status !== 201 || data?.staff_id !== staffId || !data.added?.id
-        || !Array.isArray(data.evidence_items) || !data.evidence_items.some((item) => item?.id === data.added.id)) {
+    const added = data?.added;
+    if (status !== 201 || data?.staff_id !== staffId || !added?.id || added.verification !== "unverified"
+        || !Array.isArray(data.evidence_items)
+        || !data.evidence_items.some((item) => item?.id === added.id && item.verification === "unverified")) {
       setToast(unconfirmed);
       return;
     }
@@ -2582,7 +2588,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.evidenceWriteSeq += 1;
     renderCandidateEvidence(data.evidence_items);
     if (noteEl.value === originalNote && kindEl.value === kind && sourceEl.value === source) noteEl.value = "";
-    setToast(`候補者 ${staffId} に客観エビデンスを追記しました`);
+    setToast(`候補者 ${staffId} にエビデンスメモを未確認として追記しました`);
   });
 
   document.getElementById("btn-create-intro").addEventListener("click", async () => {

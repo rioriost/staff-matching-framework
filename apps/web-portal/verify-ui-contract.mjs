@@ -786,7 +786,14 @@ const sandbox = {
       if (evidenceFailure === "invalid receipt") {
         return { status: 201, json: async () => ({}) };
       }
-      const added = { ...lastEvidencePost, id: `evidence-${evidencePostCount}`, staff_id: staffId };
+      const added = {
+        ...lastEvidencePost, id: `evidence-${evidencePostCount}`, staff_id: staffId,
+        verification: evidenceFailure === "verified receipt" ? "verified" : "unverified",
+        observed_on: null,
+      };
+      if (evidenceFailure === "verified receipt") {
+        return { status: 201, json: async () => ({ staff_id: staffId, added, evidence_items: [added] }) };
+      }
       if (evidenceResponseGate) await evidenceResponseGate;
       const items = [added, ...(mockEvidence.get(evidenceKey) ?? mockStaffProfile.evidence_items)];
       mockEvidence.set(evidenceKey, items);
@@ -1613,10 +1620,14 @@ elements.get("evidence-kind-select").value = "work_fact";
 elements.get("evidence-source-select").value = "authorized_reference";
 evidenceNote.value = "  エビデンス追記テスト  ";
 const originalEvidence = evidenceList.innerHTML;
+if (!originalEvidence.includes("確認済み（デモ例）")) {
+  throw new Error("Existing verified evidence must be identified as a fixture, not as verification performed by the demo");
+}
 for (const [failure, expectedMessage] of [
   ["refused", "STAFF_NOT_FOUND"],
   ["network", "保存を確認できませんでした"],
   ["invalid receipt", "保存を確認できませんでした"],
+  ["verified receipt", "保存を確認できませんでした"],
 ]) {
   evidenceFailure = failure;
   await submitEvidence();
@@ -1627,10 +1638,12 @@ for (const [failure, expectedMessage] of [
 }
 evidenceFailure = null;
 await submitEvidence();
-if (evidenceNote.value !== "" || !statusToast.textContent.includes("追記しました")
+if (evidenceNote.value !== "" || !statusToast.textContent.includes("未確認として追記しました")
     || !evidenceList.innerHTML.includes("エビデンス追記テスト") || lastEvidencePost.staffId !== "stf-1001"
-    || lastEvidencePost.note !== "エビデンス追記テスト" || lastEvidencePost.source !== "authorized_reference") {
-  throw new Error("A confirmed evidence receipt must update the targeted staff's list and clear the submitted note");
+    || !evidenceList.innerHTML.includes("未確認") || !evidenceList.innerHTML.includes("観察日: 未指定")
+    || lastEvidencePost.note !== "エビデンス追記テスト" || lastEvidencePost.source !== "authorized_reference"
+    || Object.hasOwn(lastEvidencePost, "verification")) {
+  throw new Error("Only a confirmed unverified receipt may update the targeted staff's list and clear the draft");
 }
 
 evidenceNote.value = "職務範囲 <追加分>";

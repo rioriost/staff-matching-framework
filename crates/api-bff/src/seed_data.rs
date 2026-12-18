@@ -888,7 +888,7 @@ pub fn expand_realistic_staff_and_jobs(
                     kind: "work_fact".into(),
                     source: "authorized_reference".into(),
                     verification: "verified".into(),
-                    observed_on: "2026-03-15".into(),
+                    observed_on: Some("2026-03-15".into()),
                     note: format!(
                         "{}スキルチェックおよび資格「{}」確認済（6ヶ月定着実績 {:.0}%）",
                         s1,

@@ -329,6 +329,7 @@ paths:
     get:
       operationId: getStaffDetail
       summary: Get detailed masked staff profile with employment evaluations and evidence records
+      description: Demo staff details include evidence notes in staff.evidence_items.
       parameters:
         - name: staff_id
           in: path
@@ -343,25 +344,10 @@ paths:
               schema:
                 type: object
   /api/v1/staff/{staff_id}/evidence:
-    get:
-      operationId: listStaffEvidence
-      summary: List objective evidence records attached to a staff profile
-      parameters:
-        - name: staff_id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Staff evidence records
-          content:
-            application/json:
-              schema:
-                type: object
     post:
       operationId: addStaffEvidence
-      summary: Append an objective evidence record (skill verification, attendance record, work fact)
+      summary: Append an unverified evidence note to a demo staff profile
+      description: Only the demo Operator and BranchManager roles can append notes. The API does not verify claims or their reported sources and is not exposed in production.
       parameters:
         - name: staff_id
           in: path
@@ -374,13 +360,44 @@ paths:
           application/json:
             schema:
               type: object
+              required: [kind, note]
+              properties:
+                tenant_id: { type: string }
+                kind: { type: string, minLength: 1 }
+                note: { type: string, minLength: 1 }
+                source: { type: string, description: "Reported source; omitted or blank is recorded as unspecified." }
+                observed_on: { type: string, format: date }
+                operator_id: { type: string, description: "Optional assertion; must match the caller's demo operator ID." }
+                verification: { type: string, const: unverified, description: "Optional; verification cannot be set by the caller." }
+                url: { type: string }
       responses:
         "201":
-          description: Created evidence record
+          description: Unverified note with the caller as recorder and a server-generated creation timestamp
           content:
             application/json:
               schema:
                 type: object
+                required: [staff_id, added, evidence_items]
+                properties:
+                  staff_id: { type: string }
+                  added:
+                    type: object
+                    required: [id, verification, recorded_by, created_at, observed_on]
+                    properties:
+                      id: { type: string }
+                      verification: { type: string, const: unverified }
+                      recorded_by: { type: string }
+                      created_at: { type: string, format: date-time }
+                      observed_on: { type: [string, "null"], format: date }
+                  evidence_items:
+                    type: array
+                    items: { type: object }
+        "403":
+          description: Role cannot append notes or operator ID conflicts with the caller
+        "404":
+          description: Staff member not found in the caller's demo tenant
+        "422":
+          description: Invalid evidence details or an attempt to mark the note as verified
   /api/v1/introductions:
     get:
       operationId: listIntroductions
