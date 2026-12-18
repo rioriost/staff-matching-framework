@@ -312,12 +312,20 @@ async fn allocate(
     const MAX_EDGES: i64 = 25_000;
     for (branch, order_ids) in orders_by_branch {
         let limit = MAX_EDGES + 1 - edges.len() as i64;
+        // LIMIT 1 keeps the staff lookup lateral so the planner cannot rerun scoring per profile.
         let rows = tx
             .query(
                 "SELECT e.order_id, e.staff_id, e.score_bp, s.display_code, s.masked_name
-             FROM matching_core.verified_dispatch_edges($1, $2, $3, $4) e
-             JOIN matching_core.staff_profiles s ON s.staff_id = e.staff_id AND s.tenant_id = $1
-             ORDER BY e.order_id, e.staff_id LIMIT $5",
+             FROM (
+                 SELECT order_id, staff_id, score_bp
+                 FROM matching_core.verified_dispatch_edges($1, $2, $3, $4)
+                 ORDER BY order_id, staff_id LIMIT $5
+             ) e
+             CROSS JOIN LATERAL (
+                 SELECT display_code, masked_name FROM matching_core.staff_profiles
+                 WHERE tenant_id = $1 AND staff_id = e.staff_id LIMIT 1
+             ) s
+             ORDER BY e.order_id, e.staff_id",
                 &[&tenant, &branch, &operator, &order_ids, &limit],
             )
             .await

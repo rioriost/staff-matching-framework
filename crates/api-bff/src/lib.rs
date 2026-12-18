@@ -2054,34 +2054,38 @@ mod tests {
     use tower::ServiceExt;
 
     const FIXTURE_TENANT: &str = "11111111-1111-1111-1111-111111111111";
+    const FIXTURE_OPERATOR: &str = "00000000-0000-0000-0000-000000000099";
     const FIXTURE_SIGNING_SECRET: &str = "test-only-principal-signing-secret-1234";
 
-    fn production_fixture_app(url_env: &str) -> (Router, String) {
+    fn production_fixture_app(url_env: &str) -> Router {
         let url = std::env::var(url_env)
             .unwrap_or_else(|_| panic!("TLS fixture connection string required in {url_env}"));
-        let app = build_app(
+        build_app(
             AppState::new_production(
                 HorizonDbRepository::with_connection_config(Some(url), "require"),
                 FIXTURE_SIGNING_SECRET,
             )
             .unwrap(),
-        );
-        let token = auth::issue_signed_principal_token(
+        )
+    }
+
+    fn production_fixture_token(user_id: &str) -> String {
+        auth::issue_signed_principal_token(
             FIXTURE_SIGNING_SECRET,
-            "00000000-0000-0000-0000-000000000099",
+            user_id,
             FIXTURE_TENANT,
             "shared",
             AppRole::Operator,
             u64::MAX / 2,
-        );
-        (app, token)
+        )
     }
 
     #[tokio::test]
     #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
     async fn production_reads_and_allocates_via_tls_and_rls() {
         const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
-        let (app, token) = production_fixture_app("STAFFMATCH_TEST_DB_URL");
+        let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
+        let token = production_fixture_token(FIXTURE_OPERATOR);
         let send = |uri: &str, body: Option<&str>| {
             let request = Request::builder()
                 .uri(uri)
@@ -2109,14 +2113,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
-        let unassigned_actor = auth::issue_signed_principal_token(
-            FIXTURE_SIGNING_SECRET,
-            "00000000-0000-0000-0000-000000000098",
-            FIXTURE_TENANT,
-            "shared",
-            AppRole::Operator,
-            u64::MAX / 2,
-        );
+        let unassigned_actor = production_fixture_token("00000000-0000-0000-0000-000000000098");
         let denied = app
             .clone()
             .oneshot(
@@ -2144,9 +2141,62 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
+    async fn production_checks_allocation_limits_across_assigned_branches() {
+        let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
+        for (actor, expected, scope) in [
+            (
+                "00000000-0000-0000-0000-000000000095",
+                StatusCode::OK,
+                "1000 orders and 25000 edges",
+            ),
+            (
+                "00000000-0000-0000-0000-000000000096",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "25001 edges",
+            ),
+            (
+                "00000000-0000-0000-0000-000000000097",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "1001 orders",
+            ),
+        ] {
+            let token = production_fixture_token(actor);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/matching/global-mcmf")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(status, expected, "{scope}: {payload}");
+            if expected == StatusCode::OK {
+                let result = &payload["result"];
+                assert_eq!(result["total_jobs"], 1000);
+                assert_eq!(result["feasible_edges"], 25000);
+                assert_eq!(result["optimality_scope"], "all_eligible_candidates");
+                assert_eq!(result["assignments"].as_array().unwrap().len(), 50);
+            } else {
+                assert_eq!(
+                    payload,
+                    serde_json::json!({"error": "ALLOCATION_GRAPH_LIMIT_EXCEEDED"})
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires the missing-grant role in db/tests/production_api_fixture.sql"]
     async fn production_readiness_rejects_missing_dispatch_grant() {
-        let (app, token) = production_fixture_app("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
+        let app = production_fixture_app("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
+        let token = production_fixture_token(FIXTURE_OPERATOR);
         let allocation = app
             .clone()
             .oneshot(

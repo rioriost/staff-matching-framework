@@ -22,3 +22,59 @@ WHERE order_id = 'cccccccc-0001-0001-0001-000000000001';
 UPDATE matching_core.job_orders
 SET branch_id = 'b0000000-0000-0000-0000-000000000002'
 WHERE order_id = 'cccccccc-0001-0001-0001-000000000002';
+
+-- Branches 3 and 4 each yield 12,500 edges; branch 5 adds one more than branch 4.
+-- Branch 6 adds one open, unverified order without adding any eligible edges.
+INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
+SELECT '11111111-1111-1111-1111-111111111111', user_id, user_id, 'tenant_operator', branches
+FROM (VALUES
+    ('00000000-0000-0000-0000-000000000095'::uuid,
+     ARRAY['b0000000-0000-0000-0000-000000000003', 'b0000000-0000-0000-0000-000000000004']::uuid[]),
+    ('00000000-0000-0000-0000-000000000096'::uuid,
+     ARRAY['b0000000-0000-0000-0000-000000000003', 'b0000000-0000-0000-0000-000000000005']::uuid[]),
+    ('00000000-0000-0000-0000-000000000097'::uuid,
+     ARRAY['b0000000-0000-0000-0000-000000000003', 'b0000000-0000-0000-0000-000000000004',
+           'b0000000-0000-0000-0000-000000000006']::uuid[])
+) AS fixture(user_id, branches);
+
+INSERT INTO matching_core.job_orders (
+    tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title,
+    work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate,
+    start_date, end_date, contract_days, required_qual_codes, search_query_text, workplace_id,
+    dispatch_permitted, minimum_shift_rest_hours
+)
+SELECT o.tenant_id, md5(format('limit-order-%s-%s', fixture.branch_id, n))::uuid,
+       fixture.branch_id, o.client_id, o.org_unit_id, format('LIMIT-JOB-%s', n),
+       'Allocation boundary fixture', o.work_station_cd, o.occupation_cd,
+       o.min_pay_rate, o.max_pay_rate, o.bill_rate, o.start_date, o.end_date, o.contract_days,
+       ARRAY[CASE WHEN n = 1 THEN 'fixture-limit-special' ELSE 'fixture-limit-general' END],
+       o.search_query_text, o.workplace_id, fixture.job_count = 500, o.minimum_shift_rest_hours
+FROM matching_core.job_orders o
+CROSS JOIN (VALUES
+    ('b0000000-0000-0000-0000-000000000003'::uuid, 500),
+    ('b0000000-0000-0000-0000-000000000004'::uuid, 500),
+    ('b0000000-0000-0000-0000-000000000005'::uuid, 500),
+    ('b0000000-0000-0000-0000-000000000006'::uuid, 1)
+) AS fixture(branch_id, job_count)
+CROSS JOIN LATERAL generate_series(1, fixture.job_count) AS jobs(n)
+WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001';
+
+INSERT INTO matching_core.staff_profiles (
+    tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd,
+    station_walk_minutes, max_commute_minutes, desired_min_wage, available_from, verified_qual_codes,
+    resume_search_text
+)
+SELECT s.tenant_id, md5(format('limit-staff-%s-%s', fixture.branch_id, n))::uuid,
+       fixture.branch_id, format('LIMIT-STAFF-%s', n), 'Allocation boundary fixture',
+       s.nearest_station_cd, s.station_walk_minutes, s.max_commute_minutes, s.desired_min_wage,
+       s.available_from, CASE WHEN n <= 25 THEN ARRAY['fixture-limit-general', 'fixture-limit-special']
+                             ELSE ARRAY['fixture-limit-special'] END,
+       s.resume_search_text
+FROM matching_core.staff_profiles s
+CROSS JOIN (VALUES
+    ('b0000000-0000-0000-0000-000000000003'::uuid, 25),
+    ('b0000000-0000-0000-0000-000000000004'::uuid, 25),
+    ('b0000000-0000-0000-0000-000000000005'::uuid, 26)
+) AS fixture(branch_id, staff_count)
+CROSS JOIN LATERAL generate_series(1, fixture.staff_count) AS staff(n)
+WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
