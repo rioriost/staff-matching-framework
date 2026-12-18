@@ -397,6 +397,11 @@ let feedbackPostCount = 0;
 let feedbackResponseGate = null;
 let candidateRequestCount = 0;
 let rejectCandidateRefresh = false;
+let auditResponseGate = null;
+let rejectAudit = false;
+
+const firstTenant = "11111111-1111-1111-1111-111111111111";
+const secondTenant = "22222222-2222-2222-2222-222222222222";
 
 const mockStaffProfile = {
   staff_id: "stf-1001",
@@ -517,13 +522,23 @@ const sandbox = {
       payload = {
         tenants: [
           {
-            tenant_id: "11111111-1111-1111-1111-111111111111",
+            tenant_id: firstTenant,
             tenant_slug: "tokyo-staffing-alpha",
             display_name: "東京エキスパート派遣",
             isolation_mode: "SharedPoolRls",
             stack_name: "stack-rls",
             stack_status: "Succeeded",
             enabled_plugins: ["it-cloud-cert-accelerator"],
+            tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
+          },
+          {
+            tenant_id: secondTenant,
+            tenant_slug: "second-demo-tenant",
+            display_name: "第二テナント",
+            isolation_mode: "DeploymentStamp",
+            stack_name: "stack-second",
+            stack_status: "Succeeded",
+            enabled_plugins: [],
             tags: { SecurityControl: "Ignore", CostControl: "Ignore" },
           },
         ],
@@ -677,7 +692,23 @@ const sandbox = {
         ],
       };
     } else if (url.startsWith("/api/v1/audit/chain")) {
-      payload = { verified: true, total_records: 0, records: [] };
+      const tenantId = options.headers?.["x-tenant-id"];
+      if (auditResponseGate?.tenantId === tenantId) await auditResponseGate.promise;
+      if (rejectAudit) return { status: 503, json: async () => ({ error: "AUDIT_UNAVAILABLE" }) };
+      payload = {
+        verified: true,
+        total_records: 1,
+        records: [{
+          seq: 1,
+          decision: "Allow",
+          role: "Operator",
+          target_staff_id: tenantId === secondTenant ? "audit-staff-second" : "audit-staff-first",
+          pii_class: "ClassB",
+          reveal_count_15m: 1,
+          prev_hash: "0".repeat(64),
+          current_hash: "a".repeat(64),
+        }],
+      };
     } else if (url.startsWith("/api/v1/saas/metrics")) {
       payload = {
         active_tenants: 2,
@@ -1001,6 +1032,33 @@ feedbackResponseGate = null;
 if (candidateRequestCount !== readsAfterOperatorChange
     || !elements.get("status-toast").textContent.includes("オペレーター切替: op-b")) {
   throw new Error("A feedback response must not refresh candidates or replace the notification for another operator");
+}
+
+const switchTenant = (value) => elements.get("tenant-select")._on_change({ target: { value } });
+const auditList = elements.get("audit-chain-list");
+let releaseAudit;
+auditResponseGate = { tenantId: secondTenant, promise: new Promise((resolve) => { releaseAudit = resolve; }) };
+const slowSwitch = switchTenant(secondTenant);
+const clearedDuringSwitch = auditList.innerHTML === "";
+await switchTenant(firstTenant);
+releaseAudit();
+await slowSwitch;
+auditResponseGate = null;
+if (!clearedDuringSwitch || !auditList.innerHTML.includes("audit-staff-first")
+    || auditList.innerHTML.includes("audit-staff-second")) {
+  throw new Error("Switching tenants must clear the old audit list and ignore responses for the previous tenant");
+}
+
+await switchTenant(secondTenant);
+if (!auditList.innerHTML.includes("audit-staff-second") || auditList.innerHTML.includes("audit-staff-first")) {
+  throw new Error("The audit list must render the selected tenant's records after a successful refresh");
+}
+
+rejectAudit = true;
+await switchTenant(firstTenant);
+if (auditList.innerHTML !== ""
+    || elements.get("audit-integrity-badge").textContent !== "監査記録を取得できませんでした") {
+  throw new Error("An unavailable audit list must clear stale records without claiming tampering");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

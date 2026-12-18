@@ -26,8 +26,7 @@ use staff_matching_domain::{
 };
 use staff_matching_feedback_learning::{apply_operator_feedback_with_note, FeedbackUpdateResult};
 use staff_matching_security_guard::{
-    build_tenant_stack_plan, AccessContext, AuditChainRecord, AuditLedger, TenantStackCommandPlan,
-    VelocityLimiter,
+    build_tenant_stack_plan, AccessContext, AuditLedger, TenantStackCommandPlan, VelocityLimiter,
 };
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
@@ -501,20 +500,16 @@ async fn saas_metrics_handler(State(state): State<AppState>) -> Json<SaasMetrics
         .iter()
         .filter(|t| t.isolation_mode == IsolationMode::DeploymentStamp)
         .count();
-    let audit_events = state.audit_ledger.snapshot();
-    let denied_alerts = audit_events
-        .iter()
-        .filter(|e| e.decision != Decision::Allow)
-        .count();
+    let audit = state.audit_ledger.summary();
     Json(SaasMetricsResponse {
         active_tenants: tenants.len(),
         shared_pool_rls_tenants: shared_count,
         dedicated_stamp_tenants: stamp_count,
         diskann_recall_p95_ms: None,
         demo_mcmf_sample: state.demo_mcmf_sample.clone(),
-        audit_chain_verified: state.audit_ledger.verify_integrity(),
-        total_audit_events: audit_events.len(),
-        sentinel_pii_alerts_last_24h: denied_alerts,
+        audit_chain_verified: audit.verified,
+        total_audit_events: audit.total_records,
+        sentinel_pii_alerts_last_24h: audit.denied_records,
         enforced_resource_tags: BTreeMap::from([
             ("SecurityControl".into(), "Ignore".into()),
             ("CostControl".into(), "Ignore".into()),
@@ -2045,13 +2040,17 @@ async fn fabric_nl_analytics_handler(
     })))
 }
 
-async fn audit_chain_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let records: Vec<AuditChainRecord> = state.audit_ledger.snapshot();
-    Json(serde_json::json!({
-        "verified": state.audit_ledger.verify_integrity(),
+async fn audit_chain_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AuthError> {
+    let principal = state.authenticate(&headers, None)?;
+    let (records, verified) = state.audit_ledger.tenant_snapshot(&principal.tenant_id);
+    Ok(Json(serde_json::json!({
+        "verified": verified,
         "total_records": records.len(),
         "records": records
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -2287,6 +2286,83 @@ mod tests {
                 status == StatusCode::OK
             );
         }
+    }
+
+    #[tokio::test]
+    async fn audit_chain_returns_the_callers_tenant_chain() {
+        let state = AppState::new_seeded();
+        let other_tenant = "22222222-2222-2222-2222-222222222222";
+        for (tenant_id, staff_id, decision) in [
+            (FIXTURE_TENANT, "stf-1001", Decision::Allow),
+            (other_tenant, "stf-2001", Decision::DenyInsufficientRole),
+            (FIXTURE_TENANT, "stf-1002", Decision::Allow),
+        ] {
+            state.audit_ledger.append(
+                tenant_id,
+                "demo-operator",
+                AppRole::Operator,
+                staff_id,
+                PiiClass::ClassB,
+                None,
+                decision,
+                1,
+            );
+        }
+        let app = build_app(state.clone());
+        for (tenant_id, expected_staff) in [
+            (FIXTURE_TENANT, vec!["stf-1001", "stf-1002"]),
+            (other_tenant, vec!["stf-2001"]),
+            ("33333333-3333-3333-3333-333333333333", vec![]),
+        ] {
+            let token = auth::issue_signed_principal_token(
+                &state.auth_secret,
+                "demo-operator",
+                tenant_id,
+                "stamp-jpe-01",
+                AppRole::Operator,
+                u64::MAX / 2,
+            );
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get("/api/v1/audit/chain")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 65536).await.unwrap();
+            let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data["verified"], true);
+            assert_eq!(data["total_records"], expected_staff.len());
+            let records = data["records"].as_array().unwrap();
+            assert_eq!(records.len(), expected_staff.len());
+            let genesis = "0".repeat(64);
+            let mut prev_hash = genesis.as_str();
+            for (index, (rec, staff_id)) in records.iter().zip(expected_staff).enumerate() {
+                assert_eq!(rec["tenant_id"], tenant_id);
+                assert_eq!(rec["target_staff_id"], staff_id);
+                assert_eq!(rec["seq"], index + 1);
+                assert_eq!(rec["prev_hash"], prev_hash);
+                prev_hash = rec["current_hash"].as_str().unwrap();
+            }
+        }
+        let response = app
+            .oneshot(
+                Request::get("/api/v1/saas/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["audit_chain_verified"], true);
+        assert_eq!(data["total_audit_events"], 3);
+        assert_eq!(data["sentinel_pii_alerts_last_24h"], 1);
     }
 
     #[tokio::test]

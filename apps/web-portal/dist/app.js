@@ -22,6 +22,7 @@ const state = {
   feedbackDrafts: {},
   pendingFeedback: new Set(),
   deepDiveReqSeq: 0,
+  auditReqSeq: 0,
   recalcCount: 0,
 };
 
@@ -1854,10 +1855,12 @@ function renderIntroductionsList(job, intros) {
 }
 
 async function loadStaffAndAuditChain() {
-  const [staffRes, auditRes] = await Promise.all([
-    apiFetch(`/api/v1/staff?tenant_id=${encodeURIComponent(state.currentTenantId)}`),
-    apiFetch("/api/v1/audit/chain"),
+  const { currentTenantId, currentRole } = state;
+  const [staffRes] = await Promise.all([
+    apiFetch(`/api/v1/staff?tenant_id=${encodeURIComponent(currentTenantId)}`),
+    loadAuditOnly(),
   ]);
+  if (state.currentTenantId !== currentTenantId || state.currentRole !== currentRole) return;
 
   const staffList = staffRes.data.staff || [];
   const visibleStaff = staffList.slice(0, 50);
@@ -1926,24 +1929,43 @@ async function loadStaffAndAuditChain() {
       await loadAuditOnly();
     });
   });
-
-  renderAuditList(auditRes.data);
 }
 
 async function loadAuditOnly() {
-  const auditRes = await apiFetch("/api/v1/audit/chain");
+  const reqSeq = ++state.auditReqSeq;
+  const tenantId = state.currentTenantId;
+  const isCurrent = () => reqSeq === state.auditReqSeq && tenantId === state.currentTenantId;
+  let auditRes;
+  try {
+    auditRes = await apiFetch("/api/v1/audit/chain");
+  } catch {
+    if (isCurrent()) clearAuditList("監査記録を取得できませんでした");
+    return;
+  }
+  if (!isCurrent()) return;
+  if (auditRes.status !== 200 || typeof auditRes.data?.verified !== "boolean" || !Array.isArray(auditRes.data.records)) {
+    clearAuditList("監査記録を取得できませんでした");
+    return;
+  }
   renderAuditList(auditRes.data);
 }
 
+function clearAuditList(message) {
+  const badge = document.getElementById("audit-integrity-badge");
+  if (badge) badge.textContent = message;
+  const list = document.getElementById("audit-chain-list");
+  if (list) list.innerHTML = "";
+}
+
 function renderAuditList(auditData) {
+  const records = auditData.records.slice().reverse();
   const badge = document.getElementById("audit-integrity-badge");
   if (badge) {
     badge.textContent = auditData.verified
-      ? `Chain Integrity: VERIFIED (${auditData.total_records} records)`
+      ? `Chain Integrity: VERIFIED (${records.length} records)`
       : "Chain Integrity: TAMPER DETECTED";
   }
   const container = document.getElementById("audit-chain-list");
-  const records = (auditData.records || []).slice().reverse();
   if (records.length === 0) {
     container.innerHTML = `<div class="mini-card">まだ PII 開示監査イベントはありません。左側の「Class B 開示」または「Class A 開示」ボタンを押して検証してください。</div>`;
     return;
@@ -2223,6 +2245,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("tenant-select").addEventListener("change", async (e) => {
     state.currentTenantId = e.target.value;
+    clearAuditList("監査記録を取得中...");
     state.selectedJobId = null;
     state.selectedCandidateStaffId = null;
     state.jobPage = 0;

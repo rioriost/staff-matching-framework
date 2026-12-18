@@ -185,7 +185,13 @@ impl AuditChainRecord {
 
 #[derive(Debug, Clone, Default)]
 pub struct AuditLedger {
-    records: Arc<Mutex<Vec<AuditChainRecord>>>,
+    chains: Arc<Mutex<HashMap<String, Vec<AuditChainRecord>>>>,
+}
+
+pub struct AuditLedgerSummary {
+    pub verified: bool,
+    pub total_records: usize,
+    pub denied_records: usize,
 }
 
 impl AuditLedger {
@@ -205,9 +211,10 @@ impl AuditLedger {
         decision: Decision,
         reveal_count_15m: u32,
     ) -> AuditChainRecord {
-        let mut guard = self.records.lock().expect("audit lock poisoned");
-        let seq = (guard.len() as u64) + 1;
-        let prev_hash = guard
+        let mut chains = self.chains.lock().expect("audit lock poisoned");
+        let chain = chains.entry(tenant_id.to_string()).or_default();
+        let seq = (chain.len() as u64) + 1;
+        let prev_hash = chain
             .last()
             .map(|r| r.current_hash.clone())
             .unwrap_or_else(|| "0".repeat(64));
@@ -226,24 +233,58 @@ impl AuditLedger {
             created_at: Utc::now(),
         };
         record.current_hash = record.compute_hash();
-        guard.push(record.clone());
+        chain.push(record.clone());
         record
     }
 
     pub fn verify_integrity(&self) -> bool {
-        let guard = self.records.lock().expect("audit lock poisoned");
-        let mut expected_prev = "0".repeat(64);
-        for rec in guard.iter() {
-            if rec.prev_hash != expected_prev || rec.compute_hash() != rec.current_hash {
+        let chains = self.chains.lock().expect("audit lock poisoned");
+        chains
+            .iter()
+            .all(|(tenant, chain)| Self::verify_chain(tenant, chain))
+    }
+
+    fn verify_chain(tenant_id: &str, chain: &[AuditChainRecord]) -> bool {
+        let genesis = "0".repeat(64);
+        let mut expected_prev = genesis.as_str();
+        for (index, rec) in chain.iter().enumerate() {
+            if rec.tenant_id != tenant_id
+                || rec.seq != index as u64 + 1
+                || rec.prev_hash != expected_prev
+                || rec.compute_hash() != rec.current_hash
+            {
                 return false;
             }
-            expected_prev = rec.current_hash.clone();
+            expected_prev = &rec.current_hash;
         }
         true
     }
 
-    pub fn snapshot(&self) -> Vec<AuditChainRecord> {
-        self.records.lock().expect("audit lock poisoned").clone()
+    pub fn tenant_snapshot(&self, tenant_id: &str) -> (Vec<AuditChainRecord>, bool) {
+        let chain = self
+            .chains
+            .lock()
+            .expect("audit lock poisoned")
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_default();
+        let verified = Self::verify_chain(tenant_id, &chain);
+        (chain, verified)
+    }
+
+    pub fn summary(&self) -> AuditLedgerSummary {
+        let chains = self.chains.lock().expect("audit lock poisoned");
+        AuditLedgerSummary {
+            verified: chains
+                .iter()
+                .all(|(tenant, chain)| Self::verify_chain(tenant, chain)),
+            total_records: chains.values().map(Vec::len).sum(),
+            denied_records: chains
+                .values()
+                .flatten()
+                .filter(|r| r.decision != Decision::Allow)
+                .count(),
+        }
     }
 }
 
@@ -488,7 +529,7 @@ mod tests {
         );
 
         assert!(ledger.verify_integrity());
-        assert_eq!(ledger.snapshot().len(), 21);
+        assert_eq!(ledger.tenant_snapshot(tenant).0.len(), 21);
     }
 
     #[test]
@@ -504,11 +545,17 @@ mod tests {
             Decision::Allow,
             1,
         );
-        let snapshot_json = serde_json::to_vec(&ledger.snapshot()).unwrap();
-        *ledger.records.lock().unwrap() = serde_json::from_slice(&snapshot_json).unwrap();
-        assert!(ledger.verify_integrity());
-
-        ledger.records.lock().unwrap()[0].created_at += chrono::TimeDelta::nanoseconds(1);
+        let (snapshot, verified) = ledger.tenant_snapshot("tenant-a");
+        assert!(verified);
+        let snapshot_json = serde_json::to_vec(&snapshot).unwrap();
+        let mut records: Vec<AuditChainRecord> = serde_json::from_slice(&snapshot_json).unwrap();
+        assert!(AuditLedger::verify_chain("tenant-a", &records));
+        records[0].created_at += chrono::TimeDelta::nanoseconds(1);
+        ledger
+            .chains
+            .lock()
+            .unwrap()
+            .insert("tenant-a".into(), records);
         assert!(
             !ledger.verify_integrity(),
             "an altered timestamp must invalidate the audit chain"
