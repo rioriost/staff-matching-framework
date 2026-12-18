@@ -15,7 +15,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use horizondb_repo::HorizonDbRepository;
+use horizondb_repo::{HorizonDbRepository, REQUIRED_HORIZON_SCHEMAS};
 use repository::{evaluate_repository_readiness, RepositoryReadiness};
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{
@@ -211,10 +211,11 @@ pub struct HealthResponse {
     pub status: String,
     pub execution_mode: ExecutionMode,
     pub version: String,
-    pub horizon_db_engine: String,
-    pub horizon_db_cluster_resource_id: String,
-    pub horizon_db_cluster_state: String,
-    pub horizon_db_schemas: Vec<String>,
+    pub horizon_db_target_engine: &'static str,
+    pub horizon_db_cluster_resource_id: Option<String>,
+    pub horizon_db_cluster_state: Option<String>,
+    pub horizon_db_wire_connection_state: String,
+    pub horizon_db_expected_schemas: &'static [&'static str],
     pub lean4_verified_invariants: Vec<String>,
     pub mandatory_azure_tags: BTreeMap<String, String>,
     pub audit_chain_intact: bool,
@@ -225,25 +226,15 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
         .horizon_repo
         .describe_wire_state(state.execution_mode)
         .await;
-    let arch = state
-        .horizon_repo
-        .build_core_status("11111111-1111-1111-1111-111111111111", &wire_state);
     Json(HealthResponse {
         status: "ok".into(),
         execution_mode: state.execution_mode,
         version: env!("CARGO_PKG_VERSION").into(),
-        horizon_db_engine: "Azure HorizonDB PostgreSQL 17 (DiskANN + Apache AGE + PostGIS + FORCE RLS + pg_durable)"
-            .into(),
-        horizon_db_cluster_resource_id: format!(
-            "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/{}/providers/Microsoft.HorizonDb/clusters/{}",
-            arch.resource_group, arch.cluster_name
-        ),
-        horizon_db_cluster_state: wire_state,
-        horizon_db_schemas: arch
-            .logical_schemas
-            .into_iter()
-            .map(|s| s.schema_name)
-            .collect(),
+        horizon_db_target_engine: "Azure HorizonDB PostgreSQL 17",
+        horizon_db_cluster_resource_id: None,
+        horizon_db_cluster_state: None,
+        horizon_db_wire_connection_state: wire_state,
+        horizon_db_expected_schemas: &REQUIRED_HORIZON_SCHEMAS,
         lean4_verified_invariants: vec![
             "INV-TENANT-01 (SharedPoolRls / DeploymentStamp Isolation)".into(),
             "INV-PII-02 (5-Role RBAC + JIT Ticket + 20/15m Velocity Cap)".into(),
@@ -282,7 +273,7 @@ async fn horizondb_architecture_handler(
         .await;
     let status = state
         .horizon_repo
-        .build_core_status(&principal.tenant_id, &wire_state);
+        .build_demo_architecture(&principal.tenant_id, &wire_state);
     Ok(Json(status))
 }
 
@@ -2442,7 +2433,9 @@ mod tests {
 
     #[tokio::test]
     async fn health_and_master_data_and_matching_and_fabric_iq_endpoints_succeed() {
-        let state = AppState::new_seeded();
+        let mut state = AppState::new_seeded();
+        state.horizon_repo = HorizonDbRepository::with_connection_config(None, "require");
+        state.horizon_repo.primary_endpoint = None;
         let app = build_app(state);
 
         // 1. Health endpoint
@@ -2462,6 +2455,22 @@ mod tests {
         assert_eq!(json["mandatory_azure_tags"]["SecurityControl"], "Ignore");
         assert_eq!(json["mandatory_azure_tags"]["CostControl"], "Ignore");
         assert_eq!(json["audit_chain_intact"], true);
+        assert_eq!(
+            json.get("horizon_db_cluster_resource_id"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            json.get("horizon_db_cluster_state"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            json["horizon_db_wire_connection_state"],
+            "DEMO_IN_MEMORY_MODE"
+        );
+        assert_eq!(
+            json["horizon_db_expected_schemas"],
+            serde_json::json!(REQUIRED_HORIZON_SCHEMAS)
+        );
 
         // 2. Matching proposals endpoint filters out prohibited construction job & 1095-day conflict staff
         let res = app
@@ -2587,7 +2596,11 @@ mod tests {
 
     #[tokio::test]
     async fn operator_job_search_selection_and_candidate_matching_workflow_succeeds() {
-        let state = AppState::new_seeded();
+        let mut state = AppState::new_seeded();
+        state.horizon_repo =
+            HorizonDbRepository::with_connection_config(Some("invalid-config".into()), "require");
+        state.horizon_repo.cluster_name = None;
+        state.horizon_repo.readonly_endpoint = None;
         let app = build_app(state);
 
         // Step 0: Verify 5 tenants, 5 operators per tenant (25 total), 1,000 jobs, and 500 staff
@@ -2800,7 +2813,17 @@ mod tests {
         let hdb_body = to_bytes(hdb_res.into_body(), 1024 * 64).await.unwrap();
         let hdb_json: serde_json::Value = serde_json::from_slice(&hdb_body).unwrap();
         assert_eq!(hdb_json["logical_schemas"].as_array().unwrap().len(), 5);
-        assert_eq!(hdb_json["cluster_name"], "hdb-udmrce5crt77y");
+        assert_eq!(hdb_json.get("cluster_name"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            hdb_json.get("readonly_replica_endpoint"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(hdb_json["wire_connection_state"], "DISCONNECTED");
+        assert_eq!(hdb_json["azure_resource_verified"], false);
+        assert_eq!(
+            hdb_json["architecture_source"],
+            "demo_configuration_and_fixtures"
+        );
 
         let contract_res = app
             .clone()

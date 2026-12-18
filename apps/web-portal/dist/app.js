@@ -2110,38 +2110,39 @@ async function loadSaasAdminAndMasterData() {
 
   const hdb = hdbRes.data;
   const hdbBox = document.getElementById("horizondb-core-status");
-  if (hdbBox && hdb) {
+  if (hdbBox && hdbRes.status === 200) {
+    const configValue = (value) => escapeHtml(value ?? "未設定");
     hdbBox.innerHTML = `
-      <div class="mini-card" style="background:#f0fdf4;border-color:#86efac;margin-bottom:8px">
-        <div><strong>✅ 実デプロイ済 Azure HorizonDB クラスター:</strong> <code>${hdb.resource_type}/${hdb.cluster_name}</code> (Pool: <code>${hdb.pool_name}</code> / PG: <code>${hdb.parameter_group_name}</code>)</div>
-        <div style="font-size:12px;color:#166534;margin-top:2px">
-          Primary: <code>${hdb.primary_endpoint}</code> | Read-Only Replica: <code>${hdb.readonly_replica_endpoint}</code>
+      <div class="mini-card" style="margin-bottom:8px">
+        <div><strong>Azure HorizonDB 構成例（Azure リソース未検証）:</strong> <code>${configValue(hdb.resource_type)}/${configValue(hdb.cluster_name)}</code> (Pool: <code>${configValue(hdb.pool_name)}</code> / PG: <code>${configValue(hdb.parameter_group_name)}</code>)</div>
+        <div style="font-size:12px;color:#334155;margin-top:2px">
+          Primary（設定値）: <code>${configValue(hdb.primary_endpoint)}</code> | Replica（設定値）: <code>${configValue(hdb.readonly_replica_endpoint)}</code>
         </div>
         <div style="font-size:12px;color:#334155;margin-top:2px">
-          Wire Driver: <code>${hdb.wire_protocol_driver}</code> — <b>${hdb.wire_connection_state}</b>
+          PostgreSQL 接続プローブ: <b>${configValue(hdb.wire_connection_state)}</b>（デモのデータソースはメモリ内）
         </div>
       </div>
-      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">📦 5論理スキーマ構成 (006_horizon_5schemas_and_pipelines.sql):</div>
+      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">📦 5論理スキーマの構成例 (006_horizon_5schemas_and_pipelines.sql):</div>
       <div style="display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:8px">
         ${(hdb.logical_schemas || [])
           .map(
             (s) => `
           <div class="mini-card" style="padding:6px 10px">
             <div><strong><code>${s.schema_name}</code></strong> — ${s.purpose_ja}</div>
-            <div style="font-size:11.5px;color:#475569">Tables/Views: <code>${s.tables_and_views.join(", ")}</code> | Security: <code>${s.security_policy}</code></div>
+            <div style="font-size:11.5px;color:#475569">Tables/Views: <code>${s.tables_and_views.join(", ")}</code> | FORCE RLS（設計）: ${s.rls_force_enabled ? "あり" : "なし"}</div>
           </div>
         `
           )
           .join("")}
       </div>
-      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">🛡️ AI Staging &amp; Publication Gate (未検証AI出力の本番汚染防止):</div>
+      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">🛡️ AI Staging &amp; Publication Gate（デモデータ）:</div>
       <div class="mini-card" style="margin-bottom:8px;font-size:12px">
-        <div>公開済 (PUBLISHED): <b>${hdb.ai_publication_gate.published_count}件</b> / 検疫遮断 (QUARANTINED): <b style="color:#be123c">${hdb.ai_publication_gate.quarantined_count}件</b></div>
-        ${(hdb.ai_publication_gate.recent_records || [])
+        <div>公開済: <b>${hdb.ai_publication_gate.published_records_count}件</b> / 隔離・保留: <b style="color:#be123c">${hdb.ai_publication_gate.quarantined_or_pending_count}件</b></div>
+        ${hdb.ai_publication_gate.staging_records
           .map(
             (r) => `
           <div style="margin-top:3px;color:${r.visible_in_published_view ? "#047857" : "#be123c"}">
-            ${r.visible_in_published_view ? "✔ [PUBLISHED]" : "⛔ [QUARANTINED]"} <code>${r.entity_code}</code> (${r.model_version}) ${
+            [${r.validation_status}] <code>${r.entity_code}</code> (${r.model_version}) ${
               r.validation_errors.length ? "— " + r.validation_errors.join(" / ") : ""
             }
           </div>
@@ -2149,7 +2150,7 @@ async function loadSaasAdminAndMasterData() {
           )
           .join("")}
       </div>
-      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">⏱️ <code>pg_durable</code> クラッシュセーフ・ワークフロー状態:</div>
+      <div style="font-weight:700;font-size:12.5px;margin-bottom:4px">⏱️ <code>pg_durable</code> ワークフロー状態（デモデータ）:</div>
       <div style="display:grid;grid-template-columns:1fr;gap:6px">
         ${(hdb.durable_workflows || [])
           .map(
@@ -2163,11 +2164,13 @@ async function loadSaasAdminAndMasterData() {
           .join("")}
       </div>
     `;
+  } else if (hdbBox) {
+    hdbBox.textContent = "HorizonDB の構成情報を取得できませんでした";
   }
 
   const cf = contractsRes.data;
   const cfBox = document.getElementById("contracts-finance-status");
-  if (cfBox && cf) {
+  if (cfBox && contractsRes.status === 200) {
     cfBox.innerHTML = `
       <div class="kpi-grid" style="margin-bottom:8px">
         <div class="kpi-box">
@@ -2179,7 +2182,7 @@ async function loadSaasAdminAndMasterData() {
           <strong style="color:#0f172a">¥${(cf.total_ap_gross_yen || 0).toLocaleString()}</strong>
         </div>
         <div class="kpi-box">
-          <small>粗利マージン額 (Lean 4 検証済)</small>
+          <small>粗利マージン額（デモデータ）</small>
           <strong style="color:#047857">¥${(cf.gross_profit_yen || 0).toLocaleString()}</strong>
         </div>
       </div>
@@ -2189,9 +2192,9 @@ async function loadSaasAdminAndMasterData() {
           .map(
             (c) => `
           <div class="mini-card" style="padding:6px 10px;font-size:12px">
-            <div><strong>${c.individual_contract_code}</strong> (${c.client_name} × ${c.staff_masked_name}) — 状態: <b>${c.status}</b></div>
-            <div>請求単価 ¥${c.hourly_charge_yen.toLocaleString()} / 支給時給 ¥${c.hourly_wage_yen.toLocaleString()} (マージン率 ${c.margin_ratio_pct}%) | 期間: ${c.period_start}〜${c.period_end}</div>
-            <div style="color:#047857">✔ 派遣法第34条明示書: <code>${c.working_conditions_notice_code}</code> | 抵触日上限: ${c.conflict_date_limit}</div>
+            <div><strong>${c.contract_number}</strong> (${c.client_name} / ${c.workplace_name}) — 状態: <b>${c.contract_status}</b></div>
+            <div>請求単価 ¥${c.billing_rate_hourly_yen.toLocaleString()} / 支給時給 ¥${c.wage_hourly_yen.toLocaleString()} (マージン率 ${c.margin_ratio_pct}%) | 期間: ${c.start_date}〜${c.end_date}</div>
+            <div>雇用契約: <code>${c.employment_contract_number}</code> | 抵触日通知: ${c.conflict_date_notice_confirmed ? "確認済" : "未確認"}</div>
           </div>
         `
           )
@@ -2225,6 +2228,8 @@ async function loadSaasAdminAndMasterData() {
         </div>
       </div>
     `;
+  } else if (cfBox) {
+    cfBox.textContent = "契約・債権債務のサンプルを取得できませんでした";
   }
 }
 

@@ -58,6 +58,10 @@ for (const id of requiredIds) {
   }
 }
 
+if (!indexHtml.includes("Azure リソースや各機能の稼働を確認した証跡ではありません")) {
+  throw new Error("HorizonDB description must distinguish the demo from deployment evidence");
+}
+
 if (!stylesCss.includes("@media (max-width: 1024px)") || !stylesCss.includes("@media (max-width: 640px)")) {
   throw new Error("Missing responsive tablet/mobile CSS media queries in styles.css");
 }
@@ -445,6 +449,8 @@ const mockStaffProfile = {
   ],
 };
 
+let hdbWireStatus = "DEMO_IN_MEMORY_MODE";
+let hdbArchitectureUnavailable = false;
 const bodyClassSet = new Set();
 const sandbox = {
   console,
@@ -738,25 +744,61 @@ const sandbox = {
         contract_templates: [{ title_ja: "基本契約" }],
       };
     } else if (url.startsWith("/api/v1/horizondb/architecture")) {
+      if (hdbArchitectureUnavailable) {
+        return { status: 503, json: async () => ({ error: "UNAVAILABLE" }) };
+      }
       payload = {
+        architecture_source: "demo_configuration_and_fixtures",
+        azure_resource_verified: false,
         resource_type: "Microsoft.HorizonDb/clusters",
-        cluster_name: "hdb-udmrce5crt77y",
+        cluster_name: null,
         pool_name: "defaultpool",
-        parameter_group_name: "hdb-udmrce5crt77y-pg17",
-        primary_endpoint: "hdb-udmrce5crt77y.japaneast.horizondb.azure.com:5432",
-        readonly_replica_endpoint: "hdb-udmrce5crt77y-ro.japaneast.horizondb.azure.com:5432",
-        wire_protocol_driver: "tokio-postgres 0.7",
-        wire_connection_state: "READY",
-        logical_schemas: [],
-        ai_publication_gate: { published_count: 7, quarantined_count: 1, recent_records: [] },
-        durable_workflows: [],
+        parameter_group_name: null,
+        primary_endpoint: null,
+        readonly_replica_endpoint: null,
+        wire_connection_state: hdbWireStatus,
+        logical_schemas: [{
+          schema_name: "matching_core",
+          purpose_ja: "業務コア",
+          tables_and_views: ["matching_core.job_orders"],
+          rls_force_enabled: true,
+        }],
+        ai_publication_gate: {
+          published_records_count: 3,
+          quarantined_or_pending_count: 1,
+          staging_records: [{
+            entity_code: "DEMO-JOB",
+            model_version: "demo-model",
+            validation_status: "QUARANTINED",
+            visible_in_published_view: false,
+            validation_errors: ["Invalid demo row"],
+          }],
+        },
+        durable_workflows: [{
+          workflow_type: "DocumentAuditWorkflow",
+          subject_label: "デモ契約書",
+          current_state: "Verified_ZeroDiscrepancy",
+          wake_at: "2026-05-01T00:00:00Z",
+        }],
       };
     } else if (url.startsWith("/api/v1/contracts/overview")) {
       payload = {
         total_ar_invoiced_yen: 1000000,
         total_ap_gross_yen: 700000,
         gross_profit_yen: 300000,
-        dispatch_contracts: [],
+        dispatch_contracts: [{
+          contract_number: "CNT-DEMO-0001",
+          client_name: "デモ取引先",
+          workplace_name: "デモ就業先",
+          contract_status: "ACTIVE",
+          billing_rate_hourly_yen: 4800,
+          wage_hourly_yen: 3350,
+          margin_ratio_pct: 30.2,
+          start_date: "2026-05-01",
+          end_date: "2026-10-31",
+          employment_contract_number: "CNT-EMP-DEMO-0001",
+          conflict_date_notice_confirmed: true,
+        }],
         ar_receivables: [],
         ap_payrolls: [],
       };
@@ -796,6 +838,35 @@ if (!docReadyHandler) {
   throw new Error("app.js did not register a DOMContentLoaded handler");
 }
 await docReadyHandler();
+
+const hdbPanel = elements.get("horizondb-core-status");
+for (const wireStatus of ["DEMO_IN_MEMORY_MODE", "DISCONNECTED", "CONNECTED_POSTGRES_WIRE_VERIFIED"]) {
+  if (hdbWireStatus !== wireStatus) {
+    hdbWireStatus = wireStatus;
+    await vm.runInContext("loadSaasAdminAndMasterData()", sandbox);
+  }
+  const html = hdbPanel.innerHTML;
+  if (!html.includes(wireStatus)
+    || !html.includes("Azure リソース未検証")
+    || !html.includes("デモのデータソースはメモリ内")
+    || !html.includes("未設定")
+    || !html.includes("ワークフロー状態（デモデータ）")
+    || !html.includes("DEMO-JOB")
+    || !html.includes("3件")
+    || /実デプロイ済|undefined/.test(html)) {
+    throw new Error(`HorizonDB panel overstated deployment or failed to render demo data for ${wireStatus}`);
+  }
+}
+if (!elements.get("contracts-finance-status").innerHTML.includes("CNT-DEMO-0001")) {
+  throw new Error("Admin panel failed to render the demo dispatch contract from the API");
+}
+hdbArchitectureUnavailable = true;
+await vm.runInContext("loadSaasAdminAndMasterData()", sandbox);
+if (hdbPanel.textContent !== "HorizonDB の構成情報を取得できませんでした") {
+  throw new Error("HorizonDB panel did not report that its architecture response failed");
+}
+hdbArchitectureUnavailable = false;
+hdbWireStatus = "DEMO_IN_MEMORY_MODE";
 
 // Simulate clicking [マッチング再計算] button
 const refreshBtn = elements.get("btn-refresh-proposals");

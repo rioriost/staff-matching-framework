@@ -81,18 +81,19 @@ pub struct MigrationReport {
     pub verified_schemas: Vec<String>,
 }
 
-/// Connection and cluster topology status for the Azure HorizonDB architectural core
-/// (`Microsoft.HorizonDb/clusters@2026-10-01-preview`).
+/// Demo architecture configuration and fixtures, plus a separate PostgreSQL wire probe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HorizonDbCoreStatus {
+    pub architecture_source: String,
+    pub azure_resource_verified: bool,
     pub resource_type: String,
     pub api_version: String,
-    pub cluster_name: String,
-    pub resource_group: String,
+    pub cluster_name: Option<String>,
+    pub resource_group: Option<String>,
     pub pool_name: String,
-    pub parameter_group_name: String,
-    pub primary_endpoint: String,
-    pub readonly_replica_endpoint: String,
+    pub parameter_group_name: Option<String>,
+    pub primary_endpoint: Option<String>,
+    pub readonly_replica_endpoint: Option<String>,
     pub pg_version: String,
     pub storage_zone_gb: u32,
     pub compute_vcores: u32,
@@ -217,12 +218,12 @@ pub struct ContractFinanceOverview {
 /// Live `tokio-postgres` repository connector for Azure HorizonDB.
 #[derive(Debug, Clone)]
 pub struct HorizonDbRepository {
-    pub cluster_name: String,
-    pub resource_group: String,
+    pub cluster_name: Option<String>,
+    pub resource_group: Option<String>,
     pub pool_name: String,
-    pub parameter_group_name: String,
-    pub primary_endpoint: String,
-    pub readonly_endpoint: String,
+    pub parameter_group_name: Option<String>,
+    pub primary_endpoint: Option<String>,
+    pub readonly_endpoint: Option<String>,
     pub db_user: String,
     pub db_name: String,
     pub ssl_mode: String,
@@ -237,22 +238,15 @@ impl Default for HorizonDbRepository {
 
 impl HorizonDbRepository {
     pub fn from_env() -> Self {
-        let cluster_name = std::env::var("HORIZONDB_CLUSTER_NAME")
-            .unwrap_or_else(|_| "hdb-udmrce5crt77y".to_string());
-        let resource_group = std::env::var("AZURE_RESOURCE_GROUP")
-            .unwrap_or_else(|_| "rg-staffmatch-staffmatch-f8k2".to_string());
-        let primary_endpoint = std::env::var("HORIZONDB_ENDPOINT").unwrap_or_else(|_| {
-            format!(
-                "{}.japaneast.horizondb.postgres.database.azure.com",
-                cluster_name
-            )
-        });
-        let readonly_endpoint = std::env::var("HORIZONDB_READONLY_ENDPOINT").unwrap_or_else(|_| {
-            format!(
-                "{}-ro.japaneast.horizondb.postgres.database.azure.com",
-                cluster_name
-            )
-        });
+        let configured = |key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        };
+        let cluster_name = configured("HORIZONDB_CLUSTER_NAME");
+        let resource_group = configured("AZURE_RESOURCE_GROUP");
+        let primary_endpoint = configured("HORIZONDB_ENDPOINT");
+        let readonly_endpoint = configured("HORIZONDB_READONLY_ENDPOINT");
         let db_user = std::env::var("HORIZONDB_USER").unwrap_or_else(|_| "hdbadmin".to_string());
         let db_name = std::env::var("HORIZONDB_DBNAME").unwrap_or_else(|_| "postgres".to_string());
         let ssl_mode = std::env::var("HORIZONDB_SSLMODE").unwrap_or_else(|_| "require".to_string());
@@ -261,7 +255,7 @@ impl HorizonDbRepository {
             .or_else(|| std::env::var("DATABASE_URL").ok())
             .filter(|s| !s.trim().is_empty());
         Self {
-            parameter_group_name: format!("{}-pg17", cluster_name),
+            parameter_group_name: cluster_name.as_ref().map(|name| format!("{name}-pg17")),
             cluster_name,
             resource_group,
             pool_name: "defaultpool".to_string(),
@@ -302,13 +296,17 @@ impl HorizonDbRepository {
                 )
             })?
         } else if mode == ExecutionMode::Demo {
+            let endpoint = self
+                .primary_endpoint
+                .as_deref()
+                .ok_or(HorizonDbError::NotConfigured)?;
             let password = std::env::var("HORIZONDB_PASSWORD")
                 .ok()
                 .filter(|value| !value.is_empty())
                 .ok_or(HorizonDbError::NotConfigured)?;
             let mut config = Config::new();
             config
-                .host(&self.primary_endpoint)
+                .host(endpoint)
                 .user(&self.db_user)
                 .dbname(&self.db_name)
                 .password(password)
@@ -500,25 +498,26 @@ impl HorizonDbRepository {
         })
     }
 
-    /// Returns an honest description of the wire connection state without faking
-    /// a healthy Azure connection when `HORIZONDB_URL` is unset or unreachable.
+    /// Reports PostgreSQL connectivity, not the state of any Azure resource.
     pub async fn describe_wire_state(&self, mode: ExecutionMode) -> String {
         match self.probe_readiness(mode).await {
             Ok(report) => report.wire_status_code,
             Err(HorizonDbError::NotConfigured) => match mode {
-                ExecutionMode::Production => {
-                    "DISCONNECTED (HORIZONDB_URL not configured in Production mode)".to_string()
-                }
-                ExecutionMode::Demo => {
-                    "DEMO_IN_MEMORY_MODE (HORIZONDB_URL not set; serving isolated demo dataset)"
-                        .to_string()
-                }
+                ExecutionMode::Production => "DISCONNECTED".to_string(),
+                ExecutionMode::Demo => "DEMO_IN_MEMORY_MODE".to_string(),
             },
-            Err(err) => format!("DISCONNECTED ({})", err),
+            Err(err) => {
+                tracing::warn!(%err, "PostgreSQL wire probe failed");
+                "DISCONNECTED".to_string()
+            }
         }
     }
 
-    pub fn build_core_status(&self, tenant_id: &str, wire_state: &str) -> HorizonDbCoreStatus {
+    pub fn build_demo_architecture(
+        &self,
+        tenant_id: &str,
+        wire_state: &str,
+    ) -> HorizonDbCoreStatus {
         let staging_records = vec![
             AiStagingRecord {
                 entity_type: "job_order_ai_staging".into(),
@@ -624,6 +623,8 @@ impl HorizonDbRepository {
         let contracts_and_finance = self.build_contract_finance_overview(tenant_id);
 
         HorizonDbCoreStatus {
+            architecture_source: "demo_configuration_and_fixtures".into(),
+            azure_resource_verified: false,
             resource_type: "Microsoft.HorizonDb/clusters".into(),
             api_version: "2026-10-01-preview".into(),
             cluster_name: self.cluster_name.clone(),
@@ -917,7 +918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unreachable_db_returns_connection_failed_error_never_fake_provisioned_string() {
+    async fn unreachable_db_reports_disconnected_without_error_details() {
         let unreachable = HorizonDbRepository::with_connection_config(
             Some(
                 "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=1".to_string(),
@@ -927,10 +928,33 @@ mod tests {
         let probe = unreachable.probe_readiness(ExecutionMode::Production).await;
         assert!(matches!(probe, Err(HorizonDbError::ConnectionFailed(_))));
 
-        let wire_desc = unreachable
-            .describe_wire_state(ExecutionMode::Production)
-            .await;
-        assert!(wire_desc.starts_with("DISCONNECTED"));
-        assert!(!wire_desc.contains("Provisioned on Azure"));
+        assert_eq!(
+            unreachable.describe_wire_state(ExecutionMode::Demo).await,
+            "DISCONNECTED"
+        );
+    }
+
+    #[test]
+    fn connected_wire_state_does_not_verify_the_configured_topology() {
+        let mut repo = HorizonDbRepository::with_connection_config(None, "require");
+        repo.cluster_name = Some("configured-name".into());
+        repo.readonly_endpoint = Some("replica.example.invalid".into());
+        let status =
+            repo.build_demo_architecture("demo-tenant", "CONNECTED_POSTGRES_WIRE_VERIFIED");
+
+        assert_eq!(
+            status.wire_connection_state,
+            "CONNECTED_POSTGRES_WIRE_VERIFIED"
+        );
+        assert_eq!(status.cluster_name.as_deref(), Some("configured-name"));
+        assert_eq!(
+            status.readonly_replica_endpoint.as_deref(),
+            Some("replica.example.invalid")
+        );
+        assert_eq!(
+            status.architecture_source,
+            "demo_configuration_and_fixtures"
+        );
+        assert!(!status.azure_resource_verified);
     }
 }

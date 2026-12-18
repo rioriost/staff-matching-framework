@@ -421,7 +421,7 @@
             <span class="badge badge-lean">Microsoft.HorizonDb/clusters@2026-10-01-preview</span>
           </div>
           <p class="card-desc">
-            <code>docs/2026_latest_db_capabilities.md</code> および設計書 <code>02_horizondb_core_and_data_model.html</code> に準拠し、Azure 上の実リソース (<code>hdb-udmrce5crt77y</code> / <code>defaultpool</code> / <code>hdb-udmrce5crt77y-pg17</code>) と 5 スキーマ分離・AI ステージング公開ゲート・<code>pg_durable</code> ステートマシンを稼働させています。
+            5 スキーマ分離・AI ステージング公開ゲート・<code>pg_durable</code> の設計を示すデモです。任意の PostgreSQL 接続プローブの結果は、Azure リソースや各機能の稼働を確認した証跡ではありません。
           </p>
           <div id="horizondb-core-status" class="analysis-output"></div>
         </div>
@@ -429,10 +429,10 @@
         <div class="card">
           <div class="card-header">
             <h2>3者間契約構造 (派遣法第26条・第34条) &amp; 債権(AR)・債務(AP)台帳</h2>
-            <span class="badge badge-lean">contract_finance スキーマ (Lean 4 マージン検証済)</span>
+            <span class="badge badge-lean">contract_finance スキーマ（デモデータ）</span>
           </div>
           <p class="card-desc">
-            労働者派遣基本契約・個別契約（派遣法第26条法定16項目）・就業条件明示書（派遣法第34条）の3者間契約モデルと、タイムシート承認に連動する売掛金請求（AR）・給与買掛金（AP）台帳です。
+            労働者派遣基本契約・個別契約・就業条件明示書の3者間契約モデルと、売掛金請求（AR）・給与買掛金（AP）台帳のサンプルです。
           </p>
           <div id="contracts-finance-status" class="analysis-output"></div>
         </div>
@@ -440,6 +440,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=20261209-12" defer></script>
+  <script src="/app.js?v=20261209-13" defer></script>
 </body>
 </html>

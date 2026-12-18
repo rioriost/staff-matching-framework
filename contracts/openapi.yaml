@@ -16,6 +16,7 @@ paths:
     get:
       operationId: getHealth
       summary: Service liveness
+      description: Demo mode reports an optional PostgreSQL probe, not Azure deployment evidence. Use the readiness endpoint for production database readiness.
       responses:
         "200":
           description: Healthy
@@ -630,6 +631,16 @@ components:
         status: { type: string }
         execution_mode: { type: string, enum: [production, demo] }
         version: { type: string }
+        horizon_db_target_engine: { type: string, description: Design target in demo mode, not the detected engine }
+        horizon_db_cluster_resource_id: { type: "null", description: Demo mode does not verify Azure resource identity }
+        horizon_db_cluster_state: { type: "null", description: Demo mode does not check Azure cluster state }
+        horizon_db_wire_connection_state:
+          type: string
+          enum: [DEMO_IN_MEMORY_MODE, DISCONNECTED, CONNECTED_POSTGRES_WIRE_VERIFIED]
+        horizon_db_expected_schemas:
+          description: Expected schema names in demo mode (not a database inventory)
+          type: array
+          items: { type: string }
         lean4_verified_invariants:
           type: array
           items: { type: string }
