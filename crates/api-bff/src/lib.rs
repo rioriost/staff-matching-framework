@@ -26,8 +26,8 @@ use staff_matching_domain::{
 };
 use staff_matching_feedback_learning::{apply_operator_feedback_with_note, FeedbackUpdateResult};
 use staff_matching_security_guard::{
-    build_tenant_stack_plan, evaluate_pii_access, AccessContext, AuditChainRecord, AuditLedger,
-    TenantStackCommandPlan, VelocityLimiter,
+    build_tenant_stack_plan, AccessContext, AuditChainRecord, AuditLedger, TenantStackCommandPlan,
+    VelocityLimiter,
 };
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
@@ -907,9 +907,6 @@ async fn reveal_pii_handler(
         .map(|t| t.starts_with("JIT-") && t.len() >= 8)
         .unwrap_or(false);
 
-    let current_reveals = state
-        .velocity_limiter
-        .current_count(&caller_tenant, &operator_id);
     let velocity_cap = state.velocity_limiter.velocity_cap();
 
     let ctx = AccessContext {
@@ -921,22 +918,14 @@ async fn reveal_pii_handler(
         role,
         pii_class: req.pii_class,
         has_jit_ticket: has_jit,
-        reveals_in_15m: current_reveals,
+        reveals_in_15m: 0,
         velocity_cap,
     };
 
-    let decision = if role == AppRole::SecurityAdmin {
-        Decision::DenyInsufficientRole
-    } else {
-        evaluate_pii_access(&ctx)
-    };
-    let new_count = if decision == Decision::Allow && req.pii_class == PiiClass::ClassB {
+    let (decision, new_count) =
         state
             .velocity_limiter
-            .record_reveal(&caller_tenant, &operator_id)
-    } else {
-        current_reveals
-    };
+            .evaluate_reveal(&caller_tenant, &operator_id, ctx);
 
     let audit_entry = state.audit_ledger.append(
         &caller_tenant,
@@ -2265,6 +2254,39 @@ mod tests {
         let evaluated =
             evaluate_job_candidates(&jobs[0], &staff, &weights, &[], &sandbox, &[], &[]);
         assert!(evaluated.iter().all(|entry| !entry.eligible));
+    }
+
+    #[tokio::test]
+    async fn demo_contact_reveal_reports_remaining_budget() {
+        let mut state = AppState::new_seeded();
+        state.velocity_limiter = VelocityLimiter::new(1);
+        let app = build_app(state);
+        let reveal = |role: &'static str| {
+            app.clone().oneshot(
+                Request::post("/api/v1/staff/stf-1001/reveal-pii")
+                    .header("content-type", "application/json")
+                    .header("x-operator-role", role)
+                    .body(Body::from(
+                        r#"{"pii_class":"ClassB","business_reason":"Demo budget check"}"#,
+                    ))
+                    .unwrap(),
+            )
+        };
+        for (role, status, budget) in [
+            ("SecurityAdmin", StatusCode::FORBIDDEN, 1),
+            ("Operator", StatusCode::OK, 0),
+            ("Operator", StatusCode::TOO_MANY_REQUESTS, 0),
+        ] {
+            let response = reveal(role).await.unwrap();
+            assert_eq!(response.status(), status);
+            let body = to_bytes(response.into_body(), 65536).await.unwrap();
+            let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data["remaining_velocity_budget_15m"], budget);
+            assert_eq!(
+                data.get("unmasked_data").is_some(),
+                status == StatusCode::OK
+            );
+        }
     }
 
     #[tokio::test]

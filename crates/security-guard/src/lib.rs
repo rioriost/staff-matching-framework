@@ -2,8 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use staff_matching_domain::{AppRole, Decision, IsolationMode, PiiClass};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Request context evaluated by the Lean 4–verified access decision function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +32,7 @@ pub fn can_access_resource(ctx: &AccessContext) -> bool {
     }
 }
 
-/// Formal 5-role RBAC + JIT Ticket + Velocity Cap + Fabric PII guard (`INV-PII-02`).
-/// Matches `StaffMatchingSpec.TenancyAndPii.evaluatePiiAccess` in Lean 4.
+/// Demo role, JIT, and velocity policy. The Lean oracle is checked separately by `can_reveal_pii_lean`.
 pub fn evaluate_pii_access(ctx: &AccessContext) -> Decision {
     if ctx.caller_tenant != ctx.target_tenant {
         return Decision::DenyCrossTenant;
@@ -74,35 +74,69 @@ pub fn evaluate_pii_access(ctx: &AccessContext) -> Decision {
     }
 }
 
-/// Token-bucket / 15-minute window velocity tracker per `(tenant_id, operator_id)`.
+const VELOCITY_WINDOW: Duration = Duration::from_secs(15 * 60);
+type RevealTimes = HashMap<(String, String), VecDeque<Instant>>;
+
+/// In-memory, rolling 15-minute contact reveal budget per `(tenant_id, operator_id)`.
 #[derive(Debug, Clone)]
 pub struct VelocityLimiter {
     velocity_cap: u32,
-    counters: Arc<Mutex<HashMap<(String, String), u32>>>,
+    reveals: Arc<Mutex<RevealTimes>>,
 }
 
 impl VelocityLimiter {
     pub fn new(velocity_cap: u32) -> Self {
         Self {
             velocity_cap,
-            counters: Arc::new(Mutex::new(HashMap::new())),
+            reveals: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn current_count(&self, tenant_id: &str, operator_id: &str) -> u32 {
-        let guard = self.counters.lock().expect("velocity lock poisoned");
-        *guard
-            .get(&(tenant_id.to_string(), operator_id.to_string()))
-            .unwrap_or(&0)
+    /// Apply the demo policy and record allowed contact disclosures atomically.
+    pub fn evaluate_reveal(
+        &self,
+        tenant_id: &str,
+        operator_id: &str,
+        ctx: AccessContext,
+    ) -> (Decision, u32) {
+        self.evaluate_reveal_with_clock(tenant_id, operator_id, ctx, Instant::now)
     }
 
-    pub fn record_reveal(&self, tenant_id: &str, operator_id: &str) -> u32 {
-        let mut guard = self.counters.lock().expect("velocity lock poisoned");
-        let entry = guard
-            .entry((tenant_id.to_string(), operator_id.to_string()))
-            .or_insert(0);
-        *entry += 1;
-        *entry
+    fn evaluate_reveal_with_clock(
+        &self,
+        tenant_id: &str,
+        operator_id: &str,
+        mut ctx: AccessContext,
+        clock: impl FnOnce() -> Instant,
+    ) -> (Decision, u32) {
+        let mut reveals = self.reveals.lock().expect("velocity lock poisoned");
+        let now = clock();
+        let key = (tenant_id.to_string(), operator_id.to_string());
+        let count = reveals.get_mut(&key).map_or(0, |timestamps| {
+            while timestamps
+                .front()
+                .is_some_and(|then| now.duration_since(*then) >= VELOCITY_WINDOW)
+            {
+                timestamps.pop_front();
+            }
+            u32::try_from(timestamps.len()).unwrap_or(u32::MAX)
+        });
+        ctx.reveals_in_15m = count;
+        ctx.velocity_cap = self.velocity_cap;
+        let decision = if ctx.role == AppRole::SecurityAdmin {
+            Decision::DenyInsufficientRole
+        } else {
+            evaluate_pii_access(&ctx)
+        };
+        if decision == Decision::Allow && ctx.pii_class == PiiClass::ClassB {
+            reveals.entry(key).or_default().push_back(now);
+            (decision, count.saturating_add(1))
+        } else {
+            if count == 0 {
+                reveals.remove(&key);
+            }
+            (decision, count)
+        }
     }
 
     pub fn velocity_cap(&self) -> u32 {
@@ -437,35 +471,34 @@ mod tests {
         }
     }
 
+    fn operator_contact_context() -> AccessContext {
+        AccessContext {
+            caller_tenant: 1,
+            target_tenant: 1,
+            isolation_mode: IsolationMode::SharedPoolRls,
+            caller_stamp: 1,
+            target_stamp: 1,
+            role: AppRole::Operator,
+            pii_class: PiiClass::ClassB,
+            has_jit_ticket: false,
+            reveals_in_15m: 0,
+            velocity_cap: 20,
+        }
+    }
+
     #[test]
     fn velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies() {
         let limiter = VelocityLimiter::new(20);
         let ledger = AuditLedger::new();
         let tenant = "11111111-1111-1111-1111-111111111111";
         let operator = "op-001";
+        let ctx = operator_contact_context();
+        let now = Instant::now();
 
         for i in 0..20 {
-            let current = limiter.current_count(tenant, operator);
-            let ctx = AccessContext {
-                caller_tenant: 1,
-                target_tenant: 1,
-                isolation_mode: IsolationMode::SharedPoolRls,
-                caller_stamp: 1,
-                target_stamp: 1,
-                role: AppRole::Operator,
-                pii_class: PiiClass::ClassB,
-                has_jit_ticket: false,
-                reveals_in_15m: current,
-                velocity_cap: limiter.velocity_cap(),
-            };
-            let decision = evaluate_pii_access(&ctx);
-            assert_eq!(
-                decision,
-                Decision::Allow,
-                "Reveal #{} should be allowed",
-                i + 1
-            );
-            let new_count = limiter.record_reveal(tenant, operator);
+            let (decision, new_count) =
+                limiter.evaluate_reveal_with_clock(tenant, operator, ctx, || now);
+            assert_eq!((decision, new_count), (Decision::Allow, i + 1));
             ledger.append(
                 tenant,
                 operator,
@@ -478,23 +511,8 @@ mod tests {
             );
         }
 
-        // 21st request within 15 minutes must be blocked!
-        let current = limiter.current_count(tenant, operator);
-        assert_eq!(current, 20);
-        let ctx_21 = AccessContext {
-            caller_tenant: 1,
-            target_tenant: 1,
-            isolation_mode: IsolationMode::SharedPoolRls,
-            caller_stamp: 1,
-            target_stamp: 1,
-            role: AppRole::Operator,
-            pii_class: PiiClass::ClassB,
-            has_jit_ticket: false,
-            reveals_in_15m: current,
-            velocity_cap: limiter.velocity_cap(),
-        };
-        let decision_21 = evaluate_pii_access(&ctx_21);
-        assert_eq!(decision_21, Decision::DenyVelocityLimitExceeded);
+        let (decision, count) = limiter.evaluate_reveal_with_clock(tenant, operator, ctx, || now);
+        assert_eq!((decision, count), (Decision::DenyVelocityLimitExceeded, 20));
         ledger.append(
             tenant,
             operator,
@@ -502,12 +520,53 @@ mod tests {
             "staff-021",
             PiiClass::ClassB,
             None,
-            decision_21,
-            current,
+            decision,
+            count,
         );
 
         assert!(ledger.verify_integrity());
         assert_eq!(ledger.snapshot().len(), 21);
+    }
+
+    #[test]
+    fn contact_reveal_budget_recovers_one_slot_at_a_time_after_fifteen_minutes() {
+        let limiter = VelocityLimiter::new(2);
+        let now = Instant::now();
+        let later = Duration::from_secs(1);
+        let fifteen_minutes = Duration::from_secs(900);
+        let reveal = |after| {
+            limiter
+                .evaluate_reveal_with_clock("t1", "op1", operator_contact_context(), || now + after)
+        };
+        assert_eq!(reveal(Duration::ZERO), (Decision::Allow, 1));
+        assert_eq!(reveal(later), (Decision::Allow, 2));
+        assert_eq!(
+            reveal(fifteen_minutes - Duration::from_nanos(1)),
+            (Decision::DenyVelocityLimitExceeded, 2)
+        );
+        assert_eq!(reveal(fifteen_minutes), (Decision::Allow, 2));
+        assert_eq!(
+            reveal(fifteen_minutes),
+            (Decision::DenyVelocityLimitExceeded, 2)
+        );
+        assert_eq!(reveal(fifteen_minutes + later), (Decision::Allow, 2));
+    }
+
+    #[test]
+    fn simultaneous_contact_requests_use_only_the_available_slot() {
+        let limiter = VelocityLimiter::new(1);
+        let start = std::sync::Barrier::new(2);
+        let request = || {
+            start.wait();
+            limiter.evaluate_reveal("t1", "op1", operator_contact_context())
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let other = scope.spawn(request);
+            (request(), other.join().unwrap())
+        });
+        let allow = (Decision::Allow, 1);
+        let deny = (Decision::DenyVelocityLimitExceeded, 1);
+        assert!((first, second) == (allow, deny) || (first, second) == (deny, allow));
     }
 
     #[test]

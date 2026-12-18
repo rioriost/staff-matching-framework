@@ -37,7 +37,7 @@
    - `lake exe oracle-gen` から生成したテストベクタを Rust 実装および SQL と突合する **Differential Testing** により、証明モデルと実行コードの乖離を防止。
 3. **選択可能なテナント分離（Shared RLS / Deployment Stamps）と PII 大量窃取防止**
    - テナント契約ティアに応じ、共有クラスタ上の **`FORCE ROW LEVEL SECURITY`（Shared RLS）** と、HorizonDB・Azure Storage・Key Vault CMK を物理分離する **`Deployment Stamps`** をテナント単位で選択可能。
-   - テナント内でも 5 つの RBAC ロール（`MatchingOperator`, `BranchManager`, `SecurityAdmin`, `ComplianceOfficer`, `FabricAnalyticsReader`）ごとに PII 射影を制御。さらに **Token-Bucket 速度制限（15 分あたり最大 20 件の連絡先開示）** と **SHA-256 ハッシュチェーン監査証跡** により、内部不正による大量名簿持ち出しを防止。
+   - デモの連絡先開示では RBAC に加え、上限が適用される開示を **テナント・オペレーターごとに直近15分で20件** に制限し、**SHA-256 ハッシュチェーン**に記録します。開示枠と監査記録はデモプロセス内のみで保持し、本番 API は連絡先を開示しません。
 4. **オペレーター暗黙知のオンライン学習（Contextual Multiplicative Weights）**
    - オペレーターが候補提案に対して行う評価（推薦・条件調整・見送り）および理由軸（スキル・賃金・通勤・定着実績・シフト）を、オペレーター個人の重みベクトル $w_u \in [500\text{bp}, 3000\text{bp}]^5$（$\sum w_u = 10000\text{bp}$）へ即時反映し、次回のマッチング順位をパーソナライズ。
 5. **Rust + 連結成分分解 × 最小費用流（MCMF）ソルバ**
