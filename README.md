@@ -233,7 +233,7 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、稼働中テナントに有効な所属ロールが必要です。現時点では共有 RLS テナントのみ対応し、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
-`/api/v1/readyz` は、接続と RLS に加え、参照・割当が依存するテーブル・ビュー・関数への実行用ロールの権限を確認し、不足があれば `503` を返します。
+`/api/v1/readyz` は、接続と RLS に加え、参照・割当が依存するテーブル・ビュー・関数への実行用ロールの権限を確認します。本番では、必要な条件を満たさない場合や接続から権限確認までのプローブが5秒以内に完了しない場合に `503` を返します。
 
 ---
 

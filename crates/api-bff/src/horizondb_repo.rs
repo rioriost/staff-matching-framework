@@ -3,6 +3,7 @@ use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres_native_tls::MakeTlsConnector;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio_postgres::{config::SslMode, Client, Config};
@@ -14,6 +15,7 @@ pub const REQUIRED_HORIZON_SCHEMAS: [&str; 5] = [
     "pii_vault",
     "saas_control",
 ];
+const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HorizonDbError {
@@ -21,6 +23,7 @@ pub enum HorizonDbError {
     TlsRequiredInProduction { current_ssl_mode: String },
     ConnectionFailed(String),
     QueryFailed(String),
+    ReadinessTimeout,
     UnsafeDatabaseRole,
     MigrationIoError { path: String, detail: String },
     MigrationSqlError { step: String, detail: String },
@@ -40,6 +43,7 @@ impl fmt::Display for HorizonDbError {
             ),
             Self::ConnectionFailed(msg) => write!(f, "HorizonDB wire connection failed: {}", msg),
             Self::QueryFailed(msg) => write!(f, "HorizonDB query failed: {}", msg),
+            Self::ReadinessTimeout => write!(f, "PostgreSQL readiness probe timed out"),
             Self::UnsafeDatabaseRole => {
                 write!(
                     f,
@@ -324,7 +328,16 @@ impl HorizonDbRepository {
         Ok(config)
     }
 
-    async fn connect(&self, mode: ExecutionMode) -> Result<Client, HorizonDbError> {
+    async fn connect_with_driver(
+        &self,
+        mode: ExecutionMode,
+    ) -> Result<
+        (
+            Client,
+            impl Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+        ),
+        HorizonDbError,
+    > {
         let config = self.connection_config(mode)?;
         let mut builder = TlsConnector::builder();
         builder.min_protocol_version(Some(Protocol::Tlsv12));
@@ -341,11 +354,14 @@ impl HorizonDbRepository {
                 .build()
                 .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?,
         );
-        let (client, connection) =
-            tokio::time::timeout(Duration::from_secs(3), config.connect(tls))
-                .await
-                .map_err(|_| HorizonDbError::ConnectionFailed("connection timed out".into()))?
-                .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))?;
+        tokio::time::timeout(Duration::from_secs(3), config.connect(tls))
+            .await
+            .map_err(|_| HorizonDbError::ConnectionFailed("connection timed out".into()))?
+            .map_err(|err| HorizonDbError::ConnectionFailed(err.to_string()))
+    }
+
+    async fn connect(&self, mode: ExecutionMode) -> Result<Client, HorizonDbError> {
+        let (client, connection) = self.connect_with_driver(mode).await?;
         tokio::spawn(async move {
             if let Err(err) = connection.await {
                 tracing::warn!(%err, "PostgreSQL connection closed with an error");
@@ -359,6 +375,14 @@ impl HorizonDbRepository {
         mode: ExecutionMode,
     ) -> Result<Client, HorizonDbError> {
         let client = self.connect(mode).await?;
+        Self::validate_runtime_client(&client, mode).await?;
+        Ok(client)
+    }
+
+    async fn validate_runtime_client(
+        client: &Client,
+        mode: ExecutionMode,
+    ) -> Result<(), HorizonDbError> {
         if mode == ExecutionMode::Production {
             let row = client
                 .query_one(
@@ -385,7 +409,7 @@ impl HorizonDbRepository {
                 ));
             }
         }
-        Ok(client)
+        Ok(())
     }
 
     /// Read-only readiness probe for wire connectivity, schemas, and runtime privileges.
@@ -394,9 +418,28 @@ impl HorizonDbRepository {
         &self,
         mode: ExecutionMode,
     ) -> Result<HorizonDbReadinessReport, HorizonDbError> {
-        let client = self.runtime_client(mode).await?;
+        tokio::time::timeout(READINESS_TIMEOUT, async {
+            let (client, connection) = self.connect_with_driver(mode).await?;
+            // Keep the driver in the timed future so an expired probe drops the socket.
+            tokio::select! {
+                report = self.inspect_readiness(&client, mode) => report,
+                result = connection => Err(HorizonDbError::ConnectionFailed(match result {
+                    Ok(()) => "connection closed during readiness probe".into(),
+                    Err(err) => err.to_string(),
+                })),
+            }
+        })
+        .await
+        .map_err(|_| HorizonDbError::ReadinessTimeout)?
+    }
 
-        let verified_schemas = verified_schemas(&client).await?;
+    async fn inspect_readiness(
+        &self,
+        client: &Client,
+        mode: ExecutionMode,
+    ) -> Result<HorizonDbReadinessReport, HorizonDbError> {
+        Self::validate_runtime_client(client, mode).await?;
+        let verified_schemas = verified_schemas(client).await?;
 
         let missing: Vec<String> = REQUIRED_HORIZON_SCHEMAS
             .iter()
@@ -932,6 +975,47 @@ mod tests {
             unreachable.describe_wire_state(ExecutionMode::Demo).await,
             "DISCONNECTED"
         );
+    }
+
+    #[tokio::test]
+    async fn readiness_timeout_closes_connection_stalled_after_startup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let repo = HorizonDbRepository::with_connection_config(
+            Some(format!(
+                "host=127.0.0.1 port={port} user=fixture dbname=fixture sslmode=disable"
+            )),
+            "disable",
+        );
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let len = socket.read_u32().await.unwrap() as usize;
+            let mut startup = [0; 512];
+            socket.read_exact(&mut startup[..len - 4]).await.unwrap();
+            // Send AuthenticationOk and ReadyForQuery, then leave the query unanswered.
+            socket
+                .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+                .await
+                .unwrap();
+            let mut requests = Vec::new();
+            socket.read_to_end(&mut requests).await.unwrap();
+            assert!(requests
+                .windows(b"FROM pg_namespace".len())
+                .any(|bytes| bytes == b"FROM pg_namespace"));
+        };
+        let test_deadline = Duration::from_secs(8);
+        let (probe, peer_closed) = tokio::join!(
+            tokio::time::timeout(test_deadline, repo.probe_readiness(ExecutionMode::Demo)),
+            tokio::time::timeout(test_deadline, server)
+        );
+        assert_eq!(
+            probe.expect("readiness must return even if a probe query stalls"),
+            Err(HorizonDbError::ReadinessTimeout)
+        );
+        peer_closed.expect("a timed-out probe must close its connection");
     }
 
     #[test]

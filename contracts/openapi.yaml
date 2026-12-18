@@ -32,7 +32,7 @@ paths:
         "200":
           description: Backend ready
         "503":
-          description: Production database, TLS, required schema, or runtime privileges are unavailable
+          description: Production database, TLS, required schema, or runtime privileges are unavailable, or the readiness probe exceeded five seconds
   /api/v1/master-data/summary:
     get:
       operationId: getMasterDataSummary
