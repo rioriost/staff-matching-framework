@@ -486,7 +486,8 @@ pub struct SaasMetricsResponse {
     pub demo_mcmf_sample: Option<GlobalMcmfSummary>,
     pub audit_chain_verified: bool,
     pub total_audit_events: usize,
-    pub sentinel_pii_alerts_last_24h: usize,
+    pub demo_denied_reveal_requests_since_start: usize,
+    pub sentinel_pii_alerts_last_24h: Option<usize>,
     pub enforced_resource_tags: BTreeMap<String, String>,
 }
 
@@ -509,7 +510,8 @@ async fn saas_metrics_handler(State(state): State<AppState>) -> Json<SaasMetrics
         demo_mcmf_sample: state.demo_mcmf_sample.clone(),
         audit_chain_verified: audit.verified,
         total_audit_events: audit.total_records,
-        sentinel_pii_alerts_last_24h: audit.denied_records,
+        demo_denied_reveal_requests_since_start: audit.denied_records,
+        sentinel_pii_alerts_last_24h: None,
         enforced_resource_tags: BTreeMap::from([
             ("SecurityControl".into(), "Ignore".into()),
             ("CostControl".into(), "Ignore".into()),
@@ -947,8 +949,7 @@ async fn reveal_pii_handler(
                 "remaining_velocity_budget_15m": velocity_cap.saturating_sub(new_count),
                 "audit_chain_hash": audit_entry.current_hash,
                 "audit_seq": audit_entry.seq,
-                "sentinel_alert_emitted": decision == Decision::DenyVelocityLimitExceeded || decision == Decision::DenyCrossTenant,
-                "business_reason_logged": req.business_reason,
+                "sentinel_alert_emitted": false,
             })),
         )
             .into_response());
@@ -2285,6 +2286,12 @@ mod tests {
                 data.get("unmasked_data").is_some(),
                 status == StatusCode::OK
             );
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(data["decision"], "DENY_VELOCITY_LIMIT");
+                assert_eq!(data["sentinel_alert_emitted"], false);
+                assert!(data.get("business_reason_logged").is_none());
+                assert_eq!(data["audit_seq"], 3);
+            }
         }
     }
 
@@ -2362,7 +2369,11 @@ mod tests {
         let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(data["audit_chain_verified"], true);
         assert_eq!(data["total_audit_events"], 3);
-        assert_eq!(data["sentinel_pii_alerts_last_24h"], 1);
+        assert_eq!(data["demo_denied_reveal_requests_since_start"], 1);
+        assert_eq!(
+            data.get("sentinel_pii_alerts_last_24h"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     #[tokio::test]

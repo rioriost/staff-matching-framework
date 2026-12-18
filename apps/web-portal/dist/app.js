@@ -1624,11 +1624,12 @@ async function renderCandidateDeepDive(job, staffId) {
           }
           setToast(`✅ [${state.currentRole}] ${piiClass} 開示成功 — SHA-256 監査ハッシュ記録 #${res.data.audit_seq}`);
         } else {
+          const message = formatPiiDenial(piiClass, res.data);
           if (msgEl) {
             msgEl.style.color = "#be123c";
-            msgEl.textContent = `⛔ [${state.currentRole}] ${piiClass} 開示拒否: ${res.data.decision} (監査 #${res.data.audit_seq} / Sentinel通知: ${res.data.sentinel_alert_emitted})`;
+            msgEl.textContent = message;
           }
-          setToast(`⛔ [${state.currentRole}] ${piiClass} 開示拒否: ${res.data.decision}`);
+          setToast(message);
         }
         await loadAuditOnly();
       });
@@ -1922,13 +1923,20 @@ async function loadStaffAndAuditChain() {
         )}`;
         setToast(`PII (${piiClass}) 開示成功 — SHA-256 監査ハッシュ記録 #${res.data.audit_seq}`);
       } else {
+        const message = formatPiiDenial(piiClass, res.data);
         outBox.style.color = "#be123c";
-        outBox.textContent = `⛔ 開示拒否 [${res.data.decision}] (Sentinel監視イベント発行: ${res.data.sentinel_alert_emitted})`;
-        setToast(`PII 開示ブロック: ${res.data.decision}`);
+        outBox.textContent = message;
+        setToast(message);
       }
       await loadAuditOnly();
     });
   });
+}
+
+function formatPiiDenial(piiClass, data) {
+  const reason = data?.decision || data?.error || "理由を取得できませんでした";
+  const receipt = Number.isInteger(data?.audit_seq) ? `（デモ監査 #${data.audit_seq}）` : "";
+  return `⛔ ${piiClass} 開示拒否: ${reason}${receipt}`;
 }
 
 async function loadAuditOnly() {
@@ -2073,6 +2081,7 @@ async function loadSaasAdminAndMasterData() {
     <div class="kpi-box">
       <small>HorizonDB DiskANN P95 / 監査検証</small>
       <strong>${m.diskann_recall_p95_ms == null ? "未計測" : `${m.diskann_recall_p95_ms} ms`} / ${m.audit_chain_verified ? "Integrity OK" : "未確認"}</strong>
+      <small>デモの開示拒否（起動後累計）: ${m.demo_denied_reveal_requests_since_start ?? "未計測"}</small>
     </div>
   `;
 

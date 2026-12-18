@@ -251,6 +251,7 @@ function makeEl(id) {
       if (attr === "data-staff") return "stf-1001";
       if (attr === "data-prop") return "PROP-JOB-TYO-3001-STF-TYO-1001";
       if (attr === "data-verdict") return "ACCEPT";
+      if (attr === "data-class") return "ClassB";
       return "";
     },
     addEventListener(type, fn) {
@@ -263,6 +264,10 @@ function makeEl(id) {
         if (sel === ".reason-select") return el._mockCards.map((c) => c.reasonSelect);
         if (sel === ".fb-btn") return el._mockCards.flatMap((c) => c.fbBtns);
         if (sel === ".btn-inspect-cand" || sel === ".btn-pin-cand") return [];
+      }
+      if ((id === "staff-pii-list" && sel === ".btn-reveal-pii")
+          || (id === "candidate-deepdive-header" && sel === ".btn-deepdive-reveal")) {
+        return [el._revealButton ??= makeEl("reveal-button")];
       }
       return [makeEl("child")];
     },
@@ -656,6 +661,11 @@ const sandbox = {
       payload = { jobs: [mockJob] };
     } else if (url.startsWith("/api/v1/matching/proposals")) {
       payload = { proposals: [] };
+    } else if (options.method === "POST" && url.endsWith("/reveal-pii")) {
+      return {
+        status: 429,
+        json: async () => ({ decision: "DENY_VELOCITY_LIMIT", audit_seq: 9, sentinel_alert_emitted: false }),
+      };
     } else if (url.startsWith("/api/v1/staff/")) {
       const isSecond = url.includes("stf-1002");
       payload = {
@@ -716,6 +726,8 @@ const sandbox = {
         dedicated_stamp_tenants: 1,
         diskann_recall_p95_ms: null,
         demo_mcmf_sample: { elapsed_ms: 42, assigned_pairs: 2000 },
+        demo_denied_reveal_requests_since_start: 7,
+        sentinel_pii_alerts_last_24h: null,
       };
     } else if (url.startsWith("/api/v1/master/summary")) {
       payload = {
@@ -1059,6 +1071,22 @@ await switchTenant(firstTenant);
 if (auditList.innerHTML !== ""
     || elements.get("audit-integrity-badge").textContent !== "監査記録を取得できませんでした") {
   throw new Error("An unavailable audit list must clear stale records without claiming tampering");
+}
+rejectAudit = false;
+
+for (const [panelId, messageId] of [
+  ["candidate-deepdive-header", "deepdive-pii-audit-msg"],
+  ["staff-pii-list", "pii-box-stf-1001"],
+]) {
+  const reveal = elements.get(panelId)._revealButton;
+  await reveal._on_click({ currentTarget: reveal });
+  const message = elements.get(messageId).textContent;
+  if (!message.includes("DENY_VELOCITY_LIMIT") || !message.includes("デモ監査 #9") || message.includes("Sentinel")) {
+    throw new Error(`${panelId} must display only the recorded local audit result for a denied reveal`);
+  }
+}
+if (!elements.get("saas-metrics-summary").innerHTML.includes("デモの開示拒否（起動後累計）: 7")) {
+  throw new Error("The control panel must identify the local denial count as a demo-process total");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

@@ -330,15 +330,15 @@
             <span class="badge badge-lean">INV-TENANT-01 &amp; INV-PII-02</span>
           </div>
           <p class="card-desc">
-            一覧取得時は <strong>Class A（マイナンバー・口座）</strong> および <strong>Class B（氏名・電話番号・住所）</strong> をデフォルトでマスキング。開示操作は RBAC ロール・JIT 承認チケット・<strong>15分間20件の Token Bucket Velocity 上限</strong>で保護されます。
+            <strong>Class A（マイナンバー・口座）</strong> および <strong>Class B（氏名・電話番号・住所）</strong> の開示制御をデモデータで確認できます。上限の対象となる連絡先開示は、<strong>直近15分で20件</strong>に制限します。
           </p>
           <div class="jit-bar">
             <label class="ctrl-field">
-              <span class="ctrl-label">JIT 承認チケット番号（ComplianceOfficer / Class A 復号用）</span>
+              <span class="ctrl-label">デモ JIT チケット番号（ComplianceOfficer / Class A）</span>
               <input id="jit-ticket-input" type="text" value="JIT-2026-8841" />
             </label>
             <label class="ctrl-field">
-              <span class="ctrl-label">開示業務理由（監査ログ記録必須）</span>
+              <span class="ctrl-label">開示業務理由（デモ入力・保存されません）</span>
               <input id="pii-reason-input" type="text" value="内定後面談連絡および就業条件明示書送付のため" />
             </label>
           </div>
@@ -347,11 +347,11 @@
 
         <div class="card">
           <div class="card-header">
-            <h2>改ざん検知 SHA-256 監査ハッシュチェーン &amp; Sentinel 連携</h2>
-            <span id="audit-integrity-badge" class="badge badge-lean">Chain Integrity: VERIFIED</span>
+            <h2>デモ監査ログ（SHA-256 ハッシュチェーン）</h2>
+            <span id="audit-integrity-badge" class="badge badge-lean">監査記録を確認中...</span>
           </div>
           <p class="card-desc">
-            すべての PII 開示試行（許可・拒否とも）は直前レコードのハッシュ値 <code>prev_hash</code> を連結した SHA-256 ハッシュチェーンとして記録され、閾値超過時は Microsoft Sentinel へ即時通知されます。
+            開示を許可・拒否した結果を、テナントごとの SHA-256 ハッシュチェーンに記録します。このデモから Microsoft Sentinel への通知は行いません。
           </p>
           <div id="audit-chain-list" class="audit-log-list"></div>
         </div>

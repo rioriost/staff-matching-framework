@@ -104,6 +104,7 @@ paths:
     get:
       operationId: listSecurityAlerts
       summary: SaaS Provider Control Plane — PII velocity alerts, Sentinel incidents, and hash-chain integrity status
+      description: Planned control-plane endpoint. The current demo records local audit events and does not send or fetch Sentinel incidents.
       responses:
         "200":
           description: Security alerts and audit status
