@@ -39,6 +39,9 @@ const requiredIds = [
   "candidate-employment-history",
   "candidate-evidence-list",
   "add-evidence-form",
+  "evidence-kind-select",
+  "evidence-source-select",
+  "evidence-note-input",
   "introductions-list",
   "fabric-question-input",
   "fabric-iq-result",
@@ -425,6 +428,11 @@ let operatorViewResponseGate = null;
 let revealResponseGate = null;
 let failRevealNetwork = false;
 let revealPostCount = 0;
+const mockEvidence = new Map();
+let evidencePostCount = 0;
+let lastEvidencePost;
+let evidenceResponseGate = null;
+let evidenceFailure = null;
 
 const firstTenant = "11111111-1111-1111-1111-111111111111";
 const secondTenant = "22222222-2222-2222-2222-222222222222";
@@ -525,6 +533,9 @@ const sandbox = {
   },
   fetch: async (url, options = {}) => {
     const roleHdr = (options.headers && options.headers["x-operator-role"]) || "Operator";
+    const staffId = /^\/api\/v1\/staff\/([^/?]+)/.exec(url)?.[1];
+    const evidenceKey = `${options.headers?.["x-tenant-id"]}:${staffId}`;
+    const evidenceSnapshot = mockEvidence.get(evidenceKey) ?? mockStaffProfile.evidence_items;
     if (operatorViewResponseGate?.matches(url, options.headers)) {
       await operatorViewResponseGate.promise;
     }
@@ -708,6 +719,21 @@ const sandbox = {
         status: 429,
         json: async () => ({ decision: "DENY_VELOCITY_LIMIT", audit_seq: 9, sentinel_alert_emitted: false }),
       };
+    } else if (options.method === "POST" && url.endsWith("/evidence")) {
+      evidencePostCount++;
+      lastEvidencePost = { staffId, ...JSON.parse(options.body) };
+      if (evidenceFailure === "network") throw new TypeError("Failed to fetch");
+      if (evidenceFailure === "refused") {
+        return { status: 404, json: async () => ({ error: "STAFF_NOT_FOUND" }) };
+      }
+      if (evidenceFailure === "invalid receipt") {
+        return { status: 201, json: async () => ({}) };
+      }
+      const added = { ...lastEvidencePost, id: `evidence-${evidencePostCount}`, staff_id: staffId };
+      if (evidenceResponseGate) await evidenceResponseGate;
+      const items = [added, ...(mockEvidence.get(evidenceKey) ?? mockStaffProfile.evidence_items)];
+      mockEvidence.set(evidenceKey, items);
+      return { status: 201, json: async () => ({ staff_id: staffId, added, evidence_items: items }) };
     } else if (url.startsWith("/api/v1/staff/")) {
       const isSecond = url.includes("stf-1002");
       payload = {
@@ -717,6 +743,7 @@ const sandbox = {
           staff_id: isSecond ? "stf-1002" : "stf-1001",
           staff_code: isSecond ? "STF-TYO-1002" : "STF-TYO-1001",
           masked_display_name: isSecond ? "佐* 美咲 (STF-TYO-1002)" : roleDisplayName,
+          evidence_items: evidenceSnapshot,
         }),
       };
     } else if (url.startsWith("/api/v1/staff")) {
@@ -1327,6 +1354,67 @@ for (const [panelId, messageId] of revealPanels) {
 }
 if (!elements.get("saas-metrics-summary").innerHTML.includes("デモの開示拒否（起動後累計）: 7")) {
   throw new Error("The control panel must identify the local denial count as a demo-process total");
+}
+
+const submitEvidence = () => elements.get("add-evidence-form")._on_submit({ preventDefault() {} });
+const evidenceNote = elements.get("evidence-note-input");
+const evidenceList = elements.get("candidate-evidence-list");
+const statusToast = elements.get("status-toast");
+elements.get("evidence-kind-select").value = "work_fact";
+elements.get("evidence-source-select").value = "authorized_reference";
+evidenceNote.value = "  エビデンス追記テスト  ";
+const originalEvidence = evidenceList.innerHTML;
+for (const [failure, expectedMessage] of [
+  ["refused", "STAFF_NOT_FOUND"],
+  ["network", "保存を確認できませんでした"],
+  ["invalid receipt", "保存を確認できませんでした"],
+]) {
+  evidenceFailure = failure;
+  await submitEvidence();
+  if (evidenceNote.value !== "  エビデンス追記テスト  " || evidenceList.innerHTML !== originalEvidence
+      || !statusToast.textContent.includes(expectedMessage) || statusToast.textContent.includes("追記しました")) {
+    throw new Error(`${failure}: evidence without a confirmed save must keep the original input and report the failure`);
+  }
+}
+evidenceFailure = null;
+await submitEvidence();
+if (evidenceNote.value !== "" || !statusToast.textContent.includes("追記しました")
+    || !evidenceList.innerHTML.includes("エビデンス追記テスト") || lastEvidencePost.staffId !== "stf-1001"
+    || lastEvidencePost.note !== "エビデンス追記テスト" || lastEvidencePost.source !== "authorized_reference") {
+  throw new Error("A confirmed evidence receipt must update the targeted staff's list and clear the submitted note");
+}
+
+evidenceNote.value = "職務範囲 <追加分>";
+let releaseEvidence;
+evidenceResponseGate = new Promise((resolve) => { releaseEvidence = resolve; });
+const countBeforePendingSave = evidencePostCount;
+const savingEvidence = submitEvidence();
+evidenceNote.value = "次の追記メモ";
+const duplicateSave = submitEvidence();
+const olderProfileResponse = delayViewResponses((url) => url === "/api/v1/staff/stf-1001");
+const selectedCard = elements.get("proposals-container")._mockCards[0];
+const olderProfile = selectedCard._on_click({ target: { closest: () => null } });
+releaseEvidence();
+await Promise.all([savingEvidence, duplicateSave]);
+olderProfileResponse.release();
+await olderProfile;
+if (evidencePostCount !== countBeforePendingSave + 1 || evidenceNote.value !== "次の追記メモ"
+    || olderProfileResponse.requests.length !== 1 || !evidenceList.innerHTML.includes("職務範囲 &lt;追加分&gt;")) {
+  throw new Error("A pending evidence save must preserve newer input, deduplicate submits, and outlast an older detail read");
+}
+
+evidenceResponseGate = new Promise((resolve) => { releaseEvidence = resolve; });
+const oldEvidenceSave = submitEvidence();
+await switchTenant(secondTenant);
+evidenceNote.value = "新しいテナントのメモ";
+const newScopeToast = statusToast.textContent;
+const newScopeEvidence = evidenceList.innerHTML;
+releaseEvidence();
+await oldEvidenceSave;
+evidenceResponseGate = null;
+if (evidenceNote.value !== "新しいテナントのメモ" || statusToast.textContent !== newScopeToast
+    || evidenceList.innerHTML !== newScopeEvidence) {
+  throw new Error("A late evidence receipt must not change another tenant's form, status, or evidence list");
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

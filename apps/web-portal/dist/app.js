@@ -24,6 +24,7 @@ const state = {
   pendingFeedback: new Set(),
   operatorViewSeq: 0,
   deepDiveReqSeq: 0,
+  evidenceWriteSeq: 0,
   auditReqSeq: 0,
   recalcCount: 0,
 };
@@ -1582,6 +1583,7 @@ async function selectCandidateForDeepDive(staffId) {
 async function renderCandidateDeepDive(job, staffId) {
   const reqSeq = ++state.deepDiveReqSeq;
   const viewSeq = state.operatorViewSeq;
+  const evidenceWriteSeq = state.evidenceWriteSeq;
   const isCurrent = () => reqSeq === state.deepDiveReqSeq && viewSeq === state.operatorViewSeq
     && state.selectedJobId === job.job_id && state.selectedCandidateStaffId === staffId;
   const candEval = state.jobCandidates.find((c) => c.staff_id === staffId);
@@ -1702,32 +1704,30 @@ async function renderCandidateDeepDive(job, staffId) {
     }
   }
 
-  // Render Objective Evidence Records
-  const evContainer = document.getElementById("candidate-evidence-list");
-  if (evContainer && staff) {
-    const records = staff.evidence_items || staff.evidence_records || [];
-    if (records.length === 0) {
-      evContainer.innerHTML = `<div class="mini-card">客観エビデンスはまだ登録されていません。</div>`;
-    } else {
-      evContainer.innerHTML = records
-        .map(
-          (ev) => `
-          <div class="mini-card">
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#475569">
-              <span><strong>[${ev.kind}]</strong> 出典: ${ev.source} (${ev.observed_on || ""})</span>
-              <span style="color:#047857;font-weight:700">✔ ${ev.verification}</span>
-            </div>
-            <div style="margin-top:3px;font-weight:600;color:#0f172a">${ev.note}</div>
-          </div>
-        `
-        )
-        .join("");
-    }
+  // A detail read that started before the save may still contain the old list.
+  if (staff && evidenceWriteSeq === state.evidenceWriteSeq) {
+    renderCandidateEvidence(staff.evidence_items || staff.evidence_records || []);
   }
 
   // Render Dispatch / Placement Lifecycle Records for this job
   const intros = (introRes.data.introductions || []).filter((i) => i.job_id === job.job_id);
   renderIntroductionsList(job, intros);
+}
+
+function renderCandidateEvidence(records) {
+  const container = document.getElementById("candidate-evidence-list");
+  if (!container) return;
+  container.innerHTML = records.length === 0
+    ? `<div class="mini-card">客観エビデンスはまだ登録されていません。</div>`
+    : records.map((ev) => `
+        <div class="mini-card">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#475569">
+            <span><strong>[${escapeHtml(ev.kind)}]</strong> 出典: ${escapeHtml(ev.source)} (${escapeHtml(ev.observed_on)})</span>
+            <span style="color:#047857;font-weight:700">✔ ${escapeHtml(ev.verification)}</span>
+          </div>
+          <div style="margin-top:3px;font-weight:600;color:#0f172a">${escapeHtml(ev.note)}</div>
+        </div>
+      `).join("");
 }
 
 function renderCommuteMapSvg(commute) {
@@ -2405,33 +2405,64 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
+  const pendingEvidence = new Set();
   document.getElementById("add-evidence-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.selectedCandidateStaffId || !state.selectedJob) return;
-    const isCurrent = captureOperatorView();
-    const staffId = state.selectedCandidateStaffId;
-    const kind = document.getElementById("evidence-kind-select").value;
-    const source = document.getElementById("evidence-source-select").value;
+    const { selectedCandidateStaffId: staffId, selectedJobId: jobId } = state;
+    if (!staffId || !jobId || state.selectedJob?.job_id !== jobId) {
+      setToast("客観エビデンスを追記する候補者を選択してください");
+      return;
+    }
+    const isCurrentView = captureOperatorView();
+    const isCurrent = () => isCurrentView()
+      && state.selectedJobId === jobId && state.selectedCandidateStaffId === staffId;
+    const kindEl = document.getElementById("evidence-kind-select");
+    const sourceEl = document.getElementById("evidence-source-select");
     const noteEl = document.getElementById("evidence-note-input");
-    const note = noteEl.value.trim();
-    if (!note) return;
+    const { value: kind } = kindEl;
+    const { value: source } = sourceEl;
+    const originalNote = noteEl.value;
+    const note = originalNote.trim();
+    if (!note) {
+      setToast("客観エビデンスのメモを入力してください");
+      return;
+    }
 
-    await apiFetch(
-      `/api/v1/staff/${encodeURIComponent(staffId)}/evidence`,
-      {
+    const key = `${state.currentTenantId}::${staffId}`;
+    setToast(`候補者 ${staffId} の客観エビデンスを保存中...`);
+    if (pendingEvidence.has(key)) return;
+    pendingEvidence.add(key);
+
+    const unconfirmed = "⚠️ 客観エビデンスの保存を確認できませんでした。入力内容は保持しています。再送する前に記録を確認してください。";
+    let response;
+    try {
+      response = await apiFetch(`/api/v1/staff/${encodeURIComponent(staffId)}/evidence`, {
         method: "POST",
-        body: JSON.stringify({
-          kind,
-          source,
-          verification: "verified",
-          note,
-        }),
-      }
-    );
-    if (!isCurrent() || state.selectedCandidateStaffId !== staffId || !state.selectedJob) return;
-    noteEl.value = "";
-    setToast(`候補者 ${state.selectedCandidateStaffId} に客観エビデンスを追記しました`);
-    await renderCandidateDeepDive(state.selectedJob, state.selectedCandidateStaffId);
+        body: JSON.stringify({ kind, source, verification: "verified", note }),
+      });
+    } catch {
+      if (isCurrent()) setToast(unconfirmed);
+      return;
+    } finally {
+      pendingEvidence.delete(key);
+    }
+    if (!isCurrent()) return;
+
+    const { status, data } = response;
+    if (status >= 400 && status < 500) {
+      setToast(`⛔ 客観エビデンスを保存できませんでした (${data?.error || status})。入力内容は保持しています。`);
+      return;
+    }
+    if (status !== 201 || data?.staff_id !== staffId || !data.added?.id
+        || !Array.isArray(data.evidence_items) || !data.evidence_items.some((item) => item?.id === data.added.id)) {
+      setToast(unconfirmed);
+      return;
+    }
+
+    state.evidenceWriteSeq += 1;
+    renderCandidateEvidence(data.evidence_items);
+    if (noteEl.value === originalNote && kindEl.value === kind && sourceEl.value === source) noteEl.value = "";
+    setToast(`候補者 ${staffId} に客観エビデンスを追記しました`);
   });
 
   document.getElementById("btn-create-intro").addEventListener("click", async () => {
