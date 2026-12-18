@@ -83,14 +83,6 @@ fn authorize(
     })
 }
 
-async fn connect(state: &AppState) -> Result<Client, Response> {
-    state
-        .horizon_repo
-        .runtime_client(state.execution_mode)
-        .await
-        .map_err(unavailable)
-}
-
 async fn tenant_transaction<'a>(
     client: &'a mut Client,
     principal: &TenantPrincipal,
@@ -179,27 +171,33 @@ async fn read(
     key: &str,
 ) -> ApiResult {
     let principal = authorize(&state, &headers, q.tenant_id.as_deref())?;
-    let mut client = connect(&state).await?;
-    let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
     let status = q.status.filter(|s| s != "all");
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
-    let rows = tx
-        .query(
-            sql,
-            &[
-                &principal.tenant,
-                &branches,
-                &id,
-                &status,
-                &q.q,
-                &limit,
-                &offset,
-            ],
-        )
+    let rows = state
+        .horizon_repo
+        .with_runtime_client(state.execution_mode, |mut client| async move {
+            let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
+            let rows = tx
+                .query(
+                    sql,
+                    &[
+                        &principal.tenant,
+                        &branches,
+                        &id,
+                        &status,
+                        &q.q,
+                        &limit,
+                        &offset,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
+            Ok::<_, Response>(rows)
+        })
         .await
-        .map_err(unavailable)?;
-    tx.commit().await.map_err(unavailable)?;
+        .map_err(unavailable)??;
     let mut items = rows.into_iter().map(|row| row.get::<_, Value>(0));
     if id.is_some() {
         return items
@@ -273,8 +271,71 @@ async fn allocate(
         return Err(forbidden());
     }
 
-    let mut client = connect(&state).await?;
-    let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
+    let tenant = principal.tenant;
+    let operator = principal.user;
+    let AllocationGraph {
+        jobs,
+        job_caps,
+        target_index,
+        people,
+        edges,
+    } = state
+        .horizon_repo
+        .with_runtime_client(state.execution_mode, |client| {
+            load_allocation_graph(client, &principal, req.delta_job_id)
+        })
+        .await
+        .map_err(unavailable)??;
+
+    let result = tokio::task::spawn_blocking(move || {
+        let components = decompose_bipartite_graph(people.len(), &job_caps, &edges);
+        let mut assignments = Vec::new();
+        let mut solved_components = 0;
+        let mut score_bp = 0;
+        for component in &components {
+            if target_index.is_some_and(|idx| !component.global_job_indices.contains(&idx)) {
+                continue;
+            }
+            let (pairs, utility) = solve_via_min_cost_max_flow(component);
+            score_bp += utility;
+            solved_components += 1;
+            for (s, j, score) in pairs {
+                assignments.push(json!({
+                    "component_id": component.component_id,
+                    "job_id": jobs[j].0, "job_code": jobs[j].1, "job_title": jobs[j].2,
+                    "staff_id": people[s].0, "staff_code": people[s].1, "staff_masked_name": people[s].2,
+                    "final_score": score as f64 / 10_000.0
+                }));
+            }
+        }
+        json!({
+            "tenant_id": tenant, "total_jobs": jobs.len(), "candidate_staff": people.len(),
+            "feasible_edges": edges.len(), "optimality_scope": "all_eligible_candidates",
+            "connected_components": components.len(), "solved_components": solved_components,
+            "assignments": assignments, "total_utility_score": score_bp as f64 / 10_000.0,
+            "elapsed_micros": start.elapsed().as_micros()
+        })
+    }).await.map_err(unavailable)?;
+    Ok(Json(json!({
+        "tenant_id": tenant, "operator_id": operator,
+        "solver_pipeline": "verified_dispatch_edges / hybrid RRF + exact MCMF", "result": result
+    })))
+}
+
+struct AllocationGraph {
+    jobs: Vec<(Uuid, String, String)>,
+    job_caps: Vec<usize>,
+    target_index: Option<usize>,
+    people: Vec<(Uuid, String, String)>,
+    edges: Vec<BipartiteCandidateEdge>,
+}
+
+async fn load_allocation_graph(
+    mut client: Client,
+    principal: &TenantPrincipal,
+    delta_job_id: Option<Uuid>,
+) -> Result<AllocationGraph, Response> {
+    let (tx, branches) = tenant_transaction(&mut client, principal).await?;
     let tenant = principal.tenant;
     let operator = principal.user;
     let order_rows = tx
@@ -301,8 +362,7 @@ async fn allocate(
         job_caps.push(usize::try_from(row.get::<_, i16>(2)).map_err(unavailable)?);
         jobs.push((order, row.get::<_, String>(3), row.get::<_, String>(4)));
     }
-    let target_index = req
-        .delta_job_id
+    let target_index = delta_job_id
         .map(|id| {
             job_index.get(&id).copied().ok_or_else(|| {
                 RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
@@ -389,37 +449,11 @@ async fn allocate(
         ));
     }
     tx.commit().await.map_err(unavailable)?;
-    let result = tokio::task::spawn_blocking(move || {
-        let components = decompose_bipartite_graph(people.len(), &job_caps, &edges);
-        let mut assignments = Vec::new();
-        let mut solved_components = 0;
-        let mut score_bp = 0;
-        for component in &components {
-            if target_index.is_some_and(|idx| !component.global_job_indices.contains(&idx)) {
-                continue;
-            }
-            let (pairs, utility) = solve_via_min_cost_max_flow(component);
-            score_bp += utility;
-            solved_components += 1;
-            for (s, j, score) in pairs {
-                assignments.push(json!({
-                    "component_id": component.component_id,
-                    "job_id": jobs[j].0, "job_code": jobs[j].1, "job_title": jobs[j].2,
-                    "staff_id": people[s].0, "staff_code": people[s].1, "staff_masked_name": people[s].2,
-                    "final_score": score as f64 / 10_000.0
-                }));
-            }
-        }
-        json!({
-            "tenant_id": tenant, "total_jobs": jobs.len(), "candidate_staff": people.len(),
-            "feasible_edges": edges.len(), "optimality_scope": "all_eligible_candidates",
-            "connected_components": components.len(), "solved_components": solved_components,
-            "assignments": assignments, "total_utility_score": score_bp as f64 / 10_000.0,
-            "elapsed_micros": start.elapsed().as_micros()
-        })
-    }).await.map_err(unavailable)?;
-    Ok(Json(json!({
-        "tenant_id": tenant, "operator_id": operator,
-        "solver_pipeline": "verified_dispatch_edges / hybrid RRF + exact MCMF", "result": result
-    })))
+    Ok(AllocationGraph {
+        jobs,
+        job_caps,
+        target_index,
+        people,
+        edges,
+    })
 }
