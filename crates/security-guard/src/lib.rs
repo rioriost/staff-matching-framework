@@ -144,7 +144,7 @@ impl VelocityLimiter {
     }
 }
 
-/// Tamper-evident SHA-256 audit log entry (`prev_hash || payload -> current_hash`).
+/// Demo audit entry whose SHA-256 digest covers the metadata and the previous digest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditChainRecord {
     pub seq: u64,
@@ -162,35 +162,24 @@ pub struct AuditChainRecord {
 }
 
 impl AuditChainRecord {
-    #[allow(clippy::too_many_arguments)]
-    pub fn compute_hash(
-        seq: u64,
-        tenant_id: &str,
-        operator_id: &str,
-        role: AppRole,
-        target_staff_id: &str,
-        pii_class: PiiClass,
-        jit_ticket_id: Option<&str>,
-        decision: Decision,
-        reveal_count_15m: u32,
-        prev_hash: &str,
-    ) -> String {
-        let mut hasher = Sha256::new();
-        let canonical = format!(
-            "seq={}|tenant={}|op={}|role={:?}|staff={}|class={:?}|jit={}|decision={}|cnt={}|prev={}",
-            seq,
-            tenant_id,
-            operator_id,
-            role,
-            target_staff_id,
-            pii_class,
-            jit_ticket_id.unwrap_or("NONE"),
-            decision.to_lean_str(),
-            reveal_count_15m,
-            prev_hash
+    fn compute_hash(&self) -> String {
+        let payload = (
+            "staffmatch-demo-audit-v1",
+            self.seq,
+            &self.tenant_id,
+            &self.operator_id,
+            self.role,
+            &self.target_staff_id,
+            self.pii_class,
+            self.jit_ticket_id.as_deref(),
+            self.decision,
+            self.reveal_count_15m,
+            &self.prev_hash,
+            self.created_at.timestamp(),
+            self.created_at.timestamp_subsec_nanos(),
         );
-        hasher.update(canonical.as_bytes());
-        hex::encode(hasher.finalize())
+        let bytes = serde_json::to_vec(&payload).expect("audit digest payload is serializable");
+        hex::encode(Sha256::digest(bytes))
     }
 }
 
@@ -222,19 +211,7 @@ impl AuditLedger {
             .last()
             .map(|r| r.current_hash.clone())
             .unwrap_or_else(|| "0".repeat(64));
-        let current_hash = AuditChainRecord::compute_hash(
-            seq,
-            tenant_id,
-            operator_id,
-            role,
-            target_staff_id,
-            pii_class,
-            jit_ticket_id.as_deref(),
-            decision,
-            reveal_count_15m,
-            &prev_hash,
-        );
-        let record = AuditChainRecord {
+        let mut record = AuditChainRecord {
             seq,
             tenant_id: tenant_id.to_string(),
             operator_id: operator_id.to_string(),
@@ -245,9 +222,10 @@ impl AuditLedger {
             decision,
             reveal_count_15m,
             prev_hash,
-            current_hash,
+            current_hash: String::new(),
             created_at: Utc::now(),
         };
+        record.current_hash = record.compute_hash();
         guard.push(record.clone());
         record
     }
@@ -256,22 +234,7 @@ impl AuditLedger {
         let guard = self.records.lock().expect("audit lock poisoned");
         let mut expected_prev = "0".repeat(64);
         for rec in guard.iter() {
-            if rec.prev_hash != expected_prev {
-                return false;
-            }
-            let recomputed = AuditChainRecord::compute_hash(
-                rec.seq,
-                &rec.tenant_id,
-                &rec.operator_id,
-                rec.role,
-                &rec.target_staff_id,
-                rec.pii_class,
-                rec.jit_ticket_id.as_deref(),
-                rec.decision,
-                rec.reveal_count_15m,
-                &rec.prev_hash,
-            );
-            if recomputed != rec.current_hash {
+            if rec.prev_hash != expected_prev || rec.compute_hash() != rec.current_hash {
                 return false;
             }
             expected_prev = rec.current_hash.clone();
@@ -526,6 +489,30 @@ mod tests {
 
         assert!(ledger.verify_integrity());
         assert_eq!(ledger.snapshot().len(), 21);
+    }
+
+    #[test]
+    fn audit_integrity_covers_the_recorded_timestamp() {
+        let ledger = AuditLedger::new();
+        ledger.append(
+            "tenant-a",
+            "operator-a",
+            AppRole::Operator,
+            "staff-a",
+            PiiClass::ClassB,
+            None,
+            Decision::Allow,
+            1,
+        );
+        let snapshot_json = serde_json::to_vec(&ledger.snapshot()).unwrap();
+        *ledger.records.lock().unwrap() = serde_json::from_slice(&snapshot_json).unwrap();
+        assert!(ledger.verify_integrity());
+
+        ledger.records.lock().unwrap()[0].created_at += chrono::TimeDelta::nanoseconds(1);
+        assert!(
+            !ledger.verify_integrity(),
+            "an altered timestamp must invalidate the audit chain"
+        );
     }
 
     #[test]

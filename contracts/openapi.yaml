@@ -153,7 +153,7 @@ paths:
               $ref: "#/components/schemas/RevealPiiRequest"
       responses:
         "200":
-          description: Unmasked PII with immutable audit ledger receipt
+          description: Unmasked PII with an in-memory demo audit chain receipt
           content:
             application/json:
               schema:
