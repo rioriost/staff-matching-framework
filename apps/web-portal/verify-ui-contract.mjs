@@ -91,7 +91,6 @@ const requiredEndpoints = [
   "/api/v1/saas/tenants",
   "/api/v1/jobs",
   "/candidates",
-  "/api/v1/matching/proposals",
   "/api/v1/matching/feedback",
   "/evidence",
   "/api/v1/introductions",
@@ -436,6 +435,11 @@ let feedbackResponseGate = null;
 let candidateRequestCount = 0;
 let lastCandidateOperator;
 let rejectCandidateRefresh = false;
+let candidateResult;
+let candidateElapsedMs = 0.42;
+let candidateDetailUnavailable = false;
+let jobSearchResult;
+let proposalRequestCount = 0;
 let auditResponseGate = null;
 let rejectAudit = false;
 let operatorViewResponseGate = null;
@@ -662,9 +666,9 @@ const sandbox = {
       }
       payload = {
         caller_role: roleHdr,
-        job: mockJob,
+        job: candidateResult === "wrong job" ? { ...mockJob, job_id: "job-other" } : mockJob,
         operator_weights: mockOperators.find((op) => op.tenant_id === tenantId && op.operator_id === operatorId),
-        solver_elapsed_ms: 0.42,
+        solver_elapsed_ms: candidateElapsedMs,
         summary: {
           total_evaluated: 3,
           eligible_count: 2,
@@ -703,6 +707,12 @@ const sandbox = {
           }),
         ],
       };
+      if (candidateResult === "missing summary") delete payload.summary;
+      if (candidateResult === "empty") {
+        payload.candidates = [];
+        payload.summary = { total_evaluated: 0, eligible_count: 0, recommended_count: 0, ineligible_count: 0 };
+        payload.global_mcmf_summary = null;
+      }
     } else if (url.startsWith("/api/v1/matching/feedback")) {
       if (options.method === "POST") {
         const body = JSON.parse(options.body || "{}");
@@ -740,8 +750,12 @@ const sandbox = {
         payload = { feedback_history: mockFeedbackHistory };
       }
     } else if (url.startsWith("/api/v1/jobs")) {
-      payload = { jobs: [mockJob] };
+      if (jobSearchResult === "unavailable") {
+        return { status: 503, json: async () => ({ error: "JOBS_UNAVAILABLE" }) };
+      }
+      payload = { jobs: jobSearchResult === "empty" ? [] : [mockJob] };
     } else if (url.startsWith("/api/v1/matching/proposals")) {
+      proposalRequestCount++;
       payload = { proposals: [] };
     } else if (options.method === "POST" && url.endsWith("/reveal-pii")) {
       revealPostCount++;
@@ -778,6 +792,7 @@ const sandbox = {
       mockEvidence.set(evidenceKey, items);
       return { status: 201, json: async () => ({ staff_id: staffId, added, evidence_items: items }) };
     } else if (url.startsWith("/api/v1/staff/")) {
+      if (candidateDetailUnavailable) throw new TypeError("Failed to fetch");
       const isSecond = url.includes("stf-1002");
       payload = {
         caller_role: roleHdr,
@@ -1046,15 +1061,74 @@ if (hdbPanel.textContent !== "HorizonDB の構成情報を取得できません�
 hdbArchitectureUnavailable = false;
 hdbWireStatus = "DEMO_IN_MEMORY_MODE";
 
-// Simulate clicking [マッチング再計算] button
 const refreshBtn = elements.get("btn-refresh-proposals");
-if (refreshBtn && refreshBtn._on_click) {
-  await refreshBtn._on_click({ currentTarget: refreshBtn });
+const recalculate = () => refreshBtn._on_click({ currentTarget: refreshBtn });
+const recalcBadge = elements.get("recalc-status-badge");
+const recalcToast = elements.get("status-toast");
+const previousCalculation = recalcBadge.textContent;
+rejectCandidateRefresh = true;
+await recalculate();
+rejectCandidateRefresh = false;
+if (!recalcToast.textContent.includes("CANDIDATES_UNAVAILABLE") || recalcBadge.textContent !== previousCalculation
+    || refreshBtn.disabled) {
+  throw new Error("An unsuccessful candidate request must report the error without recording a new calculation");
+}
+for (const result of ["wrong job", "missing summary"]) {
+  candidateResult = result;
+  await recalculate();
+  if (!recalcToast.textContent.includes("マッチング再計算エラー") || recalcBadge.textContent !== previousCalculation) {
+    throw new Error(`The recalculation must reject a 200 response with ${result}`);
+  }
+}
+candidateResult = null;
+
+candidateElapsedMs = undefined;
+const candidateRequestsBeforeManual = candidateRequestCount;
+const proposalRequestsBeforeManual = proposalRequestCount;
+await recalculate();
+if (!recalcToast.textContent.includes("完了") || !recalcBadge.textContent.includes("処理時間未計測")
+    || recalcBadge.textContent.includes("0.4") || candidateRequestCount !== candidateRequestsBeforeManual + 1
+    || proposalRequestCount !== proposalRequestsBeforeManual) {
+  throw new Error("A manual recalculation must make one authoritative candidate request without fabricating timing");
+}
+candidateElapsedMs = 0;
+await recalculate();
+if (!recalcBadge.textContent.includes("デモ BFF 処理 0 ms")) {
+  throw new Error("A reported elapsed time of zero must be displayed as measured");
+}
+candidateElapsedMs = 0.42;
+
+candidateDetailUnavailable = true;
+await recalculate();
+candidateDetailUnavailable = false;
+if (!recalcToast.textContent.includes("完了") || !recalcToast.textContent.includes("候補者詳細は取得できませんでした")
+    || elements.get("candidate-deepdive-header").innerHTML !== "") {
+  throw new Error("A separate detail failure must not invalidate acknowledged ranking or leave old details on screen");
 }
 
-if (elements.get("status-toast").textContent.includes("エラー")) {
-  throw new Error(`Unexpected error toast after recalculation: ${elements.get("status-toast").textContent}`);
+candidateResult = "empty";
+await recalculate();
+candidateResult = null;
+if (!recalcToast.textContent.includes("完了") || !recalcBadge.textContent.includes("表示0名")
+    || elements.get("candidate-deepdive-header").innerHTML !== "") {
+  throw new Error("A valid zero-candidate result must complete the calculation without stale details");
 }
+
+const searchJobs = () => elements.get("btn-search-jobs")._on_click();
+jobSearchResult = "empty";
+await searchJobs();
+await recalculate();
+if (!recalcToast.textContent.includes("再計算の対象となる求人がありません")
+    || elements.get("candidate-deepdive-header").innerHTML !== "" || recalcBadge.textContent.includes("✔")) {
+  throw new Error("An empty job list must clear the old candidate view and must not report a completed calculation");
+}
+jobSearchResult = "unavailable";
+await recalculate();
+if (!recalcToast.textContent.includes("JOBS_UNAVAILABLE") || recalcBadge.textContent.includes("✔")) {
+  throw new Error("An unavailable job list must be reported as a failure, not as zero results or a completed calculation");
+}
+jobSearchResult = null;
+await searchJobs();
 
 // Simulate changing RBAC role (#role-select) and verify PII display changes across panes
 const roleSelect = elements.get("role-select");
@@ -1353,6 +1427,27 @@ const delayViewResponses = (matches) => {
     },
   };
 };
+
+let didDelayRecalculation = false;
+const olderCalculation = delayViewResponses((url) => {
+  if (!url.includes("/candidates") || didDelayRecalculation) return false;
+  didDelayRecalculation = true;
+  return true;
+});
+const waitingForCalculation = recalculate();
+candidateElapsedMs = 0.31;
+await elements.get("toggle-show-ineligible")._on_change();
+const newerCalculationBadge = recalcBadge.textContent;
+const newerCalculationToast = recalcToast.textContent;
+candidateElapsedMs = 9.9;
+olderCalculation.release();
+await waitingForCalculation;
+candidateElapsedMs = 0.42;
+if (olderCalculation.requests.length !== 1 || !newerCalculationBadge.includes("0.31 ms")
+    || recalcBadge.textContent !== newerCalculationBadge || recalcToast.textContent !== newerCalculationToast
+    || refreshBtn.disabled) {
+  throw new Error("An older calculation for the same job must not overwrite the latest result or claim completion");
+}
 
 const operatorSelect = elements.get("operator-select");
 const delayedDirectory = delayViewResponses(

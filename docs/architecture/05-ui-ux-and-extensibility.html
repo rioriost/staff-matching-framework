@@ -503,11 +503,11 @@
                   　③ 勤務期間、必要な経験月数、必須スキル（1〜5段階レベル）、必須資格、歓迎資格<br/>
                   　④ 契約更新条件、業務・就業場所の変更範囲、36協定時間外上限、事業所抵触日、労働者派遣法第4条該当性<br/>
                   　⑤ <code>dispatch</code>（通常派遣）の場合は<strong>労働者派遣法第26条第6項（特定目的行為の禁止：派遣先による事前面接・履歴書選考の禁止）</strong>バナーを表示<br/>
-                  ・操作ツールバー：<strong>「この求人のマッチングを実行」</strong>（選択案件単体）および<strong>「全求人のマッチングを実行」</strong>（全体最適 MCMF バッチ）、固定ペア（Pin）指定に対応
+                  ・デモの<strong>「マッチング再計算」</strong>は選択求人の候補と、その求人が属する割当成分を再計算。全求人の割当計算は別途 API が提供。
                 </td>
                 <td>
                   <code>GET /api/v1/jobs/{job_id}</code><br/>
-                  <code>POST /api/v1/matching/proposals</code>（<code>job_id</code> 指定または全体一括、<code>pins</code> 固定ペア対応）<br/>
+                  <code>GET /api/v1/jobs/{job_id}/candidates</code>（<code>pins</code> で固定候補を指定）<br/>
                   派遣法第4条禁止業務は <code>INV-LABOR-03</code> によりソルバ実行不可を明示。
                 </td>
               </tr>
@@ -515,7 +515,7 @@
                 <td><strong>Step 3<br/>選択案件に対するマッチング人材の表示・5軸レーダー比較</strong></td>
                 <td>右ペイン中部：<br/><code>MatchedCandidatesList &amp; MultiCandidateRadar</code></td>
                 <td>
-                  ・選択した求人に対するマッチング結果サマリー（対象求人・人材数、ソルバ推薦組数、適格ペア数、計算時間）を表示<br/>
+                  ・選択した求人に対するマッチング結果サマリー（対象求人・人材数、ソルバ推薦組数、適格ペア数）を表示。測定値がある場合のみデモ BFF の1回分の処理時間を表示し、取得失敗や対象求人なしを完了とは扱わない。<br/>
                   ・当該求人の候補者リストを表示：<br/>
                   　- <strong>バッジ表示:</strong> <code>★ 推薦 (recommended)</code>、<code>適格 (eligible)</code> ／ <code>条件不適合 (ineligible)</code>、<code>固定中 (pinned)</code><br/>
                   　- <strong>スコア内訳:</strong> 初期スコア、オペレーター個人重み $\boldsymbol{w}_u$ 反映後スコア、Wasm プラグイン補正、総合スコア（100点満点換算）<br/>
@@ -525,7 +525,6 @@
                 </td>
                 <td>
                   <code>GET /api/v1/jobs/{job_id}/candidates</code><br/>
-                  <code>POST /api/v1/matching/proposals</code><br/>
                   ハード制約違反候補は <code>INV-LABOR-03</code> により推薦対象から除外しつつ、なぜ不適合かの理由を透明に提示。
                 </td>
               </tr>
