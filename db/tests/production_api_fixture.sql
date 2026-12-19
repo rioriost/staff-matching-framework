@@ -18,6 +18,11 @@ CREATE ROLE staffmatch_runtime_vault_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWOR
 \set runtime_role staffmatch_runtime_vault_grant
 \ir ../grants/production_runtime.sql
 
+CREATE ROLE staffmatch_runtime_routing_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
+\set runtime_role staffmatch_runtime_routing_grant
+\ir ../grants/production_runtime.sql
+GRANT UPDATE (assigned_branch_ids) ON saas_control.tenant_user_roles TO staffmatch_runtime_routing_grant;
+
 DO $$
 DECLARE
     reveal_rpc REGPROCEDURE := to_regprocedure('pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)');

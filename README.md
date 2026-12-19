@@ -243,6 +243,8 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `--migrate-only` を使う場合は管理者専用の `HORIZONDB_MIGRATION_URL` を指定します。必要なマスタ・所属支店・求人データは承認済みのデータソースから登録してください。求人の派遣可否、就業場所、休息時間、勤務地の最低賃金が確認できなければ割当に含めません。
 
+本番 BFF の接続ロールは、テナントの状態・配置・所属を参照するだけにします。`saas_control.tenants`、`tenant_placements`、`tenant_user_roles` の所有ロール所属や、テーブルまたは列への書き込み権限がある場合、準備確認と DB を使う API は接続を拒否します。配置の変更は管理用の別資格情報で行います。
+
 本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、署名済みの `stamp_id` が `shared` でなければデータベースに接続せず拒否します。さらに稼働中の共有 RLS テナントに有効な所属ロールが必要です。専用 Stamp へのルーティング、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
 デモの PII 開示ではテナント ID の完全一致が必要です。Deployment Stamp のスタッフは、スタッフに設定された Stamp ID が呼び出し元の Stamp ID と一致する場合に限り開示判定を続けます。Stamp ID が欠けている場合は既定値で補いません。
@@ -332,7 +334,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`（最新 DB の `staffmatch_runtime_vault_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`、`STAFFMATCH_TEST_DB_ROUTING_GRANT_URL`（最新 DB の `staffmatch_runtime_routing_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 

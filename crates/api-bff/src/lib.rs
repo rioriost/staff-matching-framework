@@ -2405,15 +2405,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[ignore = "requires the vault-grant role in db/tests/production_api_fixture.sql"]
-    async fn production_rejects_vault_schema_usage() {
-        let repo = production_fixture_repo("STAFFMATCH_TEST_DB_VAULT_GRANT_URL");
+    async fn assert_production_role_rejected(url_env: &str, error: &str) {
+        let repo = production_fixture_repo(url_env);
         assert_eq!(
             repo.probe_readiness(ExecutionMode::Production).await,
-            Err(horizondb_repo::HorizonDbError::QueryFailed(
-                "Production runtime must not have access to the PII vault schema".into()
-            ))
+            Err(horizondb_repo::HorizonDbError::QueryFailed(error.into()))
         );
 
         let app = build_app(AppState::new_production(repo, FIXTURE_SIGNING_SECRET).unwrap());
@@ -2424,11 +2420,32 @@ mod tests {
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
+            production_fixture_allocation(FIXTURE_OPERATOR),
         ] {
             let path = request.uri().path().to_owned();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the vault-grant role in db/tests/production_api_fixture.sql"]
+    async fn production_rejects_vault_schema_usage() {
+        assert_production_role_rejected(
+            "STAFFMATCH_TEST_DB_VAULT_GRANT_URL",
+            "Production runtime must not have access to the PII vault schema",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the routing-grant role in db/tests/production_api_fixture.sql"]
+    async fn production_rejects_tenant_routing_column_update() {
+        assert_production_role_rejected(
+            "STAFFMATCH_TEST_DB_ROUTING_GRANT_URL",
+            "Production runtime must not own or have write privileges on tenant routing tables",
+        )
+        .await;
     }
 
     #[tokio::test]

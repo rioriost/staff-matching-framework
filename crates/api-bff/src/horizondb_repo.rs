@@ -444,6 +444,18 @@ impl HorizonDbRepository {
                               AND NOT has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
                               AND NOT has_any_column_privilege(c.oid, 'INSERT, UPDATE')
                               AND NOT has_column_privilege(c.oid, 'evidence_id', 'SELECT')
+                        ),
+                        EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_class c
+                            WHERE c.oid IN (
+                                pg_catalog.to_regclass('saas_control.tenants'),
+                                pg_catalog.to_regclass('saas_control.tenant_placements'),
+                                pg_catalog.to_regclass('saas_control.tenant_user_roles')
+                            ) AND (
+                                pg_catalog.pg_has_role(c.relowner, 'MEMBER')
+                                OR pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                                OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE')
+                            )
                         )
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
@@ -473,6 +485,11 @@ impl HorizonDbRepository {
                 return Err(HorizonDbError::QueryFailed(
                     "Production requires migration 016 with FORCE RLS and limited read-only runtime access to indefinite employment verifications"
                         .into(),
+                ));
+            }
+            if row.get::<_, bool>(5) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production runtime must not own or have write privileges on tenant routing tables".into(),
                 ));
             }
         }

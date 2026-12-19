@@ -239,11 +239,12 @@ jobs:
           # Drop the cluster-wide fixture roles only after removing their grants with the pre-011 database.
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE staffmatch_ci_pre_011' \
-            -c 'DROP ROLE staffmatch_runtime, staffmatch_runtime_missing_grant, staffmatch_runtime_vault_grant'
+            -c 'DROP ROLE staffmatch_runtime, staffmatch_runtime_missing_grant, staffmatch_runtime_vault_grant, staffmatch_runtime_routing_grant'
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
           export STAFFMATCH_TEST_DB_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_MISSING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_missing_grant password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_VAULT_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_vault_grant password=$runtime_password sslmode=require"
+          export STAFFMATCH_TEST_DB_ROUTING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_routing_grant password=$runtime_password sslmode=require"
           cargo test --locked -p staff-matching-api-bff production_ -- --ignored
 
   # ===========================================================================
