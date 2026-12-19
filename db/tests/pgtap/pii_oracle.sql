@@ -4,7 +4,7 @@
 \set oracle `jq -ce '{pii_vectors_count, pii_vectors, pii_quota_vectors_count, pii_quota_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN ISOLATION LEVEL READ COMMITTED;
-SELECT plan(1361);
+SELECT plan(1363);
 
 CREATE TEMP TABLE oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_vectors') AS v(
@@ -17,7 +17,7 @@ FROM oracle_vectors;
 SELECT results_eq(
     $$SELECT mode, count(*) FROM oracle_vectors GROUP BY mode ORDER BY mode$$,
     $$VALUES ('DeploymentStamp', 1280::bigint), ('SharedPoolRls', 640::bigint)$$,
-    'The oracle contains 640 SharedPoolRls vectors and 1280 DeploymentStamp vectors (not run here)'
+    'The oracle contains 640 SharedPoolRls vectors and 1280 DeploymentStamp vectors (no Stamp differential)'
 );
 
 CREATE TEMP TABLE oracle_quota_vectors AS
@@ -166,6 +166,38 @@ SET LOCAL app.branch_id = :'branch';
 SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
 SELECT ok(row_security_active('matching_core.staff_profiles'), 'The oracle role is subject to profile RLS');
 RESET ROLE;
+
+-- Reuse a shared fixture whose matching Stamp vector permits a reveal. Changing only
+-- the placement verifies the shared RPC's deny boundary, not a deployed Stamp.
+SELECT c.principal_id, c.actor_id, c.role, c.staff_id, c.proposal_id, v.case_id
+FROM oracle_vectors v
+JOIN oracle_cases c USING (principal_tenant, resource_tenant, role, consent, jit_ticket, velocity_tokens)
+WHERE v.mode = 'DeploymentStamp' AND v.principal_stamp = v.resource_stamp
+  AND v.expected_pii_reveal_ok AND v.role = 'Operator' AND v.consent AND NOT v.jit_ticket
+  AND v.velocity_tokens = 15 AND NOT c.is_quota_case AND c.expected_remaining_15m_quota IS NOT NULL
+\gset stamp_probe_
+
+UPDATE saas_control.tenant_placements SET isolation_mode = 'deployment_stamp'
+WHERE tenant_id = :'stamp_probe_principal_id';
+
+SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
+SET LOCAL app.current_tenant_id = :'stamp_probe_principal_id';
+SET LOCAL app.user_id = :'stamp_probe_actor_id';
+SET LOCAL app."current_role" = :'stamp_probe_role';
+SELECT throws_ok(
+    format('SELECT * FROM pii_vault.reveal_staff_contact(%L, %L, %L)',
+           :'stamp_probe_staff_id', :'stamp_probe_proposal_id', 'candidate_offer_call'),
+    '42501', 'PII_CONTEXT_INVALID: Shared tenant, active membership, branch, proposal and contact required',
+    format('Shared RPC denies Stamp placement for otherwise allowed Lean Stamp case %s', :'stamp_probe_case_id')
+);
+RESET ROLE;
+
+SELECT is(count(*), 0::bigint, 'The denied Stamp reveal leaves no PII audit rows')
+FROM pii_vault.pii_access_audit_ledger WHERE operator_id = :'stamp_probe_actor_id';
+
+-- The shared vector loop is the positive control using the same actor and proposal.
+UPDATE saas_control.tenant_placements SET isolation_mode = 'shared_rls'
+WHERE tenant_id = :'stamp_probe_principal_id';
 
 SELECT format($$
     SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
