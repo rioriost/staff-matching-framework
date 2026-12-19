@@ -82,7 +82,23 @@ test("SQL-only policies need an executable check without a made-up Rust binding"
   validateCoverage(registry);
   delete registry.invariants.find(({ id }) => id === "INV-AI-09").requires_postgres;
   delete registry.proof_suites["ai-review"].postgres;
-  assert.throws(() => validateCoverage(registry), /ai-review: no Rust or PostgreSQL implementation check/);
+  assert.throws(() => validateCoverage(registry), /ai-review: no Rust, PostgreSQL, or source implementation check/);
+});
+
+test("Rust tag parity cannot substitute for compiled governance evidence", () => {
+  const registry = loadRegistry();
+  const suite = registry.proof_suites["governance-tags"];
+  delete suite.source_check;
+  assert.throws(() => validateCoverage(registry), /missing governance-tags source implementation check/);
+  suite.source_check = "arbitrary-command";
+  registry.invariants.find(({ id }) => id === "INV-TAGS-19").requires_source_check = "arbitrary-command";
+  assert.throws(() => validateCoverage(registry), /invalid source implementation check/);
+});
+
+test("analytics source conformance cannot fall back to a static check without an oracle", () => {
+  const registry = loadRegistry();
+  delete registry.proof_suites["analytics-cohort"].oracle;
+  assert.throws(() => validateCoverage(registry), /source implementation check requires a generated oracle/);
 });
 
 test("an eligible but unmodeled behavior stays in the release denominator", () => {
@@ -108,6 +124,18 @@ test("scope accounting cannot count the same invariant twice or omit a bound pol
   scope.policies.pop();
   scope.policies = scope.policies.filter((policy) => policy !== bound);
   assert.throws(() => measureScope(registry, scope, () => true), /bindings missing from the scope inventory/);
+});
+
+test("partially verified policies still block a release", () => {
+  const registry = loadRegistry();
+  const scope = loadScope();
+  const audit = scope.policies.find(({ id }) => id === "audit-chain-structure");
+  const result = measureScope(registry, scope, () => true);
+  assert.ok(result.partial.includes(audit.id));
+  assert.ok(result.uncovered.includes(audit.id));
+  assert.throws(() => requireFullScope(result), /incomplete:.*audit-chain-structure/);
+  audit.invariant = audit.partial_invariant;
+  assert.throws(() => measureScope(registry, scope, () => true), /invalid or already counted partial invariant/);
 });
 
 test("missing, ignored and similarly named Rust tests are not evidence", () => {

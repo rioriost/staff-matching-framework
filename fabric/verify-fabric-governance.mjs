@@ -1,5 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  assertCohortOracle,
+  assertDeclaredCohortConstants,
+  compileCohortPolicy,
+} from "./analytics-cohort-policy.mjs";
+
+const args = process.argv.slice(2);
+if (args.length && !(args.length === 1 && args[0] === "--cohort-oracle")) {
+  throw new Error("Usage: node fabric/verify-fabric-governance.mjs [--cohort-oracle < oracle.json]");
+}
 
 const baseDir = import.meta.dirname;
 const mirroring = JSON.parse(
@@ -33,52 +43,18 @@ for (const table of mirroring.mirroredTables) {
   }
 }
 
-// 3. Inspect DAX guard references and tenant filters without evaluating either.
-const factTable = modelBim.model.tables.find((t) => t.name === "FactPlacements");
-if (!factTable) {
-  throw new Error("Missing FactPlacements in model.bim");
+// 3. Recognize complete DAX definitions and their model/RLS context, then optionally run the Lean oracle.
+const policy = compileCohortPolicy(modelBim);
+const oraclePath = process.env.STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH;
+const oracleSource = args.length ? 0 : oraclePath;
+if (oracleSource !== undefined) {
+  const oracle = JSON.parse(fs.readFileSync(oracleSource, "utf8"));
+  const checked = assertCohortOracle(policy, oracle);
+  console.log(`[OK] Analytics cohort source conformance: ${checked} Lean oracle cases against model.bim.`);
+} else if (process.env.STAFFMATCH_REQUIRE_LEAN_ORACLES === "1") {
+  throw new Error("Expected STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH or --cohort-oracle with Lean JSON on stdin");
 }
-const measures = new Map(
-  factTable.measures.map(({ name, expression }) => [name, expression.replace(/\s+/g, " ").trim()])
-);
-const measuresByInput = [
-  ["Retention Rate 6M %", "retained_180d", "'FactPlacements'[retained_180d] IN { 0, 1 }"],
-  ["Avg Commute Minutes", "actual_commute_minutes", "NOT(ISBLANK('FactPlacements'[actual_commute_minutes]))"],
-  ["36 Agreement Utilization %", "actual_monthly_overtime_min", "NOT(ISBLANK('FactPlacements'[actual_monthly_overtime_min]))"],
-];
-for (const [name, field, observedValue] of measuresByInput) {
-  const expression = measures.get(name);
-  if (!expression?.includes("SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])")
-    || !expression.includes("KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))")
-    || !expression.includes("'FactPlacements'[staff_id] <> BLANK()")
-    || !expression.includes(observedValue)
-    || !expression.includes("ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))")
-    || !expression.includes("RETURN IF(ContributingStaff >= 5,")
-    || !expression.includes(`AVERAGEX(ContributingRows, 'FactPlacements'[${field}])`)
-    || !expression.endsWith(", BLANK())")) {
-    throw new Error(`Measure "${name}" is missing the scoped, distinct-contributor guard`);
-  }
-}
-const retentionDelta = measures.get("Operator Retention Delta vs Tenant Avg");
-if (!retentionDelta?.includes("VAR OpRet = [Retention Rate 6M %]")
-  || !retentionDelta.includes("VAR Tenants = VALUES('DimOperator'[tenant_id])")
-  || !retentionDelta.includes("VAR TenantRet = CALCULATE([Retention Rate 6M %], REMOVEFILTERS('DimOperator'), Tenants)")
-  || !retentionDelta.includes("RETURN IF(ISBLANK(OpRet) || ISBLANK(TenantRet), BLANK(), OpRet - TenantRet)")) {
-  throw new Error("Retention difference must use guarded rates within the same tenant scope");
-}
-if (factTable.measures.length !== measuresByInput.length + 1) {
-  throw new Error("Unexpected FactPlacements measure; only guarded aggregates may be declared");
-}
-const rlsRole = modelBim.model.roles.find((r) => r.name === "TenantIsolatedAnalyticsReader");
-if (rlsRole?.modelPermission !== "read") {
-  throw new Error("Missing TenantIsolatedAnalyticsReader RLS role in model.bim");
-}
-for (const table of modelBim.model.tables) {
-  const permissions = rlsRole.tablePermissions.filter((p) => p.name === table.name);
-  if (permissions.length !== 1 || !/^\s*\[tenant_id\]\s*=\s*CUSTOMDATA\(\s*\)\s*$/i.test(permissions[0].filterExpression)) {
-    throw new Error(`Missing the expected tenant filter for "${table.name}" in model.bim`);
-  }
-}
+assertDeclaredCohortConstants(policy);
 
 // 4. Verify Operator A vs Operator B golden scenario in copilot-grounding.json
 const golden = copilotIq.goldenAnalyticalScenarios.find(
@@ -92,4 +68,4 @@ if (typeof golden.exampleDaxQuery !== "string"
   throw new Error("The Copilot example must not project a raw cohort count");
 }
 
-console.log("[OK] Static Fabric configuration checks passed. No live OneLake data, tenant isolation, cohort suppression, or Copilot output was verified.");
+console.log("[OK] Static Fabric configuration checks passed. No native DAX execution, deployed authorization, live OneLake data, or Copilot output was verified.");

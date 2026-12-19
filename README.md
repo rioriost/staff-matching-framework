@@ -153,7 +153,13 @@ cd staff-matching-framework
 
 フィードバックは、1,728 件のメモをマスク規則と照合し、6,102 件の操作から解決される意図を実際の学習処理で比較します。Wasm ホストは、入出力・リソース・期限などの受理条件とエラーの優先順位を 130 ケースで照合します。Wasmtime 自体の隔離や実行時間上限の証明ではありません。
 
-ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` も用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
+ガバナンスタグは、3 つの Bicep ルートから生成した ARM テンプレートと Rust のタグ生成を Lean で照合します。共有 Blob コンテナーではリソースタグではなくメタデータを検証します。Azure への接続やデプロイは不要です。
+
+分析モデルは、実際の `model.bim` の DAX 定義とテナントフィルターを解析し、重複・欠損・対象外のデータを含む 46 ケースで、実人数が 5 人未満の集計と定着率差分の抑制を照合します。Fabric 上の DAX 実行、デプロイ済みアクセス権限、Copilot 応答は別途検証が必要です。
+
+デモの監査チェーンは、テナントごとの連番・先行ハッシュ・整合性を実際の Rust 台帳の追記 6 件と検証 64 件で照合します。本番スキーマの監査には先行ハッシュがないため、監査チェーンの行は部分対応として分子に含めません。
+
+ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 

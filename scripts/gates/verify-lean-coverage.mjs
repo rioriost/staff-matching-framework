@@ -9,6 +9,18 @@ const formal = join(root, "formal");
 const read = (file) => readFileSync(join(root, file), "utf8");
 const contract = "contracts/invariants.json";
 const scopeFile = "contracts/lean-coverage-scope.json";
+const sourceChecks = new Map([
+  ["governance-tags", {
+    args: ["scripts/gates/verify-governance-tags.mjs", "--self-test"],
+    evidence: /^\[PASS\] Governance tag and metadata policy: [1-9]\d* Lean certificates across 3 compiled ARM roots$/m,
+  }],
+  ["analytics-cohort", {
+    args: ["fabric/verify-fabric-governance.mjs", "--cohort-oracle"],
+    selfTests: ["--test", "fabric/analytics-cohort-policy.test.mjs"],
+    usesOracle: true,
+    evidence: /^\[OK\] Analytics cohort source conformance: [1-9]\d* Lean oracle cases against model\.bim\.$/m,
+  }],
+]);
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -45,6 +57,9 @@ export function validateCoverage(registry, audited) {
       `${id}: missing PostgreSQL implementation check`);
     requireCheck(!invariant.requires_tls || bindings.some((name) => suites[name].tls === true),
       `${id}: missing TLS implementation check`);
+    requireCheck(invariant.requires_source_check === undefined ||
+      bindings.some((name) => suites[name].source_check === invariant.requires_source_check),
+    `${id}: missing ${invariant.requires_source_check} source implementation check`);
     const theorems = new Set([primary, ...secondary]);
     for (const theorem of theorems) {
       requireCheck(/^(?:[A-Za-z][A-Za-z0-9_]*\.)*[a-z][a-z0-9_]*$/.test(theorem), `${id}: invalid theorem name ${theorem}`);
@@ -53,7 +68,7 @@ export function validateCoverage(registry, audited) {
     }
     requireCheck(Array.isArray(definitions) && definitions.length > 0, `${id}: no Lean policy definitions`);
     for (const definition of definitions) {
-      requireCheck(/^(?:[A-Za-z][A-Za-z0-9_]*\.)*[a-z][A-Za-z0-9_]*$/.test(definition),
+      requireCheck(/^(?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*$/.test(definition),
         `${id}: invalid policy definition ${definition}`);
       requireCheck(!registeredDefinitions.has(definition), `${definition} is mapped more than once`);
       registeredDefinitions.set(definition, module);
@@ -67,7 +82,12 @@ export function validateCoverage(registry, audited) {
     requireCheck(usedSuites.has(name), `${name}: implementation suite has no theorem mapping`);
     requireCheck(/^[a-z][a-z0-9-]*$/.test(name), `Invalid suite name ${name}`);
     const rust = Object.entries(suite.rust ?? {});
-    requireCheck(rust.length > 0 || suite.postgres, `${name}: no Rust or PostgreSQL implementation check`);
+    requireCheck(rust.length > 0 || suite.postgres || suite.source_check,
+      `${name}: no Rust, PostgreSQL, or source implementation check`);
+    requireCheck(suite.source_check === undefined || (sourceChecks.has(suite.source_check) && !suite.tls),
+      `${name}: invalid source implementation check`);
+    requireCheck(!sourceChecks.get(suite.source_check)?.usesOracle || suite.oracle,
+      `${name}: source implementation check requires a generated oracle`);
     requireCheck((suite.rust === undefined || rust.length > 0) && rust.every(([crate, tests]) =>
       /^[a-z][a-z0-9-]*$/.test(crate) && Array.isArray(tests) && tests.length > 0 && new Set(tests).size === tests.length &&
       tests.every((test) => /^[a-z0-9_]+(?:::[a-z0-9_]+)+$/.test(test))),
@@ -123,17 +143,23 @@ export function measureScope(registry, scope, sourceExists) {
   const remaining = new Set(registry.invariants.map(({ id }) => id));
   const seen = new Set();
   const uncovered = [];
-  for (const { id, behavior, sources, invariant } of policies) {
+  const partial = [];
+  for (const { id, behavior, sources, invariant, partial_invariant: partialInvariant } of policies) {
     requireCheck(/^[a-z][a-z0-9-]*$/.test(id) && !seen.has(id), `Invalid or duplicate scoped policy: ${id}`);
     seen.add(id);
     requireCheck(behavior?.trim() && Array.isArray(sources) && sources.length > 0 &&
       sources.every((file) => /^[a-zA-Z0-9_./-]+$/.test(file) && !file.startsWith("/") &&
         !file.split("/").includes("..") && sourceExists(file)), `${id}: expected traceable policy sources`);
+    if (partialInvariant !== undefined) {
+      requireCheck(invariant === null && remaining.delete(partialInvariant),
+        `${id}: invalid or already counted partial invariant ${partialInvariant}`);
+      partial.push(id);
+    }
     if (invariant === null) uncovered.push(id);
     else requireCheck(remaining.delete(invariant), `${id}: unknown or already counted invariant ${invariant}`);
   }
   requireCheck(remaining.size === 0, `Proof bindings missing from the scope inventory: ${[...remaining].join(", ")}`);
-  return { covered: policies.length - uncovered.length, total: policies.length, uncovered };
+  return { covered: policies.length - uncovered.length, total: policies.length, uncovered, partial };
 }
 
 export function requireFullScope({ uncovered }) {
@@ -225,7 +251,7 @@ function verifyImplementation(suites, dir, tls) {
   const temp = mkdtempSync(join(tmpdir(), "staffmatch-proof-"));
   try {
     for (const [name, suite] of Object.entries(suites)) {
-      if (Boolean(suite.tls) !== tls) continue;
+      if (Boolean(suite.tls) !== tls || (!suite.rust && !suite.postgres)) continue;
       console.log(`[CHECK] ${name}`);
       const env = { ...process.env, STAFFMATCH_REQUIRE_LEAN_ORACLES: "1" };
       let oracle;
@@ -249,6 +275,19 @@ function verifyImplementation(suites, dir, tls) {
   }
 }
 
+function verifySource(suites, dir) {
+  for (const [suite, { source_check: name }] of Object.entries(suites)) {
+    if (!name) continue;
+    const { args, evidence, selfTests, usesOracle } = sourceChecks.get(name);
+    console.log(`[CHECK] Implementation source: ${name}`);
+    const input = usesOracle ? readFileSync(join(dir, `${suite}.json`), "utf8") : undefined;
+    const output = run(process.execPath, args, { input });
+    process.stdout.write(output);
+    requireCheck(evidence.test(output), `${name}: missing successful implementation evidence`);
+    if (selfTests) process.stdout.write(run(process.execPath, selfTests));
+  }
+}
+
 function main([mode, dir]) {
   const registry = JSON.parse(read(contract));
   validateCoverage(registry);
@@ -258,12 +297,14 @@ function main([mode, dir]) {
   else if (mode === "generate" && dir) generate(suites, resolve(dir));
   else if (mode === "implementation" && dir) verifyImplementation(suites, resolve(dir), false);
   else if (mode === "tls" && dir) verifyImplementation(suites, resolve(dir), true);
+  else if (mode === "source" && dir) verifySource(suites, resolve(dir));
   else if (mode === "scope" && (dir === undefined || dir === "--require-full")) {
-    const { covered, total, uncovered } = scope;
+    const { covered, total, uncovered, partial } = scope;
     console.log(`Lean-eligible policies with proof and test bindings: ${covered}/${total} (${(100 * covered / total).toFixed(1)}%)`);
     if (uncovered.length) console.log(`Not covered: ${uncovered.join(", ")}`);
+    if (partial.length) console.log(`Partial evidence (not counted): ${partial.join(", ")}`);
     if (dir === "--require-full") requireFullScope(scope);
-  } else throw new Error("Usage: verify-lean-coverage.mjs {audit|generate DIR|implementation DIR|tls DIR|scope [--require-full]}");
+  } else throw new Error("Usage: verify-lean-coverage.mjs {audit|generate DIR|implementation DIR|tls DIR|source DIR|scope [--require-full]}");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

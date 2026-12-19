@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 87,
+  "theorems_count": 106,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -201,6 +201,66 @@
         "db/tests/pool_and_pii_behavior_test.sql"
       ],
       "ci_gates": ["G4"]
+    },
+    {
+      "id": "INV-AUDIT-21",
+      "name": "demo_audit_chain_preserves_tenant_sequence_and_predecessor",
+      "lean_module": "StaffMatchingSpec.AuditChain",
+      "lean_theorem": "AuditChain.audit_verified_position_has_sequence_and_predecessor",
+      "lean_definitions": [
+        "AuditChain.Digest", "AuditChain.Ledger", "AuditChain.genesis", "AuditChain.recordDigest",
+        "AuditChain.tip", "AuditChain.verify", "AuditChain.nextRecord", "AuditChain.append", "AuditChain.appendFor"
+      ],
+      "sub_theorems": [
+        "AuditChain.audit_next_record_uses_sequence_and_tip", "AuditChain.audit_append_verifies_iff",
+        "AuditChain.audit_append_preserves_other_tenant", "AuditChain.audit_append_preserves_ledger_integrity",
+        "AuditChain.audit_verified_prefix_remains_valid"
+      ],
+      "proof_suites": ["audit-chain"],
+      "description": "Lean specifies tenant-local sequence and predecessor linkage with an abstract digest. Actual Rust demo ledger appends and verifies generated histories. The unanchored model does not prove cryptography, completeness or production persistence; the production ledger does not yet implement this chain.",
+      "rust_target": "crates/security-guard::AuditLedger",
+      "rust_tests": ["crates/security-guard::audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"],
+      "ci_gates": ["G0", "G2"]
+    },
+    {
+      "id": "INV-ANALYTICS-20",
+      "name": "analytics_small_or_unobserved_cohorts_are_suppressed",
+      "lean_module": "StaffMatchingSpec.AnalyticsCohort",
+      "lean_theorem": "AnalyticsCohort.guarded_aggregate_blank_iff",
+      "lean_definitions": [
+        "AnalyticsCohort.OperatorKey", "AnalyticsCohort.observedValue", "AnalyticsCohort.contributingRows",
+        "AnalyticsCohort.contributingStaff", "AnalyticsCohort.operatorScope", "AnalyticsCohort.tenantScope",
+        "AnalyticsCohort.guardedAggregate", "AnalyticsCohort.guardedDelta", "AnalyticsCohort.retentionDelta"
+      ],
+      "sub_theorems": [
+        "AnalyticsCohort.retention_observed_iff", "AnalyticsCohort.operator_scope_iff",
+        "AnalyticsCohort.tenant_scope_iff", "AnalyticsCohort.contributing_rows_iff",
+        "AnalyticsCohort.contributing_staff_iff", "AnalyticsCohort.contributing_staff_nodup",
+        "AnalyticsCohort.duplicate_staff_cannot_raise_count",
+        "AnalyticsCohort.guarded_aggregate_ignores_ineligible_row",
+        "AnalyticsCohort.guarded_delta_blank_iff", "AnalyticsCohort.retention_delta_suppressed_iff"
+      ],
+      "proof_suites": ["analytics-cohort"],
+      "requires_source_check": "analytics-cohort",
+      "description": "Lean specifies tenant and operator scoping, distinct staff with observed values, the five-contributor threshold and blank dependent retention deltas. A fail-closed recognizer reads the actual model source and compares the supported DAX subset with generated cases. Native DAX execution, deployed authorization and multi-query inference are separate checks.",
+      "ci_gates": ["G0", "G5-local"]
+    },
+    {
+      "id": "INV-TAGS-19",
+      "name": "mandatory_governance_tags_and_metadata",
+      "lean_module": "StaffMatchingSpec.GovernanceTags",
+      "lean_theorem": "GovernanceTags.compiled_governance_tags_iff",
+      "lean_definitions": [
+        "GovernanceTags.governanceKeys", "GovernanceTags.mandatoryAzureTags",
+        "GovernanceTags.evaluateCompiledTag", "GovernanceTags.checkCompiledGovernanceTags"
+      ],
+      "sub_theorems": ["GovernanceTags.mandatory_azure_tags_preserve_governance"],
+      "proof_suites": ["governance-tags"],
+      "requires_source_check": "governance-tags",
+      "description": "Lean proves the right-biased override policy for the supported ARM tag-object subset. Each compiled resource, tag argument, or shared tenant metadata surface is certified; the Rust domain tag helper is compared to generated cases. No live deployment or Azure policy enforcement is inferred.",
+      "rust_target": "crates/domain::mandatory_azure_tags",
+      "rust_tests": ["crates/domain::tests::lean4_mandatory_azure_tags_match"],
+      "ci_gates": ["G0", "G1"]
     },
     {
       "id": "INV-WASM-18",
@@ -541,6 +601,21 @@
           "tests::an_expired_success_is_discarded_but_existing_failures_are_preserved"
         ]
       }
+    },
+    "governance-tags": {
+      "oracle": ["--governance-tags"],
+      "oracle_env": "STAFFMATCH_GOVERNANCE_TAG_ORACLE_PATH",
+      "rust": {"staff-matching-domain": ["tests::lean4_mandatory_azure_tags_match"]},
+      "source_check": "governance-tags"
+    },
+    "analytics-cohort": {
+      "oracle": ["--analytics-cohort"],
+      "source_check": "analytics-cohort"
+    },
+    "audit-chain": {
+      "oracle": ["--audit-chain"],
+      "oracle_env": "STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH",
+      "rust": {"staff-matching-security-guard": ["audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"]}
     },
     "allocation": {
       "oracle": ["--allocation"],

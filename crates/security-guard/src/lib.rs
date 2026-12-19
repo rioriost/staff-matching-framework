@@ -348,6 +348,10 @@ pub fn pii_reveal_quota_after(used_15m: u32, used_24h: u32) -> Option<u32> {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
+mod audit_chain_oracle_tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use serde::Deserialize;

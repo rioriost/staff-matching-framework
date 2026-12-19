@@ -6,3 +6,6 @@ import StaffMatchingSpec.PublicationTransitions
 import StaffMatchingSpec.PiiAuthorization
 import StaffMatchingSpec.FeedbackNoteResolution
 import StaffMatchingSpec.WasmHostAdmission
+import StaffMatchingSpec.GovernanceTags
+import StaffMatchingSpec.AnalyticsCohort
+import StaffMatchingSpec.AuditChain

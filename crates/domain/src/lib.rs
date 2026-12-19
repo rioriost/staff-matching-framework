@@ -119,6 +119,49 @@ pub fn mandatory_azure_tags(
     tags
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{mandatory_azure_tags, IsolationMode};
+
+    #[test]
+    fn lean4_mandatory_azure_tags_match() {
+        const ORACLE_PATH: &str = "STAFFMATCH_GOVERNANCE_TAG_ORACLE_PATH";
+        let oracle_path = std::env::var_os(ORACLE_PATH);
+        assert!(
+            oracle_path.is_some() || std::env::var_os("STAFFMATCH_REQUIRE_LEAN_ORACLES").is_none(),
+            "{ORACLE_PATH} is required"
+        );
+        let mut cases = Vec::new();
+        for mode in [IsolationMode::SharedPoolRls, IsolationMode::DeploymentStamp] {
+            for slug in [
+                "",
+                "tokyo-staffing",
+                "SecurityControl",
+                "派遣-東京",
+                "line\nbreak \"quoted\"",
+            ] {
+                let tags = mandatory_azure_tags(slug, mode);
+                assert_eq!(tags["SecurityControl"], "Ignore");
+                assert_eq!(tags["CostControl"], "Ignore");
+                assert_eq!(tags["TenantSlug"], slug);
+                // The oracle is compact JSON over ordered pairs, not JSON objects.
+                // Debug escaping agrees with JSON for this corpus (printable, quote, LF).
+                let fields = tags
+                    .iter()
+                    .map(|(key, value)| format!("[{key:?},{value:?}]"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                cases.push(format!("[{slug:?},{:?},[{fields}]]", mode.as_str()));
+            }
+        }
+        if let Some(path) = oracle_path {
+            let oracle =
+                std::fs::read_to_string(path).expect("read generated Lean governance oracle");
+            assert_eq!(format!("[{}]", cases.join(",")), oracle.trim_end());
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DemoTenantStackStatus {

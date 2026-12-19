@@ -23,6 +23,7 @@ run_g0_proof_coverage() (
   trap 'rm -f "$oracles"/*.json; rmdir "$oracles"' EXIT
   run_g0 &&
     node "$runner" generate "$oracles" &&
+    node "$runner" source "$oracles" &&
     node "$runner" implementation "$oracles" &&
     node "$runner" tls "$oracles" &&
     echo "[PASS] Registered Lean implementation coverage verified; this does not certify G6."
@@ -52,16 +53,7 @@ run_g1() {
   echo "[Gate G1] Bicep IaC, Governance Tags & Empirical PostgreSQL RLS/PII"
   echo "=================================================================="
   cd "$ROOT_DIR"
-  az bicep build --file infra/main.bicep --stdout > /dev/null
-  az bicep build --file infra/stacks/tenant-shared-rls.bicep --stdout > /dev/null
-  az bicep build --file infra/stacks/tenant-stamp.bicep --stdout > /dev/null
-
-  for bf in infra/main.bicep infra/modules/*.bicep infra/stacks/*.bicep; do
-    if ! grep -q "SecurityControl" "$bf" || ! grep -q "CostControl" "$bf"; then
-      echo "[FAIL] Missing SecurityControl=Ignore or CostControl=Ignore tag enforcement in $bf"
-      exit 1
-    fi
-  done
+  node scripts/gates/verify-governance-tags.mjs --self-test
 
   FORCE_RLS_COUNT=$(grep -h "FORCE ROW LEVEL SECURITY" db/migrations/*.sql | wc -l | tr -d ' ')
   if [ "$FORCE_RLS_COUNT" -lt 25 ]; then
@@ -104,7 +96,7 @@ run_g1() {
     return 1
   fi
 
-  echo "[PASS] Gate G1 passed (Bicep 0 warnings, SecurityControl/CostControl=Ignore enforced, $FORCE_RLS_COUNT FORCE RLS tables, empirical SQL suites passed)."
+  echo "[PASS] Gate G1 passed (compiled Bicep governance policy, $FORCE_RLS_COUNT FORCE RLS tables, empirical SQL suites)."
 }
 
 run_g2() {
