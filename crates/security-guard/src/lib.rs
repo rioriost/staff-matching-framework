@@ -490,6 +490,36 @@ mod tests {
 
         assert!(ledger.verify_integrity());
         assert_eq!(ledger.tenant_snapshot(tenant).0.len(), 21);
+        let summary = ledger.summary();
+        assert!(summary.verified);
+        assert_eq!((summary.total_records, summary.denied_records), (21, 1));
+    }
+
+    #[test]
+    fn audit_integrity_rejects_scope_and_chain_mismatches_independently_of_the_digest() {
+        let ledger = AuditLedger::new();
+        ledger.append(
+            "tenant-a",
+            "operator-a",
+            AppRole::Operator,
+            "staff-a",
+            PiiClass::ClassB,
+            None,
+            Decision::Allow,
+            1,
+        );
+        let (mut records, verified) = ledger.tenant_snapshot("tenant-a");
+        assert!(verified);
+        assert!(!AuditLedger::verify_chain("tenant-b", &records));
+
+        records[0].seq = 2;
+        records[0].current_hash = records[0].compute_hash();
+        assert!(!AuditLedger::verify_chain("tenant-a", &records));
+
+        records[0].seq = 1;
+        records[0].prev_hash = "1".repeat(64);
+        records[0].current_hash = records[0].compute_hash();
+        assert!(!AuditLedger::verify_chain("tenant-a", &records));
     }
 
     #[test]
