@@ -90,19 +90,21 @@
         "feedback_monotone_shift_positive",
         "feedback_monotone_shift_negative",
         "normalized_single_axis_direction",
-        "normalized_single_axis_accept_can_lower_score"
+        "normalized_single_axis_accept_can_lower_score",
+        "normalized_batch_guard_requires_strict_movement"
       ],
-      "description": "The unnormalized single-feature model strictly follows evaluation direction for a positive feature and learning rate. A proposed normalized single-axis update may instead move the score in the opposite direction or tie. The Rust demo applies a proposed single- or multi-axis batch only when its normalized score for the evaluated pair moves in the verdict direction. Rust and isolated PostgreSQL compare single-axis proposals and the application decision against the Lean oracle. SQL does not persist feedback or weights, and only Rust tests cover multi-axis updates. Unchanged scores and other pairs are outside the strict guarantee.",
-      "rust_target": "crates/feedback-learning::{score_with_weight,update_weight_positive,update_weight_negative,apply_operator_feedback}",
+      "description": "The unnormalized single-feature model strictly follows evaluation direction for a positive feature and learning rate. A proposed normalized update may instead move the score in the opposite direction or tie. The Rust demo applies the whole batch only when its normalized score for the evaluated pair moves in the verdict direction. Rust and isolated PostgreSQL compare single- and multi-axis proposals and application decisions against the Lean oracles. SQL takes resolved signals and does not parse notes or persist feedback or weights. Unchanged scores and other pairs are outside the strict guarantee.",
+      "rust_target": "crates/feedback-learning::{score_with_weight,update_weight_positive,update_weight_negative,apply_operator_feedback,apply_operator_feedback_with_note}",
       "rust_tests": [
         "crates/feedback-learning::tests::lean4_oracle_feedback_vectors_match_100_percent",
         "crates/feedback-learning::tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback",
+        "crates/feedback-learning::tests::natural_language_feedback_extracts_multi_axis_signals_and_masks_pii",
         "crates/feedback-learning::tests::proptests::prop_lean4_monotone_shift_positive_and_negative",
         "crates/feedback-learning::tests::proptests::prop_update_weight_bp_stays_within_bounds_and_monotone",
         "crates/feedback-learning::tests::proptests::prop_natural_language_feedback_preserves_bounds_and_score_direction"
       ],
-      "db_target": "db/migrations/017_single_axis_feedback.sql::matching_core.evaluate_single_axis_feedback",
-      "sql_tests": ["db/tests/pgtap/feedback_oracle.sql"],
+      "db_target": "db/migrations/018_feedback_batch.sql::matching_core.evaluate_feedback_batch",
+      "sql_tests": ["db/tests/pgtap/feedback_oracle.sql", "db/tests/pgtap/joint/feedback_batch_oracle.sql"],
       "ci_gates": ["G0", "G3"]
     },
     {

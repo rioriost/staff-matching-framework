@@ -90,6 +90,44 @@ def updateWeightBp (current : Nat) (verdict : FeedbackVerdict) (step : Nat) : Na
   | .modify => max 500 (current - step / 2)
   | .reject => max 500 (current - step)
 
+inductive FeedbackAxisSignal where
+  | none
+  | positive
+  | concern
+  deriving Inhabited
+
+/-- Resolved signals only; deciding the primary axis and parsing notes are separate. -/
+def proposeFeedbackBatch (axis : Nat) (verdict : FeedbackVerdict) (step : Nat)
+    (weights : Array Nat) (signals : Array FeedbackAxisSignal) : Array Nat :=
+  weights.mapIdx fun i weight =>
+    if i == axis then updateWeightBp weight verdict step
+    else
+      let secondaryStep := max 40 (step / 2)
+      match signals[i]! with
+      | .none => weight
+      | .positive => updateWeightBp weight .accept secondaryStep
+      | .concern =>
+        let secondaryVerdict := match verdict with | .reject => .reject | _ => .modify
+        updateWeightBp weight secondaryVerdict secondaryStep
+
+def normalizedBatchScoreParts (weights features : Array Nat) : Int × Int :=
+  (weights.zip features).foldl (fun (num, den) (w, f) => (num + (w : Int) * f, den + w)) (0, 0)
+
+/-- Exact version of the 1e-12 guard on normalized scores, with numerators in basis points. -/
+def normalizedBatchGuard (verdict : FeedbackVerdict) (before after : Int × Int) : Bool :=
+  let crossDelta := after.1 * before.2 - before.1 * after.2
+  let directed := match verdict with | .accept => crossDelta | _ => -crossDelta
+  decide (directed * 100000000 > before.2 * after.2)
+
+theorem normalized_batch_guard_requires_strict_movement (verdict : FeedbackVerdict)
+    (before after : Int × Int) (hb : 0 < before.2) (ha : 0 < after.2)
+    (guard : normalizedBatchGuard verdict before after = true) :
+    match verdict with
+    | .accept => before.1 * after.2 < after.1 * before.2
+    | _ => after.1 * before.2 < before.1 * after.2 := by
+  have positive := Int.mul_pos hb ha
+  cases verdict <;> simp only [normalizedBatchGuard, decide_eq_true_eq] at guard <;> omega
+
 /-- Numerator and denominator of the normalized score in feature basis points.
 `otherWeight` sums the unchanged weights and `otherWeightedFeatures` sums their weighted features. -/
 def normalizedScoreParts (weight feature otherWeight otherWeightedFeatures : Int) : Int × Int :=

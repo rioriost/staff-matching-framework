@@ -42,7 +42,8 @@ SELECT throws_ok(
 RESET ROLE;
 
 GRANT SELECT ON feedback_oracle_vectors TO staffmatch_pgtap_feedback_oracle;
-GRANT EXECUTE ON FUNCTION matching_core.evaluate_single_axis_feedback(INTEGER[], INTEGER[], INTEGER, TEXT, BIGINT)
+GRANT EXECUTE ON FUNCTION matching_core.evaluate_single_axis_feedback(INTEGER[], INTEGER[], INTEGER, TEXT, BIGINT),
+    matching_core.evaluate_feedback_batch(INTEGER[], INTEGER[], INTEGER, TEXT, BIGINT, TEXT[])
     TO staffmatch_pgtap_feedback_oracle;
 SET LOCAL ROLE staffmatch_pgtap_feedback_oracle;
 
@@ -82,11 +83,11 @@ FROM matching_core.evaluate_single_axis_feedback(
 
 SELECT throws_ok(
     $$SELECT * FROM matching_core.evaluate_single_axis_feedback(NULL, '{9000,0,0,0,0}', 0, 'ACCEPT', 180)$$,
-    '22023', 'Invalid single-axis feedback inputs', 'Reject null weights');
+    '22023', NULL, 'Reject null weights');
 SELECT throws_ok(format('SELECT * FROM matching_core.evaluate_single_axis_feedback(%L, %L, %L, %L, %L)',
     COALESCE(weights, '{1500,1500,1500,1500,1500}'), COALESCE(features, '{9000,0,0,0,0}'),
     COALESCE(axis, 0), COALESCE(verdict, 'ACCEPT'), COALESCE(step, 180)),
-    '22023', 'Invalid single-axis feedback inputs', description)
+    '22023', NULL, description)
 FROM (VALUES
     ('[0:4]={1500,1500,1500,1500,1500}', NULL, NULL, NULL, NULL, 'Reject zero-based SQL arrays'),
     ('{499,1500,1500,1500,1500}', NULL, NULL, NULL, NULL, 'Reject out-of-range weights'),

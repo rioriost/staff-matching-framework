@@ -444,6 +444,29 @@ fn axis_to_reason_code(axis_idx: usize, verdict: FeedbackVerdict) -> FeedbackRea
     }
 }
 
+fn propose_feedback_weights(
+    mut weights: [u32; 5],
+    axis: usize,
+    verdict: FeedbackVerdict,
+    step_bp: u32,
+    signals: &[DetectedAxisSignal],
+) -> [u32; 5] {
+    weights[axis] = update_weight_bp(weights[axis], verdict, step_bp);
+    let secondary_step = (step_bp / 2).max(40);
+    for sig in signals.iter().filter(|sig| sig.axis_index != axis) {
+        let secondary_verdict = match sig.polarity {
+            ClausePolarity::Positive => FeedbackVerdict::Accept,
+            ClausePolarity::Concern if verdict == FeedbackVerdict::Reject => {
+                FeedbackVerdict::Reject
+            }
+            ClausePolarity::Concern => FeedbackVerdict::Modify,
+        };
+        weights[sig.axis_index] =
+            update_weight_bp(weights[sig.axis_index], secondary_verdict, secondary_step);
+    }
+    weights
+}
+
 /// Maps a reason code + optional natural-language operator note to the 5 feature axes
 /// `[skill, graph, commute, tariff, retention]`. The proposed weight changes are applied together
 /// only when they move the normalized score of this pair in the verdict direction.
@@ -497,29 +520,8 @@ pub fn apply_operator_feedback_with_note(
 
     let axis_name = AXIS_NAMES[axis_idx];
     let mut proposed = weights.clone();
-    proposed.weights_bp[axis_idx] = update_weight_bp(prev_weights[axis_idx], verdict, step_bp);
-    let mut affected_axes = vec![axis_idx];
-
-    // Propose proportional secondary updates for additional axes detected in the note.
-    let secondary_step = (step_bp / 2).max(40);
-    for sig in &nl.signals {
-        if sig.axis_index == axis_idx {
-            continue;
-        }
-        let sec_verdict = match sig.polarity {
-            ClausePolarity::Positive => FeedbackVerdict::Accept,
-            ClausePolarity::Concern => match verdict {
-                FeedbackVerdict::Reject => FeedbackVerdict::Reject,
-                _ => FeedbackVerdict::Modify,
-            },
-        };
-        proposed.weights_bp[sig.axis_index] = update_weight_bp(
-            proposed.weights_bp[sig.axis_index],
-            sec_verdict,
-            secondary_step,
-        );
-        affected_axes.push(sig.axis_index);
-    }
+    proposed.weights_bp =
+        propose_feedback_weights(prev_weights, axis_idx, verdict, step_bp, &nl.signals);
 
     let proposed_score = compute_personalized_score(&proposed, sample_breakdown);
     let score_changed_in_verdict_direction = match verdict {
@@ -538,8 +540,13 @@ pub fn apply_operator_feedback_with_note(
     };
     weights.feedback_count += 1;
 
-    let extracted_axes = affected_axes
-        .into_iter()
+    let extracted_axes = std::iter::once(axis_idx)
+        .chain(
+            nl.signals
+                .iter()
+                .map(|sig| sig.axis_index)
+                .filter(|&idx| idx != axis_idx),
+        )
         .map(|idx| {
             format!(
                 "{} ({}→{}bp)",
@@ -608,6 +615,8 @@ mod tests {
     use serde::Deserialize;
     use std::fs;
     use std::path::PathBuf;
+
+    const ORACLE_SCORE_EPSILON: f64 = 1e-12;
 
     #[derive(Debug, Deserialize)]
     struct LeanOracleFile {
@@ -679,6 +688,69 @@ mod tests {
         Other,
     }
 
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum BatchSignal {
+        None,
+        Positive,
+        Concern,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct BatchOracle {
+        schema_version: u32,
+        case_count: usize,
+        cases: Vec<BatchCase>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct BatchCase {
+        case_id: usize,
+        #[serde(flatten)]
+        input: NormalizedFeedbackInput,
+        signals: [BatchSignal; 5],
+        proposed_weights_bp: [u32; 5],
+        applied_weights_bp: [u32; 5],
+        previous_score_bp_ratio: [u32; 2],
+        proposed_score_bp_ratio: [u32; 2],
+        applied_score_bp_ratio: [u32; 2],
+        score_direction: ScoreDirection,
+        score_changed_in_verdict_direction: bool,
+        weight_update_blocked_by_score_direction: bool,
+    }
+
+    fn sample_from_basis_points(features: [u32; 5]) -> ScoreBreakdown {
+        let [skill, graph, commute, tariff, retention] =
+            features.map(|bp| f64::from(bp) / 10_000.0);
+        ScoreBreakdown {
+            skill_similarity: skill,
+            graph_credential_fit: graph,
+            commute_ergonomics: commute,
+            tariff_margin_fit: tariff,
+            predicted_retention: retention,
+        }
+    }
+
+    fn assert_score_ratios(case: usize, scores: impl IntoIterator<Item = (f64, [u32; 2])>) {
+        for (actual, [num, den]) in scores {
+            let expected = f64::from(num) / (10_000.0 * f64::from(den));
+            assert!(
+                (actual - expected).abs() <= ORACLE_SCORE_EPSILON,
+                "case {case}: expected score {expected}, got {actual}"
+            );
+        }
+    }
+
+    fn measured_score_direction(delta: f64) -> ScoreDirection {
+        if delta < -ORACLE_SCORE_EPSILON {
+            ScoreDirection::Lower
+        } else if delta > ORACLE_SCORE_EPSILON {
+            ScoreDirection::Higher
+        } else {
+            ScoreDirection::Equal
+        }
+    }
+
     fn load_lean_oracle() -> LeanOracleFile {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
@@ -739,7 +811,6 @@ mod tests {
         input: NormalizedFeedbackInput,
         expected: NormalizedFeedbackExpected,
     ) {
-        const EPSILON: f64 = 1e-12;
         let reason = [
             FeedbackReasonCode::SkillMismatch,
             FeedbackReasonCode::PriorClientSuccess,
@@ -747,15 +818,7 @@ mod tests {
             FeedbackReasonCode::TariffGap,
             FeedbackReasonCode::RetentionRisk,
         ][input.axis];
-        let [skill, graph, commute, tariff, retention] =
-            input.features_bp.map(|bp| f64::from(bp) / 10_000.0);
-        let sample = ScoreBreakdown {
-            skill_similarity: skill,
-            graph_credential_fit: graph,
-            commute_ergonomics: commute,
-            tariff_margin_fit: tariff,
-            predicted_retention: retention,
-        };
+        let sample = sample_from_basis_points(input.features_bp);
         let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
         weights.weights_bp = input.weights_bp;
         let mut proposed = weights.clone();
@@ -790,25 +853,18 @@ mod tests {
         assert_eq!(update.updated_weights_bp, expected_applied, "case {case}");
         assert_eq!(weights.weights_bp, expected_applied, "case {case}");
         assert!(update.primary_weight_direction_verified, "case {case}");
-        for (actual, [num, den]) in [
-            (update.previous_score, expected.previous_score_bp_ratio),
-            (proposed_score, expected.updated_score_bp_ratio),
-        ] {
-            let expected = f64::from(num) / (10_000.0 * f64::from(den));
-            assert!(
-                (actual - expected).abs() <= EPSILON,
-                "case {case}: expected score {expected}, got {actual}"
-            );
-        }
-        let delta = proposed_score - update.previous_score;
-        let direction = if delta < -EPSILON {
-            ScoreDirection::Lower
-        } else if delta > EPSILON {
-            ScoreDirection::Higher
-        } else {
-            ScoreDirection::Equal
-        };
-        assert_eq!(direction, expected.expected_score_direction, "case {case}");
+        assert_score_ratios(
+            case,
+            [
+                (update.previous_score, expected.previous_score_bp_ratio),
+                (proposed_score, expected.updated_score_bp_ratio),
+            ],
+        );
+        assert_eq!(
+            measured_score_direction(proposed_score - update.previous_score),
+            expected.expected_score_direction,
+            "case {case}"
+        );
         assert_eq!(
             update.score_changed_in_verdict_direction, expected_move,
             "case {case}"
@@ -826,6 +882,87 @@ mod tests {
                 update.previous_score
             },
             "case {case}"
+        );
+    }
+
+    fn verify_feedback_batch_case(v: BatchCase) {
+        let BatchCase {
+            case_id,
+            input,
+            signals,
+            ..
+        } = v;
+        const AXIS_WORDS: [&str; 5] = ["スキル", "資格", "通勤", "単価", "定着"];
+        let note = signals
+            .iter()
+            .zip(AXIS_WORDS)
+            .filter_map(|(signal, word)| match signal {
+                BatchSignal::None => None,
+                BatchSignal::Positive => Some(format!("{word}は十分")),
+                BatchSignal::Concern => Some(format!("{word}は懸念")),
+            })
+            .collect::<Vec<_>>()
+            .join("。");
+        let parsed = analyze_natural_language_feedback(&note, input.verdict);
+        let mut resolved = [const { BatchSignal::None }; 5];
+        for sig in &parsed.signals {
+            resolved[sig.axis_index] = match sig.polarity {
+                ClausePolarity::Positive => BatchSignal::Positive,
+                ClausePolarity::Concern => BatchSignal::Concern,
+            };
+        }
+        assert_eq!(resolved, signals, "case {case_id}: resolved note signals");
+
+        let sample = sample_from_basis_points(input.features_bp);
+        let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        weights.weights_bp = input.weights_bp;
+        let proposed = OperatorWeights {
+            weights_bp: propose_feedback_weights(
+                weights.weights_bp,
+                input.axis,
+                input.verdict,
+                input.step_bp,
+                &parsed.signals,
+            ),
+            ..weights.clone()
+        };
+        assert_eq!(
+            proposed.weights_bp, v.proposed_weights_bp,
+            "case {case_id}: proposal"
+        );
+        let proposed_score = compute_personalized_score(&proposed, &sample);
+        let update = apply_operator_feedback_with_note(
+            &mut weights,
+            input.verdict,
+            axis_to_reason_code(input.axis, input.verdict),
+            &note,
+            input.step_bp,
+            &sample,
+        );
+        assert_eq!(update.targeted_axis_index, input.axis, "case {case_id}");
+        assert_eq!(weights.weights_bp, v.applied_weights_bp, "case {case_id}");
+        assert_eq!(weights.feedback_count, 1, "case {case_id}");
+        assert_eq!(
+            update.score_changed_in_verdict_direction, v.score_changed_in_verdict_direction,
+            "case {case_id}: application decision"
+        );
+        assert_eq!(
+            update.weight_update_blocked_by_score_direction,
+            v.weight_update_blocked_by_score_direction,
+            "case {case_id}: blocked proposal"
+        );
+        assert_score_ratios(
+            case_id,
+            [
+                (update.previous_score, v.previous_score_bp_ratio),
+                (proposed_score, v.proposed_score_bp_ratio),
+                (update.updated_score, v.applied_score_bp_ratio),
+            ],
+        );
+        assert_eq!(
+            measured_score_direction(proposed_score - update.previous_score),
+            v.score_direction,
+            "case {case_id}: proposal direction"
         );
     }
 
@@ -945,6 +1082,22 @@ mod tests {
         assert!(res.sanitized_note.contains("3400円"));
         assert!(res.sanitized_note.contains("乗換2回"));
         assert!(res.extracted_tags.len() >= 3);
+
+        if let Some(path) = std::env::var_os("STAFFMATCH_FEEDBACK_BATCH_ORACLE_PATH") {
+            let raw = fs::read_to_string(path).expect("read the generated batch oracle");
+            let oracle: BatchOracle = serde_json::from_str(&raw).expect("valid batch oracle");
+            assert_eq!(oracle.schema_version, 1);
+            assert_eq!(oracle.case_count, 6_480);
+            assert_eq!(oracle.cases.len(), oracle.case_count);
+            for (id, vector) in oracle.cases.into_iter().enumerate() {
+                assert_eq!(vector.case_id, id);
+                verify_feedback_batch_case(vector);
+            }
+            println!(
+                "Verified {} Lean feedback batches against Rust",
+                oracle.case_count
+            );
+        }
     }
 
     #[test]

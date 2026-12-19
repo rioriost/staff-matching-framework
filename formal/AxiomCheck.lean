@@ -16,4 +16,5 @@ open StaffMatchingSpec
 #print axioms feedback_monotone_shift_negative
 #print axioms normalized_single_axis_direction
 #print axioms normalized_single_axis_accept_can_lower_score
+#print axioms normalized_batch_guard_requires_strict_movement
 #print axioms wasm_delta_bounded_clamp

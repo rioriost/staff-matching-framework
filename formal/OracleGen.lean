@@ -80,6 +80,9 @@ private def verdictToString : FeedbackVerdict → String
   | .modify => "MODIFY"
   | .reject => "REJECT"
 
+private def rotateToAxis [Inhabited α] (axis : Nat) (xs : Array α) : Array α :=
+  xs.mapIdx fun i _ => xs[(i + xs.size - axis) % xs.size]!
+
 private def normalizedFeedbackResult (axis : Nat) (verdict : FeedbackVerdict) (step : Nat)
     (weights features : Array Nat) : Array Nat × (Int × Int) × (Int × Int) × String := Id.run do
   let before := weights[axis]!
@@ -266,9 +269,6 @@ private def feedbackWeights (verdict : FeedbackVerdict) (step : Nat) : List Nat 
   let adjacent := ([edge - 1, edge, edge + 1].filter fun w => 500 ≤ w ∧ w ≤ 3000).map Int.toNat
   ([500, 501, 1500, 2999, 3000] ++ adjacent).eraseDups
 
-private def rotateToAxis (axis : Nat) (xs : Array Nat) : Array Nat :=
-  xs.mapIdx fun i _ => xs[(i + xs.size - axis) % xs.size]!
-
 private def feedback : Array Json := Id.run do
   let mut rows := #[]
   -- Unchanged axes have weighted mean 4000 but a different arithmetic mean.
@@ -317,6 +317,50 @@ def run (count : Nat) : IO Unit := do
 
 end BoundaryOracle
 
+open Lean in
+private def feedbackBatchOracle : Json := Id.run do
+  let signalName : FeedbackAxisSignal → String
+    | .none => "none"
+    | .positive => "positive"
+    | .concern => "concern"
+  let mut cases := #[]
+  for axis in [:5] do
+    for verdict in [FeedbackVerdict.accept, .modify, .reject] do
+      for step in [0, 1, 3, 79, 80, 81, 82, 181, 2499, 2500, 5001, 4294967295] do
+        for baseWeights in [#[1500, 1500, 1500, 1500, 1500], #[2999, 500, 3000, 501, 2499],
+                            #[500, 3000, 500, 3000, 500]] do
+          for baseFeatures in [#[9000, 1500, 8000, 2000, 7000], #[1000, 8500, 500, 9000, 2500],
+                               #[5000, 5000, 5000, 5000, 5000], #[0, 10000, 0, 10000, 5000]] do
+            for pattern in [#[FeedbackAxisSignal.none, .positive, .concern, .none, .none],
+                            #[.positive, .concern, .positive, .concern, .positive],
+                            #[.concern, .concern, .none, .positive, .none]] do
+              let weights := rotateToAxis axis baseWeights
+              let features := rotateToAxis axis baseFeatures
+              let signals := rotateToAxis axis pattern
+              let proposed := proposeFeedbackBatch axis verdict step weights signals
+              let before := normalizedBatchScoreParts weights features
+              let after := normalizedBatchScoreParts proposed features
+              let direction := match compare (after.1 * before.2) (before.1 * after.2) with
+                | .lt => "lower"
+                | .eq => "equal"
+                | .gt => "higher"
+              let applies := normalizedBatchGuard verdict before after
+              let applied := if applies then proposed else weights
+              let appliedScore := if applies then after else before
+              cases := cases.push (Json.mkObj [
+                ("case_id", toJson cases.size), ("axis", toJson axis),
+                ("verdict", toJson (verdictToString verdict)), ("step_bp", toJson step),
+                ("weights_bp", toJson weights), ("features_bp", toJson features),
+                ("signals", toJson (signals.map signalName)),
+                ("proposed_weights_bp", toJson proposed), ("applied_weights_bp", toJson applied),
+                ("previous_score_bp_ratio", toJson #[before.1, before.2]),
+                ("proposed_score_bp_ratio", toJson #[after.1, after.2]),
+                ("applied_score_bp_ratio", toJson #[appliedScore.1, appliedScore.2]),
+                ("score_direction", toJson direction), ("score_changed_in_verdict_direction", toJson applies),
+                ("weight_update_blocked_by_score_direction", toJson (!applies && proposed != weights))])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
 private def dispatchOracle : String := Id.run do
   let mut rows := #[]
   -- Inclusive terms cover 31 days, New Year, leap day and the three-year boundary.
@@ -363,8 +407,9 @@ def main (args : List String) : IO Unit := do
   | ["--stdout"] => legacyMain true
   | ["--shared-pii"] => IO.println sharedPiiOracle.compress
   | ["--dispatch"] => IO.println dispatchOracle
+  | ["--feedback-batch"] => IO.println feedbackBatchOracle.compress
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --feedback-batch]")
