@@ -82,7 +82,7 @@ pub struct FeedbackUpdateResult {
 }
 
 /// Scrubs accidental raw PII (phone numbers, email addresses, 12-digit numbers) from free-text
-/// operator notes before persistence or analytics indexing.
+/// operator notes before persistence or analytics indexing. Line breaks preserve feedback clauses.
 pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -90,17 +90,24 @@ pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
     }
 
     let mut masked = false;
-    let tokens: Vec<String> = trimmed
-        .split_whitespace()
-        .map(|tok| {
-            if tok.contains('@') && tok.contains('.') && tok.len() >= 5 {
-                masked = true;
-                return "[メールPIIマスク済]".to_string();
-            }
-            tok.to_string()
+    let lines: Vec<String> = trimmed
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .map(|tok| {
+                    if tok.contains('@') && tok.contains('.') && tok.len() >= 5 {
+                        masked = true;
+                        "[メールPIIマスク済]"
+                    } else {
+                        tok
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         })
+        .filter(|line| !line.is_empty())
         .collect();
-    let joined = tokens.join(" ");
+    let joined = lines.join("\n");
 
     // Mask hyphenated phone / MyNumber-like digit sequences (10-12 digits total)
     let mut out = String::with_capacity(joined.len());
@@ -737,6 +744,30 @@ mod tests {
         assert!(res.sanitized_note.contains("3400円"));
         assert!(res.sanitized_note.contains("乗換2回"));
         assert!(res.extracted_tags.len() >= 3);
+    }
+
+    #[test]
+    fn multiline_feedback_keeps_positive_and_concern_clauses_separate() {
+        let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sample = ScoreBreakdown {
+            skill_similarity: 0.9,
+            graph_credential_fit: 0.8,
+            commute_ergonomics: 0.4,
+            tariff_margin_fit: 0.8,
+            predicted_retention: 0.8,
+        };
+        let result = apply_operator_feedback_with_note(
+            &mut weights,
+            FeedbackVerdict::Reject,
+            FeedbackReasonCode::NaturalLanguageAuto,
+            "Azureの経験が十分\r\n駅が近い\r\n通勤時間が長い staff@example.test",
+            180,
+            &sample,
+        );
+
+        assert_eq!(result.targeted_axis_index, 2);
+        assert_eq!(result.updated_weights_bp, [1590, 1500, 1320, 1500, 1500]);
+        assert!(!result.sanitized_note.contains("staff@example.test"));
     }
 
     mod proptests {

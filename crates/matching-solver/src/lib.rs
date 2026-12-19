@@ -124,6 +124,7 @@ fn missing_statutory_qualifications(staff: &StaffProfile, job: &JobRequisition) 
 
 pub fn is_candidate_eligible(staff: &StaffProfile, job: &JobRequisition) -> bool {
     staff.tenant_id == job.tenant_id
+        && job.headcount_limit > 0
         && (job.status == "open" || job.status.is_empty())
         && meets_job_minimum_wage(job, job.hourly_pay_yen)
         && is_labor_law_compliant(&build_placement_ctx(staff, job))
@@ -464,10 +465,10 @@ pub fn build_commute_route(staff: &StaffProfile, job: &JobRequisition) -> Commut
 }
 
 /// Evaluates all staff in the tenant against a single selected `JobRequisition`, returning:
-/// - `eligible: true, recommended: true` for top MCMF-selected / operator-pinned candidates up to `headcount_limit`
+/// - `eligible: true, recommended: true` for eligible pinned candidates and top-ranked candidates within `headcount_limit`
 /// - `eligible: true, recommended: false` for remaining eligible candidates available for comparison
-/// - `eligible: false, recommended: false` for candidates excluded by hard statutory or qualification constraints,
-///   with explicit Japanese legal/business reasons so the operator understands every exclusion.
+/// - `eligible: false, recommended: false` for candidates excluded by statutory, qualification, or job constraints,
+///   including jobs with no slots, with explicit Japanese legal/business reasons for every exclusion.
 pub fn evaluate_job_candidates(
     job: &JobRequisition,
     staff_pool: &[StaffProfile],
@@ -529,6 +530,9 @@ pub fn evaluate_job_candidates(
         }
         if job.status != "open" && !job.status.is_empty() {
             ineligibility_reasons.push("募集が終了しているため配置不可".into());
+        }
+        if job.headcount_limit == 0 {
+            ineligibility_reasons.push("募集枠がないため配置不可".into());
         }
         if missing_statutory_qualifications(staff, job) {
             ineligibility_reasons.push("医療・看護職種の必須国家資格未保有のため配置不可".into());
@@ -763,7 +767,7 @@ pub fn evaluate_job_candidates(
     });
 
     // Mark top `headcount_limit` eligible candidates (and any pinned eligible candidates) as `recommended = true`
-    let limit = job.headcount_limit.max(1);
+    let limit = job.headcount_limit;
     let mut rec_count = 0usize;
     for cand in results.iter_mut() {
         if cand.eligible && (cand.pinned || rec_count < limit) {
@@ -905,7 +909,8 @@ pub enum OptimalityScope {
 
 /// Decomposes a bipartite candidate edge set `(staff_idx, job_idx, score_bp)` into independent
 /// connected components using `DisjointSet` (Union-Find).
-/// Duplicate `(staff_idx, job_idx)` edges are canonicalized by keeping the maximum `score_bp`.
+/// Edges to jobs without slots are ignored. Duplicate `(staff_idx, job_idx)` edges are
+/// canonicalized by keeping the maximum `score_bp`.
 pub fn decompose_bipartite_graph(
     staff_count: usize,
     job_caps: &[usize],
@@ -914,7 +919,7 @@ pub fn decompose_bipartite_graph(
     let job_count = job_caps.len();
     let mut deduped: HashMap<(usize, usize), i64> = HashMap::with_capacity(edges.len());
     for e in edges {
-        if e.staff_idx < staff_count && e.job_idx < job_count {
+        if e.staff_idx < staff_count && job_caps.get(e.job_idx).is_some_and(|&cap| cap > 0) {
             deduped
                 .entry((e.staff_idx, e.job_idx))
                 .and_modify(|cur| *cur = (*cur).max(e.score_bp))
@@ -971,7 +976,7 @@ pub fn decompose_bipartite_graph(
         if job_local_idx[e.job_idx] == usize::MAX {
             job_local_idx[e.job_idx] = sub.global_job_indices.len();
             sub.global_job_indices.push(e.job_idx);
-            sub.local_job_caps.push(job_caps[e.job_idx].max(1));
+            sub.local_job_caps.push(job_caps[e.job_idx]);
         }
         sub.local_edges.push((
             staff_local_idx[e.staff_idx],
@@ -1485,6 +1490,119 @@ mod tests {
     }
 
     #[test]
+    fn zero_headcount_excludes_even_pinned_candidates() {
+        let tenant = "tenant";
+        let staff = [StaffProfile {
+            staff_id: "staff-1".into(),
+            tenant_id: tenant.into(),
+            stamp_id: None,
+            staff_code: "STAFF-1".into(),
+            masked_display_name: "Staff".into(),
+            unmasked_pii_class_b: None,
+            unmasked_pii_class_a: None,
+            home_station_code: "A".into(),
+            home_station_name: "Station A".into(),
+            prefecture_name: "東京都".into(),
+            isco_codes: vec!["ISCO-2512".into()],
+            skill_summary: "Software development".into(),
+            qualifications: vec!["Azure Solutions Architect".into()],
+            desired_hourly_yen: 1_500,
+            rating_score: 4.0,
+            retention_rate_6m: 0.9,
+            embedding_proj: [1.0; 8],
+            prior_client_ids: Vec::new(),
+            current_tenure_days_at_client: Default::default(),
+            former_direct_employer_ids: Vec::new(),
+            home_area_label: String::new(),
+            home_area_lat: 0.0,
+            home_area_lon: 0.0,
+            max_commute_minutes: 0,
+            availability_text: String::new(),
+            skill_levels: Default::default(),
+            employment_history: Vec::new(),
+            evidence_items: Vec::new(),
+        }];
+        let no_slots = JobRequisition {
+            job_id: "no-slots".into(),
+            tenant_id: tenant.into(),
+            client_id: "client".into(),
+            client_name: "Client".into(),
+            job_code: "NO-SLOTS".into(),
+            title: "Software engineer".into(),
+            isco_code: "ISCO-2512".into(),
+            isco_label_ja: "ソフトウェア開発".into(),
+            is_dispatch_permitted_job: true,
+            work_station_code: "B".into(),
+            work_station_name: "Station B".into(),
+            hourly_pay_yen: 1_500,
+            regional_min_hourly_wage_yen: Some(1_500),
+            client_charge_yen: 2_000,
+            headcount_limit: 0,
+            expected_monthly_overtime_min: 0,
+            expected_annual_overtime_min: 0,
+            expected_special_months_count: 0,
+            expected_holiday_work_days: 0,
+            has_special_clause: false,
+            max_monthly_overtime_min: 0,
+            max_annual_overtime_min: 0,
+            max_special_months_count: 0,
+            max_holiday_work_days: 0,
+            required_qualifications: Vec::new(),
+            embedding_proj: [1.0; 8],
+            distance_km_by_station: Default::default(),
+            business_type: "dispatch".into(),
+            status: "open".into(),
+            duties: String::new(),
+            hourly_pay_max_yen: 1_500,
+            schedule_text: String::new(),
+            contract_period: String::new(),
+            experience_months: 0,
+            required_skills: Default::default(),
+            preferred_qualifications: Vec::new(),
+            worksite: Default::default(),
+        };
+        let with_slot = JobRequisition {
+            job_id: "with-slot".into(),
+            job_code: "WITH-SLOT".into(),
+            headcount_limit: 1,
+            ..no_slots.clone()
+        };
+        let weights = OperatorWeights::default_for(tenant, "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+        let enabled = ["it-cloud-cert-accelerator".into()];
+        let pins = [staff[0].staff_id.clone()];
+        let jobs = [no_slots, with_slot];
+
+        let proposals =
+            solve_global_matching(tenant, &staff, &jobs, &weights, &enabled, &sandbox, 1);
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].job_id, jobs[1].job_id);
+
+        for (job, has_slot) in jobs.iter().zip([false, true]) {
+            let candidates =
+                evaluate_job_candidates(job, &staff, &weights, &enabled, &sandbox, &pins, &[]);
+            assert_eq!(candidates.len(), 1);
+            let candidate = &candidates[0];
+            assert_eq!(candidate.eligible, has_slot);
+            assert_eq!(candidate.pinned, has_slot);
+            assert_eq!(candidate.recommended, has_slot);
+            assert_eq!(candidate.plugin_delta, if has_slot { 0.095 } else { 0.0 });
+
+            let assignments = solve_incremental_component(
+                tenant,
+                &job.job_id,
+                &jobs,
+                &staff,
+                &weights,
+                &enabled,
+                &sandbox,
+                &[(job.job_id.clone(), pins[0].clone())],
+            );
+            assert_eq!(assignments.assignments.len(), usize::from(has_slot));
+        }
+    }
+
+    #[test]
     fn union_find_decomposition_and_mcmf_prevents_staff_double_booking() {
         // Component 0: Staff 0 and Staff 1 compete for Job 0 (cap=1) and Job 1 (cap=1).
         // Staff 0 is best for both Job 0 (9500) and Job 1 (9200), while Staff 1 is 9000 for Job 0 and 4000 for Job 1.
@@ -1564,7 +1682,7 @@ mod tests {
             list.sort_by_key(|a| std::cmp::Reverse(a.1));
         }
 
-        let mut rem_caps: Vec<usize> = job_caps.iter().map(|&c| c.max(1)).collect();
+        let mut rem_caps = job_caps.to_vec();
         let mut cur_pairs: Vec<(usize, usize, i64)> = Vec::new();
         let mut best_card = 0usize;
         let mut best_score = i64::MIN;
@@ -1728,7 +1846,7 @@ mod tests {
             #[test]
             fn prop_mcmf_matches_exact_backtracking_reference_and_respects_capacities(
                 staff_count in 1usize..=7,
-                job_caps in proptest::collection::vec(1usize..=3, 1..=6),
+                job_caps in proptest::collection::vec(0usize..=3, 1..=6),
                 edges in proptest::collection::vec(arb_candidate_edge(7, 6), 0..=28),
             ) {
                 let filtered_edges: Vec<BipartiteCandidateEdge> = edges

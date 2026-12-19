@@ -97,6 +97,14 @@ fn read_sleb128_i32(bytes: &[u8], pos: &mut usize) -> Result<i32, WasmVmError> {
     Ok(result as i32)
 }
 
+fn push_uleb128(buf: &mut Vec<u8>, mut value: u32) {
+    while value >= 0x80 {
+        buf.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    buf.push(value as u8);
+}
+
 fn push_sleb128_i32(buf: &mut Vec<u8>, mut val: i32) {
     loop {
         let mut byte = (val & 0x7f) as u8;
@@ -117,6 +125,11 @@ fn push_sleb128_i32(buf: &mut Vec<u8>, mut val: i32) {
 /// - Memory: 1 page initial, `max_pages` max
 /// - Export: `"evaluate"` -> Func 0
 /// - Code: `body_instructions`
+///
+/// # Panics
+///
+/// If the assembled function body or code section exceeds the Wasm
+/// `u32` size limit.
 pub fn assemble_scoring_wasm_module(body_instructions: &[u8], max_pages: u32) -> Vec<u8> {
     let mut wasm = Vec::new();
     // Magic `\0asm` + Version 1
@@ -141,7 +154,7 @@ pub fn assemble_scoring_wasm_module(body_instructions: &[u8], max_pages: u32) ->
 
     // Section 5: Memory section (limits: has_max=1, min=1, max=max_pages)
     let mut mem_sec = vec![0x01, 0x01, 0x01];
-    push_sleb128_i32(&mut mem_sec, max_pages as i32);
+    push_uleb128(&mut mem_sec, max_pages);
     wasm.push(0x05);
     wasm.push(mem_sec.len() as u8);
     wasm.extend_from_slice(&mem_sec);
@@ -160,10 +173,16 @@ pub fn assemble_scoring_wasm_module(body_instructions: &[u8], max_pages: u32) ->
     func_body.extend_from_slice(body_instructions);
     func_body.push(0x0b); // end
     let mut code_sec = vec![0x01]; // 1 function body
-    code_sec.push(func_body.len() as u8);
+    push_uleb128(
+        &mut code_sec,
+        u32::try_from(func_body.len()).expect("Wasm function body exceeds u32 size limit"),
+    );
     code_sec.extend_from_slice(&func_body);
     wasm.push(0x0a);
-    wasm.push(code_sec.len() as u8);
+    push_uleb128(
+        &mut wasm,
+        u32::try_from(code_sec.len()).expect("Wasm code section exceeds u32 size limit"),
+    );
     wasm.extend_from_slice(&code_sec);
 
     wasm
@@ -824,6 +843,22 @@ mod tests {
                 max_pages: 256
             })
         );
+    }
+
+    #[test]
+    fn assembles_and_runs_across_leb128_length_boundaries() {
+        // Vary the padding to cross 127 bytes in the section and then in the body.
+        for padding in 121..=124 {
+            let mut instructions = vec![0x01; padding];
+            instructions.extend([0x41, 42]); // i32.const 42
+            let wasm = assemble_scoring_wasm_module(&instructions, 256);
+
+            assert_eq!(
+                execute_wasm_scoring_module(&wasm, [0; 3], 1_000, 16),
+                Ok((42, padding as u64 + 2)),
+                "padding {padding}"
+            );
+        }
     }
 
     mod proptests {
