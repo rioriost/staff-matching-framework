@@ -4020,6 +4020,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn latest_feedback_replaces_an_earlier_verdict_for_the_same_pair() {
+        let app = build_app(AppState::new_seeded());
+        let read_candidate = || async {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get("/api/v1/jobs/job-3001/candidates?operator_id=op-a")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload: serde_json::Value = serde_json::from_slice(
+                &to_bytes(response.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            payload["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|candidate| candidate["staff_id"] == "stf-1001")
+                .unwrap()
+                .clone()
+        };
+
+        let before = read_candidate().await;
+        assert_eq!(before["feedback_history"][0]["verdict"], "ACCEPT");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/matching/feedback")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "proposal_id": "prop-JOB-TYO-3001-STF-TYO-1001",
+                            "verdict": "REJECT",
+                            "reason_code": "PRIOR_CLIENT_SUCCESS"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let after = read_candidate().await;
+        assert_eq!(after["feedback_history"][0]["verdict"], "REJECT");
+        assert_eq!(after["feedback_history"][1], before["feedback_history"][0]);
+        assert!(after["final_score"].as_f64().unwrap() < before["final_score"].as_f64().unwrap());
+    }
+
+    #[tokio::test]
     async fn natural_language_feedback_updates_multi_axis_weights_and_reranks_for_same_operator() {
         let app = build_app(AppState::new_seeded());
 

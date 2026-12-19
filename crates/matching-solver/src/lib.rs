@@ -476,6 +476,8 @@ pub fn build_commute_route(staff: &StaffProfile, job: &JobRequisition) -> Commut
 /// - `eligible: true, recommended: false` for remaining eligible candidates available for comparison
 /// - `eligible: false, recommended: false` for candidates excluded by statutory, qualification, or job constraints,
 ///   including jobs with no slots, with explicit Japanese legal/business reasons for every exclusion.
+///
+/// `feedback_history` is ordered newest first, as in the demo feedback store.
 pub fn evaluate_job_candidates(
     job: &JobRequisition,
     staff_pool: &[StaffProfile],
@@ -570,7 +572,6 @@ pub fn evaluate_job_candidates(
         };
         let pair_feedback: Vec<OperatorFeedbackEntry> = feedback_history
             .iter()
-            .rev()
             .filter(|f| {
                 f.tenant_id == job.tenant_id
                     && f.job_id == job.job_id
@@ -2628,13 +2629,6 @@ mod tests {
             ("REJECT", 0.682, 0.777),
         ] {
             let history = [
-                older.clone(),
-                OperatorFeedbackEntry {
-                    id: "latest-same-operator".into(),
-                    verdict: verdict.into(),
-                    created_at: "2026-01-02T00:00:00Z".into(),
-                    ..older.clone()
-                },
                 OperatorFeedbackEntry {
                     id: "other-operator".into(),
                     operator_id: "another-operator".into(),
@@ -2642,6 +2636,13 @@ mod tests {
                     created_at: "2026-01-03T00:00:00Z".into(),
                     ..older.clone()
                 },
+                OperatorFeedbackEntry {
+                    id: "latest-same-operator".into(),
+                    verdict: verdict.into(),
+                    created_at: "2026-01-02T00:00:00Z".into(),
+                    ..older.clone()
+                },
+                older.clone(),
                 OperatorFeedbackEntry {
                     tenant_id: "foreign".into(),
                     ..older.clone()
