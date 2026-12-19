@@ -121,7 +121,8 @@ SELECT set_eq(
         )
         AND (n.nspname, c.relname) NOT IN (
             ('public', 'saas_tenants'), ('public', 'saas_tenant_subscriptions'), ('public', 'saas_deployment_stack_events'),
-            ('saas_control', 'tenants'), ('saas_control', 'tenant_placements'), ('saas_control', 'tenant_user_roles')
+            ('saas_control', 'tenants'), ('saas_control', 'tenant_placements'), ('saas_control', 'tenant_user_roles'),
+            ('saas_control', 'placement_generation_history')
         )$$,
     $$SELECT schema_name, table_name FROM rls_cases$$,
     'Every tenant data-plane table has an RLS test case'
@@ -134,7 +135,13 @@ FROM rls_cases;
 
 SELECT ok(c.relrowsecurity AND c.relforcerowsecurity, t.relation || ': RLS is enabled and forced')
 FROM rls_tests t LEFT JOIN pg_class c ON c.oid = to_regclass(t.relation) ORDER BY t.sequence;
-SELECT policies_are(schema_name, table_name, ARRAY[policy_name], relation || ': only the expected policy exists')
+SELECT policies_are(schema_name, table_name,
+    CASE WHEN relation IN (
+        'matching_core.job_orders', 'matching_core.staff_profiles', 'matching_core.job_order_ai_staging',
+        'matching_core.staff_ai_staging', 'contract_finance.client_workplaces',
+        'contract_finance.staff_org_unit_tenures', 'contract_finance.staff_indefinite_employment_verifications'
+    ) THEN ARRAY[policy_name, 'shared_placement_generation'::name] ELSE ARRAY[policy_name] END,
+    relation || ': only the expected policies exist')
 FROM rls_tests ORDER BY sequence;
 SELECT policy_cmd_is(schema_name, table_name, policy_name, 'ALL', relation || ': policy applies to all commands')
 FROM rls_tests ORDER BY sequence;
