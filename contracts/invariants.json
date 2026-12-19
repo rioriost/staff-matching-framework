@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 106,
+  "theorems_count": 125,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -201,6 +201,49 @@
         "db/tests/pool_and_pii_behavior_test.sql"
       ],
       "ci_gates": ["G4"]
+    },
+    {
+      "id": "INV-SCORE-22",
+      "name": "matching_feature_bounds_aggregation_and_commute",
+      "lean_module": "StaffMatchingSpec.MatchingFeatureScore",
+      "lean_theorem": "MatchingFeatureScore.demo_features_respect_axis_bounds",
+      "lean_definitions": [
+        "MatchingFeatureScore.demoFeatureAxes", "MatchingFeatureScore.demoWeightedScore",
+        "MatchingFeatureScore.demoPersonalizedScore", "MatchingFeatureScore.demoFinalScore",
+        "MatchingFeatureScore.demoRoundedScore", "MatchingFeatureScore.demoAllocationUtilityBp",
+        "MatchingFeatureScore.productionCosine", "MatchingFeatureScore.productionGraph",
+        "MatchingFeatureScore.productionRank", "MatchingFeatureScore.productionRrf",
+        "MatchingFeatureScore.productionCommuteMinutes", "MatchingFeatureScore.productionRouteAxis",
+        "MatchingFeatureScore.productionTopKScore", "MatchingFeatureScore.productionUtilityBp"
+      ],
+      "sub_theorems": [
+        "MatchingFeatureScore.demo_longer_commute_cannot_improve_commute_axis",
+        "MatchingFeatureScore.demo_zero_weights_use_equal_share",
+        "MatchingFeatureScore.demo_weighted_score_is_between_axis_bounds",
+        "MatchingFeatureScore.demo_weighted_score_is_monotone",
+        "MatchingFeatureScore.demo_score_adjustments_are_bounded",
+        "MatchingFeatureScore.demo_feedback_accept_does_not_penalize_and_rejection_does_not_reward",
+        "MatchingFeatureScore.demo_rounded_score_preserves_weak_order",
+        "MatchingFeatureScore.demo_pin_boost_preserves_utility_difference",
+        "MatchingFeatureScore.production_cosine_falls_back_on_invalid_vectors",
+        "MatchingFeatureScore.production_cosine_is_normalized",
+        "MatchingFeatureScore.production_graph_bounds_and_default",
+        "MatchingFeatureScore.production_rank_is_bounded",
+        "MatchingFeatureScore.production_rank_improves_when_score_increases",
+        "MatchingFeatureScore.production_rrf_has_rank_one_upper_bound",
+        "MatchingFeatureScore.production_commute_rejects_over_cap",
+        "MatchingFeatureScore.production_accepted_commute_fits_smallint",
+        "MatchingFeatureScore.production_route_axis_is_normalized",
+        "MatchingFeatureScore.production_top_k_and_utility_are_monotone"
+      ],
+      "proof_suites": ["matching-feature-score"],
+      "requires_postgres": true,
+      "description": "Lean specifies distinct demo and production score policies and the range-safe conversion of accepted commute durations. Differential checks exercise the actual Rust scorer and PostgreSQL ranking, top-k, candidate score and utility functions under restricted roles. PostgreSQL rejects negative route inputs and compares widened totals before narrowing.",
+      "rust_target": "crates/matching-solver",
+      "rust_tests": ["crates/matching-solver::tests::lean4_matching_feature_scores_match_actual_scorer"],
+      "db_target": "db/migrations/026_validate_commute_measurements.sql",
+      "sql_tests": ["db/tests/pgtap/joint/matching_feature_score.sql"],
+      "ci_gates": ["G0", "G1", "G3"]
     },
     {
       "id": "INV-AUDIT-21",
@@ -616,6 +659,12 @@
       "oracle": ["--audit-chain"],
       "oracle_env": "STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH",
       "rust": {"staff-matching-security-guard": ["audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"]}
+    },
+    "matching-feature-score": {
+      "oracle": ["--matching-feature-score"],
+      "oracle_env": "STAFFMATCH_MATCHING_FEATURE_SCORE_ORACLE_PATH",
+      "rust": {"staff-matching-solver": ["tests::lean4_matching_feature_scores_match_actual_scorer"]},
+      "postgres": {"file": "db/tests/pgtap/joint/matching_feature_score.sql", "variable": "matching_feature_score_file", "assertions": 65}
     },
     "allocation": {
       "oracle": ["--allocation"],

@@ -159,6 +159,8 @@ cd staff-matching-framework
 
 デモの監査チェーンは、テナントごとの連番・先行ハッシュ・整合性を実際の Rust 台帳の追記 6 件と検証 64 件で照合します。本番スキーマの監査には先行ハッシュがないため、監査チェーンの行は部分対応として分子に含めません。
 
+採点は、デモの Rust と本番用 PostgreSQL で異なる特徴量・合成式をそれぞれ照合します。移行 026 は負の移動時間・乗換回数・徒歩時間を拒否し、通勤時間の合算を上限確認の前に桁あふれさせません。既存行が新しい制約を満たさない場合、元データを修正してから移行を再実行します。
+
 ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。

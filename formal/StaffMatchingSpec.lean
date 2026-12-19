@@ -9,3 +9,4 @@ import StaffMatchingSpec.WasmHostAdmission
 import StaffMatchingSpec.GovernanceTags
 import StaffMatchingSpec.AnalyticsCohort
 import StaffMatchingSpec.AuditChain
+import StaffMatchingSpec.MatchingFeatureScore

@@ -6,6 +6,7 @@ import WasmAdmissionOracle
 import GovernanceTagOracle
 import AnalyticsCohortOracle
 import AuditChainOracle
+import MatchingFeatureScoreOracle
 
 open StaffMatchingSpec
 
@@ -737,6 +738,7 @@ def main (args : List String) : IO Unit := do
   | ["--governance-tags"] => IO.println GovernanceTagOracle.json.compress
   | ["--analytics-cohort"] => IO.println AnalyticsCohortOracle.json.compress
   | ["--audit-chain"] => IO.println AuditChainOracle.json.compress
+  | ["--matching-feature-score"] => MatchingFeatureScoreOracle.main
   | ["--production-policy"] => IO.println productionPolicyOracle.compress
   | ["--runtime-membership"] => IO.println runtimeMembershipOracle.compress
   | ["--token-claims"] => IO.println tokenClaimsOracle.compress
@@ -752,4 +754,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --publication-history | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --publication-history | --ai-review | --allocation | --demo-placement]")

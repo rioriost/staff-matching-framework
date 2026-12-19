@@ -1864,6 +1864,294 @@ mod tests {
     }
 
     #[test]
+    fn lean4_matching_feature_scores_match_actual_scorer() {
+        #[derive(Deserialize)]
+        struct Input {
+            staff_embedding: [f64; 8],
+            job_embedding: [f64; 8],
+            staff_isco: Vec<String>,
+            job_isco: String,
+            held: Vec<String>,
+            required: Vec<String>,
+            prior_clients: Vec<String>,
+            client: String,
+            distance: Option<i64>,
+            pay: i32,
+            desired: i32,
+            charge: i32,
+            retention: i64,
+        }
+
+        impl Input {
+            fn fixture(self, scale: f64) -> (StaffProfile, JobRequisition) {
+                let (mut staff, mut job) = matching_fixture("tenant");
+                staff.embedding_proj = self.staff_embedding;
+                staff.isco_codes = self.staff_isco;
+                staff.qualifications = self.held;
+                staff.prior_client_ids = self.prior_clients;
+                staff.desired_hourly_yen = self.desired;
+                staff.retention_rate_6m = self.retention as f64 / scale;
+                job.embedding_proj = self.job_embedding;
+                job.isco_code = self.job_isco;
+                job.client_id = self.client;
+                job.required_qualifications = self.required;
+                job.hourly_pay_yen = self.pay;
+                job.client_charge_yen = self.charge;
+                job.distance_km_by_station.insert("other".into(), 99.0);
+                if let Some(distance) = self.distance {
+                    job.distance_km_by_station
+                        .insert(staff.home_station_code.clone(), distance as f64 / scale);
+                }
+                (staff, job)
+            }
+        }
+
+        #[derive(Deserialize)]
+        struct FeatureCase {
+            case: String,
+            input: Input,
+            expected: [i64; 5],
+        }
+
+        #[derive(Deserialize)]
+        struct WeightCase {
+            case: String,
+            weights: [u32; 5],
+            features: [i64; 5],
+            expected: i64,
+        }
+
+        #[derive(Deserialize)]
+        struct CompositionCase {
+            case: String,
+            input: Input,
+            weights: [u32; 5],
+            verdict: String,
+            plugins: usize,
+            plugin_delta_bp: i32,
+            base_milli: i32,
+            personalized_milli: i32,
+            final_milli: i32,
+            allocation_bp: i64,
+            pinned_allocation_bp: i64,
+        }
+
+        #[derive(Deserialize)]
+        struct Demo {
+            features: Vec<FeatureCase>,
+            weights: Vec<WeightCase>,
+            composition: Vec<CompositionCase>,
+        }
+
+        #[derive(Deserialize)]
+        struct Oracle {
+            schema_version: u32,
+            scale: i64,
+            demo: Demo,
+        }
+
+        fn check(actual: f64, expected: f64, name: &str, field: &str) {
+            assert!(
+                (actual - expected).abs() < 2e-12,
+                "{name}: {field}: got {actual}, expected {expected}"
+            );
+        }
+
+        let Some(path) =
+            generated_lean_oracle_path("STAFFMATCH_MATCHING_FEATURE_SCORE_ORACLE_PATH")
+        else {
+            return;
+        };
+        let oracle: Oracle =
+            serde_json::from_slice(&fs::read(path).expect("matching score oracle"))
+                .expect("valid matching score oracle JSON");
+        assert_eq!(
+            (oracle.schema_version, oracle.scale),
+            (2, 1_000_000_000_000_000)
+        );
+        let scale = oracle.scale as f64;
+        let Demo {
+            features,
+            weights,
+            composition,
+        } = oracle.demo;
+        let counts = (features.len(), weights.len(), composition.len());
+        assert_eq!(counts, (55, 15, 8));
+        let mut names = HashSet::new();
+
+        for vector in features {
+            let (staff, job) = vector.input.fixture(scale);
+            let actual = evaluate_candidate_features(&staff, &job);
+            for (axis, (actual, expected)) in actual
+                .as_array()
+                .into_iter()
+                .zip(vector.expected)
+                .enumerate()
+            {
+                check(
+                    actual,
+                    expected as f64 / scale,
+                    &vector.case,
+                    &format!("axis {axis}"),
+                );
+            }
+            assert!(names.insert(vector.case));
+        }
+
+        for vector in weights {
+            let weights = OperatorWeights {
+                weights_bp: vector.weights,
+                ..OperatorWeights::default_for("tenant", "operator", "Operator", 90.0)
+            };
+            let [skill_similarity, graph_credential_fit, commute_ergonomics, tariff_margin_fit, predicted_retention] =
+                vector.features.map(|value| value as f64 / scale);
+            let features = ScoreBreakdown {
+                skill_similarity,
+                graph_credential_fit,
+                commute_ergonomics,
+                tariff_margin_fit,
+                predicted_retention,
+            };
+            check(
+                compute_personalized_score(&weights, &features),
+                vector.expected as f64 / scale,
+                &vector.case,
+                "weighted score",
+            );
+            assert!(names.insert(vector.case));
+        }
+
+        let sandbox = WasmPluginSandbox::new();
+        for vector in composition {
+            let (staff, job) = vector.input.fixture(scale);
+            let weights = OperatorWeights {
+                weights_bp: vector.weights,
+                ..OperatorWeights::default_for("tenant", "operator", "Operator", 90.0)
+            };
+            let plugins = vec![String::from("it-cloud-cert-accelerator"); vector.plugins];
+            let latest = OperatorFeedbackEntry {
+                id: "latest".into(),
+                tenant_id: job.tenant_id.clone(),
+                job_id: job.job_id.clone(),
+                staff_id: staff.staff_id.clone(),
+                operator_id: weights.operator_id.clone(),
+                operator_name: weights.operator_name.clone(),
+                verdict: vector.verdict.clone(),
+                reason_code: String::new(),
+                note: String::new(),
+                extracted_axes: Vec::new(),
+                extracted_tags: Vec::new(),
+                created_at: "2026-01-02T00:00:00Z".into(),
+            };
+            let history = [
+                OperatorFeedbackEntry {
+                    id: "wrong-operator".into(),
+                    operator_id: "another-operator".into(),
+                    verdict: "REJECT".into(),
+                    ..latest.clone()
+                },
+                latest.clone(),
+                OperatorFeedbackEntry {
+                    id: "older".into(),
+                    verdict: "ACCEPT".into(),
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    ..latest
+                },
+            ];
+            let details = evaluate_job_candidates(
+                &job,
+                std::slice::from_ref(&staff),
+                &weights,
+                &plugins,
+                &sandbox,
+                &[],
+                &history,
+            );
+            let proposals = rank_demo_proposals(
+                &job.tenant_id,
+                std::slice::from_ref(&staff),
+                std::slice::from_ref(&job),
+                DemoOperatorScoring {
+                    weights: &weights,
+                    feedback_history: &history,
+                },
+                &plugins,
+                &sandbox,
+                1,
+            );
+            let [detail] = details.as_slice() else {
+                panic!("{}: no candidate", vector.case)
+            };
+            let [proposal] = proposals.as_slice() else {
+                panic!("{}: no proposal", vector.case)
+            };
+            assert!(detail.eligible);
+            for (field, raw, ranked, expected) in [
+                (
+                    "base",
+                    detail.base_score,
+                    proposal.base_score,
+                    vector.base_milli,
+                ),
+                (
+                    "personalized",
+                    detail.personalized_score,
+                    proposal.personalized_score,
+                    vector.personalized_milli,
+                ),
+                (
+                    "final",
+                    detail.final_score,
+                    proposal.final_score,
+                    vector.final_milli,
+                ),
+            ] {
+                check(raw, f64::from(expected) / 1000.0, &vector.case, field);
+                check(ranked, f64::from(expected) / 1000.0, &vector.case, field);
+            }
+            let expected_plugin = f64::from(vector.plugin_delta_bp) / 10_000.0;
+            check(
+                detail.plugin_delta,
+                expected_plugin,
+                &vector.case,
+                "plugin delta",
+            );
+            check(
+                proposal.plugin_delta,
+                expected_plugin,
+                &vector.case,
+                "ranked plugin delta",
+            );
+            let pins = [(job.job_id.clone(), staff.staff_id.clone())];
+            for (pins, expected) in [
+                (&[][..], vector.allocation_bp),
+                (&pins[..], vector.pinned_allocation_bp),
+            ] {
+                let (edges, eligible) = build_candidate_graph(
+                    &[&job],
+                    &[&staff],
+                    &weights,
+                    &plugins,
+                    &sandbox,
+                    pins,
+                    false,
+                );
+                assert_eq!(eligible, 1, "{}: allocation eligibility", vector.case);
+                let [edge] = edges.as_slice() else {
+                    panic!("{}: no allocation edge", vector.case)
+                };
+                assert_eq!(edge.score_bp, expected, "{}: allocation score", vector.case);
+            }
+            assert!(names.insert(vector.case));
+        }
+
+        println!(
+            "Lean score vectors agree with Rust: {} features, {} weights, {} compositions",
+            counts.0, counts.1, counts.2
+        );
+    }
+
+    #[test]
     fn lean4_demo_candidate_matches_actual_solver() {
         #[derive(Debug, Deserialize)]
         struct Case {
