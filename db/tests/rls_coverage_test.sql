@@ -47,20 +47,21 @@ CREATE FUNCTION pg_temp.horizon_force_rls_count() RETURNS int LANGUAGE sql AS $$
                 'staff_ai_staging', 'match_proposals', 'durable_workflow_instances'
             ))
         OR (n.nspname = 'pii_vault' AND c.relname IN (
-                'staff_pii_identities', 'pii_access_audit_ledger', 'staff_reveal_authorizations'
+                'staff_pii_identities', 'pii_access_audit_ledger', 'staff_reveal_authorizations',
+                'pii_audit_chain_serializers'
             )))
        AND c.relrowsecurity = true
        AND c.relforcerowsecurity = true;
 $$;
 SELECT pg_temp.is(
     pg_temp.horizon_force_rls_count(),
-    17,
-    'INV-TENANT-01: All 17 HorizonDB 5-schema tenant tables enforce ENABLE + FORCE ROW LEVEL SECURITY'
+    18,
+    'INV-TENANT-01: All 18 HorizonDB 5-schema tenant tables enforce ENABLE + FORCE ROW LEVEL SECURITY'
 );
 
 SAVEPOINT missing_force;
 ALTER TABLE matching_core.durable_workflow_instances NO FORCE ROW LEVEL SECURITY;
-SELECT pg_temp.is(pg_temp.horizon_force_rls_count(), 16, 'Missing FORCE RLS is detected');
+SELECT pg_temp.is(pg_temp.horizon_force_rls_count(), 17, 'Missing FORCE RLS is detected');
 ROLLBACK TO SAVEPOINT missing_force;
 
 -- Create a non-superuser application role (NOBYPASSRLS) so PostgreSQL enforces RLS policies

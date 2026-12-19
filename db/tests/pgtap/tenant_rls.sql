@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(431);
+SELECT plan(446);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -96,6 +96,8 @@ INSERT INTO rls_cases (schema_name, table_name, policy_name, insert_clause) VALU
      $sql$(tenant_id, staff_id, branch_id, legal_name_cipher, kana_name_cipher, birth_date_cipher,
             full_address_cipher, phone_cipher, email_cipher)
            VALUES ($1, $2, $2, '\x01', '\x01', '\x01', '\x01', '\x01', '\x01')$sql$),
+    ('pii_vault', 'pii_audit_chain_serializers', 'rls_pii_audit_chain_serializers',
+     $sql$(tenant_id) VALUES ($1)$sql$),
     ('pii_vault', 'pii_access_audit_ledger', 'rls_pii_audit_ledger',
      $sql$(tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code)
            VALUES ($1, $2, 'Operator', $2, $2, 'candidate_offer_call')$sql$),
