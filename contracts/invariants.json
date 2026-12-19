@@ -24,7 +24,8 @@
       "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql",
       "sql_tests": [
         "db/tests/rls_coverage_test.sql",
-        "db/tests/pool_and_pii_behavior_test.sql"
+        "db/tests/pool_and_pii_behavior_test.sql",
+        "db/tests/pgtap/pii_oracle.sql"
       ],
       "ci_gates": ["G0", "G1", "G2"]
     },
@@ -46,10 +47,11 @@
         "crates/security-guard::tests::velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies",
         "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
       ],
-      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql::pii_vault.reveal_staff_contact",
+      "db_target": "db/migrations/012_pii_reveal_authorizations.sql::pii_vault.reveal_staff_contact",
       "sql_tests": [
-        "db/tests/rls_coverage_test.sql",
-        "db/tests/pool_and_pii_behavior_test.sql"
+        "db/tests/pool_and_pii_behavior_test.sql",
+        "db/tests/pgtap/pii_reveal.sql",
+        "db/tests/pgtap/pii_oracle.sql"
       ],
       "ci_gates": ["G0", "G1", "G2", "G5"]
     },
@@ -63,16 +65,17 @@
         "individual_conflict_date_hard_constraint",
         "minimum_wage_hard_constraint"
       ],
-      "description": "Under Japanese Worker Dispatching Act Art. 40-2/40-3 and Minimum Wage Act, any assignment exceeding organizational unit conflict date, individual 3-year conflict date (when fixed-term), or offering below regional minimum wage is strictly excluded from feasible matching edges.",
+      "description": "The modeled dispatch policy excludes any assignment ending on or after the workplace conflict date or the applicable individual conflict date, and any offer below the regional minimum wage. The conflict date is the first barred day, not the last permitted day.",
       "rust_target": "crates/matching-solver::is_legally_feasible_edge",
       "rust_tests": [
         "crates/matching-solver::tests::lean4_oracle_labor_law_vectors_match_100_percent",
         "crates/matching-solver::tests::proptests::prop_labor_law_hard_constraints_hold_for_all_inputs",
         "crates/api-bff::tests::allocation_uses_eligible_edges_and_the_same_graph_for_delta"
       ],
-      "db_target": "db/migrations/007_verified_dispatch_edges.sql::matching_core.verified_dispatch_edges",
+      "db_target": "db/migrations/010_dispatch_occupation_gate.sql::matching_core.verified_dispatch_order_ids",
       "sql_tests": [
-        "db/tests/pool_and_pii_behavior_test.sql"
+        "db/tests/pool_and_pii_behavior_test.sql",
+        "db/tests/pgtap/dispatch_oracle.sql"
       ],
       "ci_gates": ["G0", "G1", "G3"]
     },

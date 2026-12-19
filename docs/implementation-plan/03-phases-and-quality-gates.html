@@ -201,6 +201,7 @@
             <li><strong>G2-3 (セキュリティクレート高カバレッジ &amp; 変異テスト):</strong> <code>crates/security-guard</code> の <code>cargo-llvm-cov</code> が <strong>Line &ge; 95%, Branch &ge; 90%</strong>、かつ <code>cargo-mutants</code> の Mutation Score が <strong>&ge; 90%</strong> であること。</li>
             <li><strong>G2-4 (動的テナント追加・削除 E2E):</strong> <code>shared_rls</code> テナントと <code>deployment_stamp</code> テナントを各2社プロビジョニングし、分離動作確認後に削除して Azure 上の孤児リソースが <strong>0件</strong> であることを確認。</li>
           </ul>
+          <p><strong>G2-1 の検証範囲:</strong> Rust は現在の PII オラクル480件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、そのうち共有 RLS の240件で行可視性と開示可否を照合します。Deployment Stamp の SQL 検証と5,000ベクタの基準は未達です。</p>
         </div>
       </section>
 
@@ -251,6 +252,7 @@
             <li><strong>G3-3 (Wasm 境界ファジング耐性):</strong> <code>cargo-fuzz</code> による 100万回の不正入力・無限ループ Wasm バイナリ投入テストにおいて、ホストプロセスのクラッシュ・メモリリーク・5ms 超過が <strong>0件</strong> であること。</li>
             <li><strong>G3-4 (ソルバ単体スケールベンチマーク):</strong> 候補者 10,000名 × 求人案件 1,000件の全体最適割当が、単一 Worker ノード（8 vCPU）上で <strong>p95 &lt; 1.8秒</strong> 以内に完了すること。</li>
           </ul>
+          <p><strong>G3-1 の検証範囲:</strong> Rust は現在の労務オラクル144件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/dispatch_oracle.sql</code> は、そのうち SQL が扱う有期雇用72件で実際の求人・候補の絞り込みを照合します。無期雇用や学習更新の SQL 照合、および5,000ベクタの基準は未達です。</p>
         </div>
       </section>
 

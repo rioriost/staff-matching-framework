@@ -88,7 +88,7 @@ pub fn build_placement_ctx(staff: &StaffProfile, job: &JobRequisition) -> Candid
     }
 }
 
-/// Exact Lean 4 `DispatchComplianceInput` and `isLegallyFeasibleEdge` (`INV-LABOR-03`).
+/// Lean 4 `DispatchComplianceInput` (`INV-LABOR-03`); a conflict date is the first barred day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchComplianceInput {
     pub dispatch_end_day: u32,
@@ -101,9 +101,9 @@ pub struct DispatchComplianceInput {
 }
 
 pub fn is_legally_feasible_edge(inp: &DispatchComplianceInput) -> bool {
-    let org_ok = inp.dispatch_end_day <= inp.org_unit_conflict_day;
+    let org_ok = inp.dispatch_end_day < inp.org_unit_conflict_day;
     let ind_ok =
-        inp.is_indefinite_employment || (inp.dispatch_end_day <= inp.individual_conflict_day);
+        inp.is_indefinite_employment || (inp.dispatch_end_day < inp.individual_conflict_day);
     let wage_ok = meets_minimum_wage(inp.offered_wage_yen, inp.regional_min_wage_yen);
     let rest_ok = inp.rest_hours_before_shift >= 11;
     org_ok && ind_ok && wage_ok && rest_ok
@@ -1491,6 +1491,33 @@ mod tests {
     }
 
     #[test]
+    fn assignment_must_end_before_each_applicable_conflict_date() {
+        let input = DispatchComplianceInput {
+            dispatch_end_day: 1_094,
+            org_unit_conflict_day: 1_095,
+            individual_conflict_day: 1_095,
+            is_indefinite_employment: false,
+            offered_wage_yen: 1_163,
+            regional_min_wage_yen: 1_163,
+            rest_hours_before_shift: 11,
+        };
+        assert!(is_legally_feasible_edge(&input));
+        assert!(!is_legally_feasible_edge(&DispatchComplianceInput {
+            org_unit_conflict_day: input.dispatch_end_day,
+            ..input
+        }));
+        assert!(!is_legally_feasible_edge(&DispatchComplianceInput {
+            individual_conflict_day: input.dispatch_end_day,
+            ..input
+        }));
+        assert!(is_legally_feasible_edge(&DispatchComplianceInput {
+            individual_conflict_day: input.dispatch_end_day,
+            is_indefinite_employment: true,
+            ..input
+        }));
+    }
+
+    #[test]
     fn synthetic_disconnected_graph_fills_all_slots() {
         let summary = benchmark_parallel_mcmf(10_000, 1_000);
         assert_eq!(summary.assigned_pairs, 2_000);
@@ -2830,11 +2857,11 @@ mod tests {
                 let feasible = is_legally_feasible_edge(&inp);
 
                 // Theorem 3: labour_law_conflict_hard_constraint
-                if org_unit_conflict_day < dispatch_end_day {
+                if org_unit_conflict_day <= dispatch_end_day {
                     prop_assert!(!feasible);
                 }
                 // Theorem 3b: individual_conflict_date_hard_constraint
-                if !is_indefinite_employment && individual_conflict_day < dispatch_end_day {
+                if !is_indefinite_employment && individual_conflict_day <= dispatch_end_day {
                     prop_assert!(!feasible);
                 }
                 // Theorem 3c: minimum_wage_hard_constraint

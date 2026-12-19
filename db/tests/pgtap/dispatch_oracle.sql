@@ -1,0 +1,95 @@
+\set tenant '11111111-1111-1111-1111-111111111111'
+\set branch 'b0000000-0000-0000-0000-000000000017'
+\set staff 'aaaaaaaa-0001-0001-0001-000000000072'
+\set client 'd0000000-0000-0000-0000-000000000072'
+\set start_date '2026-10-01'
+\set oracle `jq -ce '{labor_vectors_count, labor_vectors}' contracts/lean-oracle-vectors.json`
+
+BEGIN;
+SELECT plan(75);
+
+CREATE TEMP TABLE dispatch_oracle_vectors AS
+SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'labor_vectors') AS v(
+    case_id integer, dispatch_end_day integer, org_conflict_day integer, ind_conflict_day integer,
+    is_indefinite boolean, offered_wage integer, min_wage integer, rest_hours integer, expected_feasible boolean
+);
+SELECT is(count(*), (:'oracle'::jsonb ->> 'labor_vectors_count')::bigint, 'Labor vector count matches the oracle manifest')
+FROM dispatch_oracle_vectors;
+-- The production dispatch gates have no verified indefinite-employment input.
+SELECT is(count(*), 72::bigint, 'Indefinite-employment vectors are excluded from this fixed-term test')
+FROM dispatch_oracle_vectors WHERE is_indefinite;
+
+CREATE TEMP TABLE dispatch_oracle_cases AS
+SELECT v.*, md5('tap-dispatch-order-' || case_id)::uuid AS order_id,
+       md5('tap-dispatch-workplace-' || case_id)::uuid AS workplace_id,
+       md5('tap-dispatch-org-unit-' || case_id)::uuid AS org_unit_id
+FROM dispatch_oracle_vectors v WHERE is_indefinite IS FALSE;
+ALTER TABLE dispatch_oracle_cases ADD PRIMARY KEY (case_id);
+SELECT is(count(DISTINCT (dispatch_end_day, org_conflict_day, ind_conflict_day, offered_wage, min_wage, rest_hours)),
+          72::bigint, 'The oracle contains 72 distinct fixed-term inputs')
+FROM dispatch_oracle_cases;
+
+-- Map day zero to order start and make the oracle's regional floor effective that day.
+INSERT INTO industry_master.m_jis_prefectures
+    (pref_cd, pref_name, region_block, current_min_hourly_wage, min_wage_effective_date)
+SELECT DISTINCT '99', 'Fixture prefecture', 'Fixture region', min_wage, :'start_date'::date
+FROM dispatch_oracle_cases;
+INSERT INTO industry_master.m_jis_municipalities
+    (municipality_cd, pref_cd, municipality_name, centroid_lat, centroid_lon)
+VALUES ('99001', '99', 'Fixture municipality', 0, 0);
+
+-- A dedicated branch and staff fixture keep unrelated candidate gates from masking the oracle result.
+INSERT INTO matching_core.staff_profiles
+    (tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd,
+     station_walk_minutes, max_commute_minutes, desired_min_wage, availability_status,
+     available_from, verified_qual_codes, recent_1yr_direct_employer_ids)
+VALUES (:'tenant', :'staff', :'branch', 'TAP-DISPATCH', 'Masked fixture', 'ST-SHINJUKU',
+        6, 60, 800, 'available', :'start_date', '{}', '{}');
+
+INSERT INTO contract_finance.client_workplaces
+    (tenant_id, workplace_id, client_company_id, workplace_name, municipality_cd, office_conflict_date)
+SELECT :'tenant', workplace_id, :'client', 'Fixture workplace', '99001', :'start_date'::date + org_conflict_day
+FROM dispatch_oracle_cases;
+INSERT INTO contract_finance.staff_org_unit_tenures
+    (tenant_id, staff_id, workplace_id, org_unit_id, org_unit_name, first_dispatch_start_date, individual_conflict_date)
+SELECT :'tenant', :'staff', workplace_id, org_unit_id, 'Fixture unit', :'start_date',
+       :'start_date'::date + ind_conflict_day
+FROM dispatch_oracle_cases;
+INSERT INTO matching_core.job_orders
+    (tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title, work_station_cd, occupation_cd,
+     min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days, required_qual_codes, status,
+     workplace_id, dispatch_permitted, minimum_shift_rest_hours)
+SELECT :'tenant', order_id, :'branch', :'client', org_unit_id, 'TAP-DISPATCH-' || case_id, 'Fixture job',
+       'ST-TOKYO', 'ISCO-4120', offered_wage, offered_wage, 2000, :'start_date',
+       :'start_date'::date + dispatch_end_day, dispatch_end_day + 1, '{}', 'open', workplace_id, true, rest_hours
+FROM dispatch_oracle_cases;
+
+CREATE ROLE staffmatch_pgtap_dispatch_oracle NOLOGIN NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public, matching_core, contract_finance, industry_master TO staffmatch_pgtap_dispatch_oracle;
+GRANT SELECT ON dispatch_oracle_cases, matching_core.job_orders, matching_core.staff_profiles,
+    contract_finance.client_workplaces, contract_finance.staff_org_unit_tenures,
+    industry_master.m_jis_prefectures, industry_master.m_jis_municipalities,
+    industry_master.m_mhlw_occupations, industry_master.m_station_travel_matrix TO staffmatch_pgtap_dispatch_oracle;
+GRANT EXECUTE ON FUNCTION matching_core.verified_dispatch_order_ids(uuid, uuid, uuid[]),
+    matching_core.eligible_candidate_pairs(uuid, uuid, uuid[]) TO staffmatch_pgtap_dispatch_oracle;
+
+SET LOCAL ROLE staffmatch_pgtap_dispatch_oracle;
+SET LOCAL app.current_tenant_id = :'tenant';
+SET LOCAL app.branch_id = :'branch';
+SET LOCAL app."current_role" = 'Operator';
+
+SELECT is(
+    EXISTS (
+        SELECT 1 FROM matching_core.eligible_candidate_pairs(
+            :'tenant', :'branch', matching_core.verified_dispatch_order_ids(:'tenant', :'branch', ARRAY[c.order_id])
+        ) e WHERE e.order_id = c.order_id AND e.staff_id = :'staff'
+    ),
+    c.expected_feasible,
+    format('Fixed-term case %s: end=%s, workplace cutoff=%s, individual cutoff=%s, wage=%s/%s, rest=%s h',
+           c.case_id, c.dispatch_end_day, c.org_conflict_day, c.ind_conflict_day, c.offered_wage, c.min_wage, c.rest_hours)
+)
+FROM dispatch_oracle_cases c ORDER BY c.case_id;
+
+RESET ROLE;
+SELECT * FROM finish();
+ROLLBACK;

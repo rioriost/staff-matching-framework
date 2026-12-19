@@ -11,32 +11,30 @@ structure DispatchComplianceInput where
   restHoursBeforeShift : Nat
   deriving DecidableEq, Repr
 
-/-- Hard Legal Feasibility Predicate (INV-LABOR-03) -/
+/-- Hard Legal Feasibility Predicate (INV-LABOR-03). Conflict dates are the first barred days. -/
 def isLegallyFeasibleEdge (inp : DispatchComplianceInput) : Bool :=
-  let orgOk := decide (inp.dispatchEndDay ≤ inp.orgUnitConflictDay)
-  let indOk := inp.isIndefiniteEmployment || decide (inp.dispatchEndDay ≤ inp.individualConflictDay)
+  let orgOk := decide (inp.dispatchEndDay < inp.orgUnitConflictDay)
+  let indOk := inp.isIndefiniteEmployment || decide (inp.dispatchEndDay < inp.individualConflictDay)
   let wageOk := decide (inp.offeredWageYen ≥ inp.regionalMinWageYen)
   let restOk := decide (inp.restHoursBeforeShift ≥ 11)
   orgOk && indOk && wageOk && restOk
 
-/-- Theorem 3 (INV-LABOR-03): Exceeding organizational conflict date unconditionally invalidates edge -/
+/-- Theorem 3 (INV-LABOR-03): Ending on or after the workplace conflict date invalidates the edge. -/
 theorem labour_law_conflict_hard_constraint
     (inp : DispatchComplianceInput)
-    (h_exceed : inp.orgUnitConflictDay < inp.dispatchEndDay) :
+    (h_at_or_after : inp.orgUnitConflictDay ≤ inp.dispatchEndDay) :
     isLegallyFeasibleEdge inp = false := by
   unfold isLegallyFeasibleEdge
-  have h_not_le : ¬ (inp.dispatchEndDay ≤ inp.orgUnitConflictDay) := Nat.not_le_of_gt h_exceed
-  simp [h_not_le]
+  simp [Nat.not_lt_of_ge h_at_or_after]
 
-/-- Theorem 3b: Exceeding individual 3-year conflict date for fixed-term staff invalidates edge -/
+/-- Theorem 3b: Ending on or after the individual conflict date invalidates fixed-term edges. -/
 theorem individual_conflict_date_hard_constraint
     (inp : DispatchComplianceInput)
     (h_fixed : inp.isIndefiniteEmployment = false)
-    (h_exceed : inp.individualConflictDay < inp.dispatchEndDay) :
+    (h_at_or_after : inp.individualConflictDay ≤ inp.dispatchEndDay) :
     isLegallyFeasibleEdge inp = false := by
   unfold isLegallyFeasibleEdge
-  have h_not_le : ¬ (inp.dispatchEndDay ≤ inp.individualConflictDay) := Nat.not_le_of_gt h_exceed
-  simp [h_fixed, h_not_le]
+  simp [h_fixed, Nat.not_lt_of_ge h_at_or_after]
 
 /-- Theorem 3c: Offered wage below regional minimum wage invalidates edge -/
 theorem minimum_wage_hard_constraint
