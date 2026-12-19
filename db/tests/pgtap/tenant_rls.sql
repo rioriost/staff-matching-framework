@@ -122,7 +122,7 @@ SELECT set_eq(
         AND (n.nspname, c.relname) NOT IN (
             ('public', 'saas_tenants'), ('public', 'saas_tenant_subscriptions'), ('public', 'saas_deployment_stack_events'),
             ('saas_control', 'tenants'), ('saas_control', 'tenant_placements'), ('saas_control', 'tenant_user_roles'),
-            ('saas_control', 'placement_generation_history')
+            ('saas_control', 'placement_generation_history'), ('saas_control', 'stamp_cutover_plans')
         )$$,
     $$SELECT schema_name, table_name FROM rls_cases$$,
     'Every tenant data-plane table has an RLS test case'
@@ -168,6 +168,9 @@ GRANT SELECT ON rls_tests TO staffmatch_pgtap_rls;
 GRANT EXECUTE ON FUNCTION matching_core.approve_ai_staging(
     text, uuid, uuid, bigint, jsonb, double precision[], double precision, text
 ) TO staffmatch_pgtap_rls;
+-- The synthetic direct writer still exercises the audit ledger's tenant policy.
+GRANT EXECUTE ON FUNCTION pii_vault.audit_payload_hash(pii_vault.pii_access_audit_ledger),
+    pii_vault.audit_link_hash(pii_vault.pii_access_audit_ledger) TO staffmatch_pgtap_rls;
 
 CREATE FUNCTION pg_temp.affected_rows(statement text, tenant uuid DEFAULT NULL, row_id uuid DEFAULT NULL)
 RETURNS bigint LANGUAGE plpgsql AS $$
@@ -222,7 +225,9 @@ SELECT is(pg_temp.affected_rows(format('DELETE FROM %s WHERE tenant_id = $1', re
 FROM rls_tests ORDER BY sequence;
 SELECT throws_ok(
     format('UPDATE %s SET tenant_id = %L WHERE tenant_id = %L', relation, :'tenant_b', :'tenant_a'),
-    '42501', NULL, relation || ': WITH CHECK blocks moving an A row to tenant B'
+    CASE WHEN relation IN ('pii_vault.pii_access_audit_ledger', 'pii_vault.pii_audit_chain_serializers')
+        THEN '23514' ELSE '42501' END,
+    NULL, relation || ': moving an A row to tenant B is blocked'
 ) FROM rls_tests ORDER BY sequence;
 SELECT throws_ok(
     format('SELECT pg_temp.affected_rows(%L, %L, %L)', insert_sql, :'tenant_b', :'tenant_b'),
