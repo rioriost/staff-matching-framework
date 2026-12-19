@@ -137,14 +137,6 @@ function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
     ? "📌 ピン留め解除"
     : "📌 ピン留め";
 
-  const inspectLabel = demoMode
-    ? isSelected
-      ? "✅ 右ペインに詳細表示中"
-      : "🔍 通勤経路・履歴・紹介手続を右ペインに表示"
-    : isSelected
-    ? "✅ 選択中（右ペイン表示中）"
-    : "📋 詳細・通勤経路・紹介手続";
-
   return `
     <div class="feedback-bar">
       <div class="feedback-card-actions-row">
@@ -152,13 +144,11 @@ function renderFeedbackComposerHtml(job, c, isSelected, demoMode) {
           <button type="button" class="btn btn-secondary btn-pin-cand" data-staff="${c.staff_id}">
             ${pinLabel}
           </button>
-          <button type="button" class="btn btn-secondary btn-inspect-cand ${isSelected ? "active" : ""}" data-staff="${c.staff_id}">
-            ${inspectLabel}
+          <button type="button" class="btn btn-secondary btn-inspect-cand ${isSelected ? "active" : ""}" data-staff="${c.staff_id}" aria-pressed="${isSelected}" aria-controls="candidate-detail-pane">
+            🔍 詳細・通勤経路・紹介手続
           </button>
         </div>
-        <span style="font-size:11.5px;color:${isSelected ? "#1d4ed8" : "#64748b"};font-weight:${isSelected ? "700" : "500"}">
-          ${isSelected ? "● 選択中カード" : "カードをクリックして選択"}
-        </span>
+        <span class="candidate-selected-label">● 選択中カード</span>
       </div>
 
       <div class="feedback-nl-composer">
@@ -886,6 +876,9 @@ function renderSelectedJobBanner(job) {
   );
   const shiftText = job.schedule_text || job.schedule_shift || "09:00-18:00";
   const notesText = job.duties || job.notes || "";
+  const dispatchNotice = job.business_type === "dispatch"
+    ? `<p class="dispatch-policy-notice">通常派遣では、派遣先による事前面接・履歴書選考など、スタッフを特定する行為はできません。</p>`
+    : "";
 
   if (!state.demoMode) {
     el.innerHTML = `
@@ -920,6 +913,7 @@ function renderSelectedJobBanner(job) {
         <div><strong>📜 資格要件:</strong> ${prefQualsText}</div>
         ${notesText ? `<div style="flex:1 1 100%"><strong>💡 業務内容:</strong> ${notesText}</div>` : ""}
       </div>
+      ${dispatchNotice}
     `;
     return;
   }
@@ -957,6 +951,7 @@ function renderSelectedJobBanner(job) {
       <div><strong>📜 必須・優遇資格:</strong> ${prefQualsText}</div>
       ${notesText ? `<div style="flex:1 1 100%"><strong>💡 業務内容・備考:</strong> ${notesText}</div>` : ""}
     </div>
+    ${dispatchNotice}
   `;
 }
 
@@ -1014,18 +1009,15 @@ function renderCandidateRadarChart(candidates) {
 
   const eligible = candidates.filter((c) => c.eligible);
   const topCompared = eligible.slice(0, 3);
-  if (
-    state.selectedCandidateStaffId &&
-    !topCompared.some((c) => c.staff_id === state.selectedCandidateStaffId)
-  ) {
-    const sel = candidates.find((c) => c.staff_id === state.selectedCandidateStaffId);
-    if (sel) topCompared.push(sel);
+  const selected = eligible.find((c) => c.staff_id === state.selectedCandidateStaffId);
+  if (selected && !topCompared.includes(selected)) {
+    topCompared[2] = selected;
   }
 
   const cx = 150;
   const cy = 128;
   const maxR = 82;
-  const colors = ["#2563eb", "#059669", "#d97706", "#9333ea"];
+  const colors = ["#1d4ed8", "#047857", "#92400e"];
 
   function polarToXY(angleIdx, ratio) {
     const angle = -Math.PI / 2 + (angleIdx * 2 * Math.PI) / 5;
@@ -1091,16 +1083,16 @@ function renderCandidateRadarChart(candidates) {
       const color = colors[idx % colors.length];
       const isFocused = c.staff_id === state.selectedCandidateStaffId;
       return `
-        <div class="radar-legend-item ${isFocused ? "active" : ""}" data-staff-id="${c.staff_id}">
-          <div style="display:flex;align-items:center;gap:8px">
+        <button type="button" class="radar-legend-item ${isFocused ? "active" : ""}" data-staff-id="${c.staff_id}" aria-pressed="${isFocused}" aria-controls="candidate-detail-pane">
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span style="width:12px;height:12px;border-radius:3px;background:${color};display:inline-block"></span>
             <strong>${c.staff_masked_name}</strong>
             <span style="color:#475569;font-size:11.5px">(${c.home_station_name}駅・片道${c.commute.duration_minutes}分)</span>
-          </div>
-          <div style="font-weight:700;color:${color}">
+          </span>
+          <span style="font-weight:700;color:${color}">
             総合 ${(c.final_score * 100).toFixed(1)}点
-          </div>
-        </div>
+          </span>
+        </button>
       `;
     })
     .join("");
@@ -1108,7 +1100,14 @@ function renderCandidateRadarChart(candidates) {
   legend.querySelectorAll(".radar-legend-item").forEach((item) => {
     item.addEventListener("click", async () => {
       const staffId = item.getAttribute("data-staff-id");
-      await selectCandidateForDeepDive(staffId);
+      const hadFocus = document.activeElement === item;
+      const selection = selectCandidateForDeepDive(staffId);
+      if (hadFocus) {
+        [...legend.querySelectorAll(".radar-legend-item")]
+          .find((button) => button.getAttribute("data-staff-id") === staffId)
+          ?.focus({ preventScroll: true });
+      }
+      await selection;
     });
   });
 }
@@ -1159,9 +1158,9 @@ function renderCandidateCards(job, candidates, globalMcmf) {
           <option value="50" ${state.candidatePageSize === 50 ? "selected" : ""}>50件</option>
         </select>
       </label>
-      <span style="white-space:nowrap">候補人材 <strong>${startIdx + 1}〜${endIdx}名</strong> を表示 / 対象 全<strong>${candidates.length.toLocaleString()}名</strong>（適格 ${runningEligibleRank.toLocaleString()}名）</span>
+      <span>候補人材 <strong>${startIdx + 1}〜${endIdx}名</strong> を表示 / 対象 全<strong>${candidates.length.toLocaleString()}名</strong>（適格 ${runningEligibleRank.toLocaleString()}名）</span>
     </div>
-    <div class="pager-controls-group" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap">
+    <div class="pager-controls-group" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
       <button type="button" class="btn-pager" id="btn-cand-first${suffix}" title="最初のページ" style="padding:4px 8px;font-size:11.5px;white-space:nowrap" ${
         state.candidatePage <= 0 ? "disabled" : ""
       }>⏮ 先頭</button>
@@ -1217,9 +1216,6 @@ function renderCandidateCards(job, candidates, globalMcmf) {
           class="proposal-card ${isSelected ? "selected-candidate" : ""} ${
             c.pinned ? "pinned-candidate" : ""
           } ${!c.eligible ? "ineligible-candidate" : ""}"
-          role="option"
-          tabindex="0"
-          aria-selected="${isSelected ? "true" : "false"}"
           data-proposal-id="${c.proposal_id}"
           data-staff-id="${c.staff_id}"
         >
@@ -1269,9 +1265,6 @@ function renderCandidateCards(job, candidates, globalMcmf) {
         class="proposal-card ${isSelected ? "selected-candidate" : ""} ${
           c.pinned ? "pinned-candidate" : ""
         } ${!c.eligible ? "ineligible-candidate" : ""}"
-        role="option"
-        tabindex="0"
-        aria-selected="${isSelected ? "true" : "false"}"
         data-proposal-id="${c.proposal_id}"
         data-staff-id="${c.staff_id}"
       >
@@ -1388,25 +1381,6 @@ function renderCandidateCards(job, candidates, globalMcmf) {
     }
   });
 
-  // Helper to update card selection highlight in-place without losing input focus
-  const syncCardSelectionInPlace = (nextStaffId) => {
-    propContainer.querySelectorAll(".proposal-card").forEach((cardEl) => {
-      const sid = cardEl.getAttribute("data-staff-id");
-      const active = sid === nextStaffId;
-      if (active) {
-        cardEl.classList.add("selected-candidate");
-      } else {
-        cardEl.classList.remove("selected-candidate");
-      }
-      cardEl.setAttribute("aria-selected", active ? "true" : "false");
-      const inspectBtn = cardEl.querySelector(".btn-inspect-cand");
-      if (inspectBtn) {
-        if (active) inspectBtn.classList.add("active");
-        else inspectBtn.classList.remove("active");
-      }
-    });
-  };
-
   propContainer.querySelectorAll(".proposal-card").forEach((card) => {
     card.addEventListener("click", async (ev) => {
       if (
@@ -1423,16 +1397,6 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       }
     });
 
-    card.addEventListener("keydown", async (ev) => {
-      if (ev.target !== card) return;
-      if (ev.key === "Enter" || ev.key === " ") {
-        if (typeof ev.preventDefault === "function") ev.preventDefault();
-        const staffId = card.getAttribute("data-staff-id");
-        if (staffId) {
-          await selectCandidateForDeepDive(staffId);
-        }
-      }
-    });
   });
 
   const feedbackContext = operatorJobKey(job.job_id);
@@ -1458,7 +1422,7 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       const staffId = ev.currentTarget.getAttribute("data-staff");
       if (staffId && state.selectedCandidateStaffId !== staffId) {
         state.selectedCandidateStaffId = staffId;
-        syncCardSelectionInPlace(staffId);
+        syncCandidateCardSelection(staffId);
         renderCandidateRadarChart(state.jobCandidates);
         await renderCandidateDeepDive(job, staffId);
       }
@@ -1483,7 +1447,7 @@ function renderCandidateCards(job, candidates, globalMcmf) {
       const staffId = ev.currentTarget.getAttribute("data-staff");
       if (staffId && state.selectedCandidateStaffId !== staffId) {
         state.selectedCandidateStaffId = staffId;
-        syncCardSelectionInPlace(staffId);
+        syncCandidateCardSelection(staffId);
         renderCandidateRadarChart(state.jobCandidates);
         await renderCandidateDeepDive(job, staffId);
       }
@@ -1614,12 +1578,25 @@ async function togglePinCandidate(jobId, staffId) {
   }
 }
 
+function syncCandidateCardSelection(staffId) {
+  document.getElementById("proposals-container")?.querySelectorAll(".proposal-card").forEach((card) => {
+    const active = card.getAttribute("data-staff-id") === staffId;
+    const style = active ? "add" : "remove";
+    card.classList[style]("selected-candidate");
+    const button = card.querySelector(".btn-inspect-cand");
+    if (button) {
+      button.classList[style]("active");
+      button.setAttribute("aria-pressed", String(active));
+    }
+  });
+}
+
 async function selectCandidateForDeepDive(staffId) {
   state.selectedCandidateStaffId = staffId;
   const selectedCand = state.jobCandidates.find((c) => c.staff_id === staffId);
   renderCandidateRadarChart(state.jobCandidates);
   if (state.selectedJob) {
-    renderCandidateCards(state.selectedJob, state.jobCandidates, state.globalMcmfSummary);
+    syncCandidateCardSelection(staffId);
     if (selectedCand) {
       setToast(
         `候補人材を選択: ${selectedCand.staff_masked_name} (${selectedCand.staff_code}) — 右ペインに詳細・通勤経路を表示しました`

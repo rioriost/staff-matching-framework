@@ -215,6 +215,29 @@ jobs:
             console.log(`[OK] All ${oracle.theorems_verified.length} Lean 4 theorems are mapped in contracts/invariants.json`);
           '
 
+  portal-browser:
+    name: "G4-2: Operator browser journeys & WCAG 2.2 AA"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install portal dependencies and browser engines
+        run: |
+          npm --prefix apps/web-portal ci --ignore-scripts
+          npm --prefix apps/web-portal exec -- playwright install --with-deps chromium webkit
+      - name: Verify operator journeys and accessibility on three viewports
+        run: bash scripts/gates/verify-gate.sh G4-2
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: portal-browser-${{ github.sha }}
+          path: apps/web-portal/test-results/
+          if-no-files-found: warn
+
   # ===========================================================================
   # Stage 2 (Nightly): High-Case Property-Based Fuzzing & Scale Benchmarks
   # ===========================================================================

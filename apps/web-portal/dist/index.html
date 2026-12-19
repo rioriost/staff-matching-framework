@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>StaffMatch Horizon — 次世代人材派遣マルチテナントSaaS基盤 (Azure HorizonDB + Lean 4 + Fabric IQ)</title>
-  <link rel="stylesheet" href="/styles.css?v=20261209-12" />
+  <link rel="stylesheet" href="/styles.css?v=20261219-1" />
 </head>
 <body>
   <header class="top-appbar" role="banner">
@@ -14,7 +14,7 @@
         <div class="brand-title-row">
           <h1 class="brand-title">StaffMatch Horizon</h1>
           <span class="badge badge-lean demo-only" title="Lean 4.15.0 定理証明済">Lean 4 Verified (0 sorry)</span>
-          <span class="badge badge-tags demo-only" title="組織ポリシー自動停止防止タグ適用済">SecurityControl=Ignore | CostControl=Ignore</span>
+          <span class="badge badge-tags demo-only" title="組織ポリシー向けタグ設定例（適用未確認）">タグ設定例: SecurityControl=Ignore | CostControl=Ignore</span>
         </div>
         <p class="brand-subtitle demo-only">Azure HorizonDB (DiskANN + Apache AGE + PostGIS + FORCE RLS) × Rust Parallel MCMF × Microsoft Fabric IQ</p>
         <p class="brand-subtitle operator-only">人材派遣・紹介予定派遣 案件検索＆マッチング業務コンソール</p>
@@ -90,7 +90,7 @@
         <span>→ ② 中央ペインに<b>選択案件に対するマッチング人材（母集団500名）</b>が表示（5軸レーダー比較・ピン留め・理由評価で <code>w_u</code> 即時学習）</span>
         <span>→ ③ 右ペインで候補者の<b>公開通勤経路マップ・過去就業評価・客観エビデンス・派遣/紹介手続</b>を実施</span>
       </div>
-      <div id="status-toast" class="status-toast" role="status" aria-live="polite">準備完了 — HorizonDB &amp; Lean 4 Guard 稼働中</div>
+      <div id="status-toast" class="status-toast" role="status" aria-live="polite">デモポータル — 合成データを使用</div>
     </section>
 
     <!-- TAB 1: OPERATOR CORE WORKFLOW (JOB SEARCH -> SELECT JOB -> MATCHED STAFF -> DEEP DIVE & LIFECYCLE) -->
@@ -438,6 +438,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=20261209-14" defer></script>
+  <script src="/app.js?v=20261219-1" defer></script>
 </body>
 </html>

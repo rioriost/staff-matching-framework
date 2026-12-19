@@ -148,17 +148,16 @@ function makeClassList(initial = []) {
 
 function makeProposalCardMocks(container) {
   const cards = [];
-  const cardRegex = /<article[\s\S]*?class="proposal-card([^"]*)"[\s\S]*?aria-selected="([^"]+)"[\s\S]*?data-proposal-id="([^"]+)"[\s\S]*?data-staff-id="([^"]+)"([\s\S]*?)<\/article>/g;
+  const cardRegex = /<article[\s\S]*?class="proposal-card([^"]*)"[\s\S]*?data-proposal-id="([^"]+)"[\s\S]*?data-staff-id="([^"]+)"([\s\S]*?)<\/article>/g;
   let match;
   while ((match = cardRegex.exec(container.innerHTML)) !== null) {
-    const [, extraCls, ariaSelected, propId, staffId, cardHtml] = match;
+    const [, extraCls, propId, staffId, cardHtml] = match;
     const clsList = makeClassList(
       ["proposal-card", ...extraCls.trim().split(/\s+/).filter(Boolean)]
     );
     const attrs = new Map([
       ["data-staff-id", staffId],
       ["data-proposal-id", propId],
-      ["aria-selected", ariaSelected],
     ]);
     let cardObj;
     const reasonSelect = {
@@ -215,10 +214,14 @@ function makeProposalCardMocks(container) {
     const fbBtns = [makeFbBtn("ACCEPT"), makeFbBtn("MODIFY"), makeFbBtn("REJECT")];
     const actions = Object.fromEntries(
       Array.from(cardHtml.matchAll(/<button[^>]*class="[^"]*\b(btn-(?:inspect|pin)-cand)\b([^"]*)"[^>]*>/g),
-        ([, action, classes]) => [`.${action}`, Object.assign(makeEl(action), {
-          classList: makeClassList([action, ...classes.trim().split(/\s+/).filter(Boolean)]),
-          getAttribute: (attr) => attr === "data-staff" ? staffId : null,
-        })])
+        ([tag, action, classes]) => {
+          const button = makeEl(action);
+          button.classList = makeClassList([action, ...classes.trim().split(/\s+/).filter(Boolean)]);
+          button.setAttribute("data-staff", staffId);
+          const pressed = tag.match(/aria-pressed="([^"]+)"/)?.[1];
+          if (pressed) button.setAttribute("aria-pressed", pressed);
+          return [`.${action}`, button];
+        })
     );
     cardObj = {
       staffId,
@@ -253,6 +256,10 @@ function makeProposalCardMocks(container) {
   }
   container._mockCards = cards;
   return cards;
+}
+
+function candidatePressed(card) {
+  return card.querySelector(".btn-inspect-cand").getAttribute("aria-pressed");
 }
 
 function makeEl(id) {
@@ -1377,8 +1384,8 @@ const updatedCards = elements.get("proposals-container")._mockCards;
 if (updatedCards[0].classList.contains("selected-candidate") || !updatedCards[1].classList.contains("selected-candidate")) {
   throw new Error("Clicking 2nd candidate card (stf-1002) did not move .selected-candidate class from card 1 to card 2");
 }
-if (updatedCards[1].getAttribute("aria-selected") !== "true" || updatedCards[0].getAttribute("aria-selected") !== "false") {
-  throw new Error("Clicking 2nd candidate card did not update aria-selected attributes");
+if (candidatePressed(updatedCards[1]) !== "true" || candidatePressed(updatedCards[0]) !== "false") {
+  throw new Error("Clicking 2nd candidate card did not update the detail buttons' pressed state");
 }
 if (!elements.get("selected-candidate-badge").textContent.includes("STF-TYO-1002")) {
   throw new Error(`Expected selected-candidate-badge to update to STF-TYO-1002, got: ${elements.get("selected-candidate-badge").textContent}`);
@@ -2166,14 +2173,18 @@ await withApi({
 
     const first = () => cards().find((c) => c.staffId === mockCandidate.staff_id);
     const second = () => cards().find((c) => c.staffId === mockCandidate2.staff_id);
-    for (const key of ["Enter", " "]) {
-      const card = key === "Enter" ? second() : first();
-      let consumed = false;
-      await card._on_keydown({ target: card, key, preventDefault() { consumed = true; } });
-      assert.ok(consumed, `${key} selection must not trigger default browser behavior`);
-      assert.equal(cards().find((c) => c.getAttribute("aria-selected") === "true").staffId, card.staffId);
-      assert.match(ui("selected-candidate-badge").textContent, key === "Enter" ? /STF-TYO-1002/ : /STF-TYO-1001/);
-      if (key === "Enter") {
+    const clickAction = (card, selector) => {
+      const btn = card.querySelector(selector);
+      let stopped = false;
+      const done = btn._on_click({ currentTarget: btn, stopPropagation() { stopped = true; } });
+      assert.ok(stopped, `${selector} must not also trigger the card's selection click`);
+      return done;
+    };
+    for (const card of [second(), first()]) {
+      await clickAction(card, ".btn-inspect-cand");
+      assert.equal(cards().find((c) => candidatePressed(c) === "true"), card);
+      assert.match(ui("selected-candidate-badge").textContent, card === second() ? /STF-TYO-1002/ : /STF-TYO-1001/);
+      if (card === second()) {
         assert.equal(html("commute-map-svg"), "", "Missing public points must replace the previous route");
         assert.match(ui("commute-route-summary").textContent, /経路の公開座標なし/);
         assert.match(html("candidate-employment-history"), /就業履歴はありません/);
@@ -2186,21 +2197,14 @@ await withApi({
     const focusSecond = second();
     await focusSecond.noteInput._on_focus({ currentTarget: focusSecond.noteInput });
     assert.strictEqual(second(), focusSecond, "Focusing the editor must not replace the focused DOM node");
-    assert.equal(focusSecond.getAttribute("aria-selected"), "true");
-    assert.equal(first().getAttribute("aria-selected"), "false");
+    assert.equal(candidatePressed(focusSecond), "true");
+    assert.equal(candidatePressed(first()), "false");
     assert.ok(focusSecond.querySelector(".btn-inspect-cand").classList.contains("active"));
     const focusFirst = first();
     await focusFirst.reasonSelect._on_focus({ currentTarget: focusFirst.reasonSelect });
     assert.strictEqual(first(), focusFirst);
     assert.match(html("candidate-deepdive-header"), /STF-TYO-1001/);
 
-    const clickAction = (card, selector) => {
-      const btn = card.querySelector(selector);
-      let stopped = false;
-      const done = btn._on_click({ currentTarget: btn, stopPropagation() { stopped = true; } });
-      assert.ok(stopped, `${selector} must not also trigger the card's selection click`);
-      return done;
-    };
     await clickAction(second(), ".btn-inspect-cand");
     assert.match(ui("selected-candidate-badge").textContent, /STF-TYO-1002/);
     await clickAction(second(), ".btn-pin-cand");
@@ -2225,7 +2229,7 @@ await withApi({
     assert.equal(lastPostedFeedbackBody.reason_code, "SKILL_MISMATCH");
     assert.match(toast(), /反映完了 \(REJECT\): 主軸 commute/);
     assert.match(html("candidate-pagination-bar"), /1〜10名/);
-    assert.equal(first().getAttribute("aria-selected"), "true", "Rejection must select someone still on the page");
+    assert.equal(candidatePressed(first()), "true", "Rejection must select someone still on the page");
     assert.match(ui("selected-candidate-badge").textContent, /STF-TYO-1001/);
     ui("btn-cand-last").click();
     assert.match(html("proposals-container"), /feedback-history-strip[\s\S]*👎 見送り[\s\S]*スキル要件の過不足/);
@@ -2236,7 +2240,7 @@ await withApi({
     assert.match(toast(), /反映完了 \(ACCEPT\): 主軸 commute/);
     assert.match(html("candidate-pagination-bar"), /11〜20名/);
     assert.match(html("proposals-container"), /feedback-history-strip[\s\S]*👍 妥当/);
-    assert.equal(first().getAttribute("aria-selected"), "true", "Acceptance must follow the retained candidate to its new page");
+    assert.equal(candidatePressed(first()), "true", "Acceptance must follow the retained candidate to its new page");
     control.checked = true;
   });
 }

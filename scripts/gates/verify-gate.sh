@@ -167,7 +167,13 @@ run_g4() {
   cd "$ROOT_DIR"
   cargo test -p staff-matching-api-bff -- --nocapture
   node apps/web-portal/verify-ui-contract.mjs
-  echo "[PASS] Gate G4 passed."
+  echo "[PASS] Local G4 API and UI contract checks; use G4-2 for real-browser checks."
+}
+
+run_g4_browser() {
+  cd "$ROOT_DIR"
+  npm --prefix apps/web-portal run test:e2e
+  echo "[PASS] G4-2 real-browser checks against the isolated demo BFF."
 }
 
 run_g5_local() {
@@ -214,6 +220,7 @@ case "$GATE" in
   G3|g3) run_g3 ;;
   G3-4|g3-4) run_g3_scale "${2:-}" ;;
   G4|g4) run_g4 ;;
+  G4-2|g4-2) run_g4_browser ;;
   G5|g5) run_g5 ;;
   G5-local|g5-local) run_g5_local ;;
   G6|g6) run_g6 ;;
@@ -231,7 +238,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G1|G2|G3|G3-4 <benchmark.json>|G4|G5-local|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac

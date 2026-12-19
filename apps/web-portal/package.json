@@ -6,9 +6,12 @@
   "scripts": {
     "test:ui": "node verify-ui-contract.mjs",
     "test:ui:coverage": "node --test --experimental-test-coverage --test-coverage-include=dist/app.js --test-coverage-include-all verify-ui-contract.mjs",
-    "test:ui:coverage:vitest": "vitest run verify-ui-contract.test.mjs --coverage --coverage.include=dist/app.js --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.lines=85 --coverage.thresholds.branches=80"
+    "test:ui:coverage:vitest": "vitest run verify-ui-contract.test.mjs --coverage --coverage.include=dist/app.js --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.lines=85 --coverage.thresholds.branches=80",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0",
     "@vitest/coverage-v8": "4.1.12",
     "vitest": "4.1.12"
   }

@@ -417,8 +417,10 @@ pg_prove -d "${DATABASE_URL}" db/tests/pgtap/*.sql
 
 # 5. Layer 4: Frontend Coverage &amp; Multi-Device Playwright E2E
 echo "--- [Check 5/6] Web UI Coverage (Vitest) &amp; Multi-Device E2E (Playwright) ---"
-pnpm --filter "./apps/*" test:cov
-pnpm playwright test --project=desktop-chrome --project=tablet-ipad --project=mobile-safari
+npm --prefix apps/web-portal ci --ignore-scripts
+npm --prefix apps/web-portal run test:ui:coverage:vitest
+npm --prefix apps/web-portal exec -- playwright install chromium webkit
+bash scripts/gates/verify-gate.sh G4-2
 
 # 6. Layer 5: Bicep IaC Static Analysis &amp; PSRule for Azure
 echo "--- [Check 6/6] Bicep Build &amp; PSRule Security Gate ---"

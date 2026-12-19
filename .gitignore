@@ -23,6 +23,7 @@ secrets/
 node_modules/
 npm-debug.log*
 /apps/web-portal/coverage/
+/apps/web-portal/test-results/
 
 # OS / Editor files
 .DS_Store
