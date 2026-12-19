@@ -1,11 +1,8 @@
-use super::{CandidateContext, JobOrderContext, PluginError, PluginHost};
+use super::test_support::{contexts, fixture_binary, FIXTURE};
+use super::{PluginError, PluginHost};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use wasmtime::Trap;
-
-#[path = "../tests/support/mod.rs"]
-mod support;
-use support::{contexts, fixture_binary, FIXTURE};
 
 fn functional_deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)

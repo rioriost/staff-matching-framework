@@ -201,11 +201,15 @@ impl Drop for EpochActivity<'_> {
     }
 }
 
+fn deadline_reached(now: Instant, deadline: Instant) -> bool {
+    now >= deadline
+}
+
 fn set_call_deadline<T>(store: &mut Store<T>, deadline: Instant) {
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(move |_| {
         // Epochs are shared by the engine, but this wall-clock deadline belongs to one store.
-        Ok(if Instant::now() >= deadline {
+        Ok(if deadline_reached(Instant::now(), deadline) {
             UpdateDeadline::Interrupt
         } else {
             UpdateDeadline::Continue(1)
@@ -225,7 +229,7 @@ fn reject_late_success<T>(
     result: Result<T, PluginError>,
     deadline: Instant,
 ) -> Result<T, PluginError> {
-    if result.is_ok() && Instant::now() >= deadline {
+    if result.is_ok() && deadline_reached(Instant::now(), deadline) {
         return Err(PluginError::DeadlineExceeded);
     }
     result
@@ -264,6 +268,12 @@ impl CompiledPlugin {
             return Err(PluginError::InputLimit);
         }
 
+        let mut store = self.fresh_store(deadline)?;
+        let binding = self.pre.instantiate(&mut store).map_err(execution_error)?;
+        Ok((store, binding))
+    }
+
+    fn fresh_store(&self, deadline: Instant) -> Result<Store<StoreLimits>, PluginError> {
         // Wasmtime's size limit is per linear memory.
         let limits = StoreLimitsBuilder::new()
             .memories(1)
@@ -279,8 +289,7 @@ impl CompiledPlugin {
         store
             .set_fuel(FUEL_PER_CALL)
             .map_err(PluginError::Execution)?;
-        let binding = self.pre.instantiate(&mut store).map_err(execution_error)?;
-        Ok((store, binding))
+        Ok(store)
     }
 
     fn invoke<T>(
@@ -313,17 +322,11 @@ impl CompiledPlugin {
         deadline: Instant,
     ) -> Result<ScoreAdjustment, PluginError> {
         self.invoke(candidate, job, deadline, |store, binding| {
-            let mut adjustment = binding
+            let adjustment = binding
                 .staffmatch_extensibility_scoring_hook()
                 .call_compute_adjustment(store, candidate, job)
-                .map_err(execution_error)?
-                .map_err(|_| PluginError::GuestRejected)?;
-            if !adjustment.delta.is_finite() {
-                return Err(PluginError::InvalidAdjustment);
-            }
-            check_output_text(&[&adjustment.reason_code, &adjustment.explanation])?;
-            adjustment.delta = adjustment.delta.clamp(-MAX_DELTA, MAX_DELTA);
-            Ok(adjustment)
+                .map_err(execution_error)?;
+            check_score_output(adjustment)
         })
     }
 
@@ -347,19 +350,37 @@ impl CompiledPlugin {
                 .staffmatch_extensibility_compliance_hook()
                 .call_validate_assignment(store, candidate, job)
                 .map_err(execution_error)?;
-            if violations.len() > MAX_VIOLATIONS {
-                return Err(PluginError::OutputLimit);
-            }
-            for violation in &violations {
-                check_output_text(&[
-                    &violation.rule_code,
-                    &violation.severity,
-                    &violation.message,
-                ])?;
-            }
-            Ok(violations)
+            check_compliance_output(violations)
         })
     }
+}
+
+fn check_score_output(
+    result: Result<ScoreAdjustment, String>,
+) -> Result<ScoreAdjustment, PluginError> {
+    let mut adjustment = result.map_err(|_| PluginError::GuestRejected)?;
+    if !adjustment.delta.is_finite() {
+        return Err(PluginError::InvalidAdjustment);
+    }
+    check_output_text(&[&adjustment.reason_code, &adjustment.explanation])?;
+    adjustment.delta = adjustment.delta.clamp(-MAX_DELTA, MAX_DELTA);
+    Ok(adjustment)
+}
+
+fn check_compliance_output(
+    violations: Vec<ValidationViolation>,
+) -> Result<Vec<ValidationViolation>, PluginError> {
+    if violations.len() > MAX_VIOLATIONS {
+        return Err(PluginError::OutputLimit);
+    }
+    for violation in &violations {
+        check_output_text(&[
+            &violation.rule_code,
+            &violation.severity,
+            &violation.message,
+        ])?;
+    }
+    Ok(violations)
 }
 
 fn check_output_text(values: &[&str]) -> Result<(), PluginError> {
@@ -375,6 +396,15 @@ fn check_output_text(values: &[&str]) -> Result<(), PluginError> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod component_tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod admission_oracle_tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

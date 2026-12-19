@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 51,
+  "theorems_count": 87,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -201,6 +201,89 @@
         "db/tests/pool_and_pii_behavior_test.sql"
       ],
       "ci_gates": ["G4"]
+    },
+    {
+      "id": "INV-WASM-18",
+      "name": "wasm_host_admission_limits_and_failure_order",
+      "lean_module": "StaffMatchingSpec.WasmHostAdmission",
+      "lean_theorem": "wasm_artifact_admission_iff",
+      "lean_definitions": [
+        "wasmResourcePolicy", "wasmStoreGrowth", "wasmHostStartup",
+        "wasmArtifactAdmission", "wasmUnitScore", "wasmInputAdmission",
+        "wasmClampDeltaBits", "wasmScoreOutput", "wasmComplianceOutput",
+        "wasmExecutionFailure", "wasmDeadlineReached", "wasmFinishCall"
+      ],
+      "sub_theorems": [
+        "wasm_host_resource_configuration",
+        "wasm_store_growth_respects_both_caps",
+        "wasm_host_startup_requires_engine_and_clock",
+        "wasm_artifact_first_failure",
+        "wasm_unit_score_nonnegative_at_most_one_or_negative_zero",
+        "wasm_input_admission_iff",
+        "wasm_invalid_scores_take_priority",
+        "wasm_clamp_delta_bits_exact",
+        "wasm_score_success_iff",
+        "wasm_score_success_is_bounded",
+        "wasm_score_guest_error_and_nonfinite_priority",
+        "wasm_compliance_success_iff",
+        "wasm_only_interrupt_is_deadline_execution_failure",
+        "wasm_epoch_interrupt_requires_store_deadline",
+        "wasm_late_success_is_discarded_but_errors_preserved"
+      ],
+      "proof_suites": ["wasm", "wasm-host-admission"],
+      "description": "Lean specifies artifact admission, the per-call resource and deadline policies, input and output validation, and error priority. Oracle cases exercise the Rust host and its real Wasmtime component lifecycle. The proof does not establish Wasmtime isolation, ABI allocation peaks, wall-clock latency bounds, or the trustworthiness of a supplied digest.",
+      "rust_target": "crates/wasm-plugin-host::{PluginHost,CompiledPlugin}",
+      "rust_tests": ["crates/wasm-plugin-host::admission_oracle_tests::matches_lean_host_admission_oracle"],
+      "ci_gates": ["G0", "G3"]
+    },
+    {
+      "id": "INV-LEARN-17",
+      "name": "feedback_note_masks_and_resolves_structured_intent",
+      "lean_module": "StaffMatchingSpec.FeedbackNoteResolution",
+      "lean_theorem": "FeedbackNoteResolution.feedback_explicit_reason_overrides_note",
+      "lean_definitions": [
+        "FeedbackNoteResolution.Axis.index", "FeedbackNoteResolution.Axis.keywords",
+        "FeedbackNoteResolution.Axis.label", "FeedbackNoteResolution.Axis.name",
+        "FeedbackNoteResolution.allowedSignals", "FeedbackNoteResolution.analyzeNote",
+        "FeedbackNoteResolution.axes", "FeedbackNoteResolution.axisSignal",
+        "FeedbackNoteResolution.clauseKeywords", "FeedbackNoteResolution.clausePolarity",
+        "FeedbackNoteResolution.concernCues", "FeedbackNoteResolution.contrastBoundaries",
+        "FeedbackNoteResolution.desiredPolarity", "FeedbackNoteResolution.detectedPolarity",
+        "FeedbackNoteResolution.emailPlaceholder", "FeedbackNoteResolution.evidenceAxes",
+        "FeedbackNoteResolution.evidenceTags", "FeedbackNoteResolution.explicitAxis",
+        "FeedbackNoteResolution.maskEmailToken", "FeedbackNoteResolution.maskNumberRun",
+        "FeedbackNoteResolution.numberPlaceholder", "FeedbackNoteResolution.positiveCues",
+        "FeedbackNoteResolution.punctuationBoundaries", "FeedbackNoteResolution.resolveIntent",
+        "FeedbackNoteResolution.resolvedAxisReason", "FeedbackNoteResolution.sanitizeNote",
+        "FeedbackNoteResolution.scoreOrderKey", "FeedbackNoteResolution.signalTag",
+        "FeedbackNoteResolution.strongestAxis"
+      ],
+      "sub_theorems": [
+        "FeedbackNoteResolution.feedback_auto_selects_first_preferred_signal",
+        "FeedbackNoteResolution.feedback_auto_uses_first_signal_without_preferred",
+        "FeedbackNoteResolution.feedback_auto_without_signal_uses_strongest_axis",
+        "FeedbackNoteResolution.feedback_axis_catalog_has_unique_ordered_identities",
+        "FeedbackNoteResolution.feedback_axis_signal_uses_unique_keywords",
+        "FeedbackNoteResolution.feedback_clause_boundary_catalog_is_distinct",
+        "FeedbackNoteResolution.feedback_clause_cues_and_verdict",
+        "FeedbackNoteResolution.feedback_detected_concern_iff",
+        "FeedbackNoteResolution.feedback_email_mask_iff",
+        "FeedbackNoteResolution.feedback_empty_sanitized_note_has_no_signals",
+        "FeedbackNoteResolution.feedback_evidence_keeps_primary_once",
+        "FeedbackNoteResolution.feedback_evidence_tags_follow_structured_signals",
+        "FeedbackNoteResolution.feedback_fallback_maximizes_score_then_axis",
+        "FeedbackNoteResolution.feedback_inferred_reason_maps_back_to_axis",
+        "FeedbackNoteResolution.feedback_mask_uses_fixed_placeholders",
+        "FeedbackNoteResolution.feedback_matching_concern_dominates",
+        "FeedbackNoteResolution.feedback_number_mask_iff",
+        "FeedbackNoteResolution.feedback_signals_follow_axis_order",
+        "FeedbackNoteResolution.feedback_signals_only_depend_on_sanitized_text"
+      ],
+      "proof_suites": ["feedback-note"],
+      "description": "Lean proves the note masking heuristics, clause cues, canonical signal order and deterministic explicit, inferred or feature-score fallback reason selection. Rust checks actual masking and end-to-end intent resolution against the oracle, including lexicon entries. This is not blanket PII detection or verification of the Unicode engine.",
+      "rust_target": "crates/feedback-learning::{analyze_natural_language_feedback,apply_operator_feedback}",
+      "rust_tests": ["crates/feedback-learning::tests::lean4_feedback_note_resolution_matches_masking_and_intent"],
+      "ci_gates": ["G0", "G2"]
     },
     {
       "id": "INV-PII-16",
@@ -423,6 +506,11 @@
       "rust": {"staff-matching-feedback-learning": ["tests::natural_language_feedback_extracts_multi_axis_signals_and_masks_pii"]},
       "postgres": { "file": "db/tests/pgtap/joint/feedback_batch_oracle.sql", "variable": "joint_feedback_batch_file", "assertions": 6485 }
     },
+    "feedback-note": {
+      "oracle": ["--feedback-note"],
+      "oracle_env": "STAFFMATCH_FEEDBACK_NOTE_ORACLE_PATH",
+      "rust": {"staff-matching-feedback-learning": ["tests::lean4_feedback_note_resolution_matches_masking_and_intent"]}
+    },
     "wasm": {
       "rust": {
         "staff-matching-wasm-plugins": [
@@ -433,6 +521,24 @@
           "component_tests::calls_real_component_hooks_and_lifts_results",
           "component_tests::rejects_even_an_unused_declared_import",
           "component_tests::enforces_the_linear_memory_limit"
+        ]
+      }
+    },
+    "wasm-host-admission": {
+      "oracle": ["--wasm-host-admission"],
+      "oracle_env": "STAFFMATCH_WASM_ADMISSION_ORACLE_PATH",
+      "rust": {
+        "staff-matching-wasm-plugin-host": [
+          "admission_oracle_tests::matches_lean_host_admission_oracle",
+          "component_tests::both_component_hooks_reject_expired_calls",
+          "component_tests::non_terminating_component_hooks_run_out_of_fuel",
+          "component_tests::rejects_an_oversized_score_explanation",
+          "component_tests::guest_scoring_errors_do_not_echo_guest_text",
+          "component_tests::requires_the_pinned_artifact_and_both_hooks",
+          "component_tests::rejects_invalid_input_and_non_finite_adjustments",
+          "component_tests::caps_the_number_of_compliance_violations",
+          "tests::timer_interrupts_expired_guest_without_interrupting_another_store",
+          "tests::an_expired_success_is_discarded_but_existing_failures_are_preserved"
         ]
       }
     },

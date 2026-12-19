@@ -9,7 +9,7 @@ lean_lib «StaffMatchingSpec» where
   roots := #[`StaffMatchingSpec]
 
 lean_lib «ProofOracles» where
-  roots := #[`PiiAuthorizationOracle]
+  roots := #[`PiiAuthorizationOracle, `FeedbackNoteOracle, `WasmAdmissionOracle]
 
 @[default_target]
 lean_exe «oracle-gen» where

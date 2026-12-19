@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{FeedbackReasonCode, FeedbackVerdict, OperatorWeights, ScoreBreakdown};
 
+use note_lexicon::{
+    NOTE_AXIS_KEYWORDS, NOTE_CONCERN_CUES, NOTE_CONTRAST_BOUNDARIES, NOTE_POSITIVE_CUES,
+    NOTE_PUNCTUATION_BOUNDARIES,
+};
+
 pub const MIN_WEIGHT_BP: u32 = 500;
 pub const MAX_WEIGHT_BP: u32 = 3000;
 const SCORE_DIRECTION_TOLERANCE: f64 = 1e-12;
@@ -85,8 +90,8 @@ pub struct FeedbackUpdateResult {
     pub weight_update_blocked_by_score_direction: bool,
 }
 
-/// Scrubs accidental raw PII (phone numbers, email addresses, 12-digit numbers) from free-text
-/// operator notes before persistence or analytics indexing. Line breaks preserve feedback clauses.
+/// Heuristically masks email-like tokens and runs with 10–13 ASCII digits and at most three
+/// hyphens. Line breaks preserve feedback clauses; this does not recognize all forms of PII.
 pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -113,7 +118,6 @@ pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
         .collect();
     let joined = lines.join("\n");
 
-    // Mask hyphenated phone / MyNumber-like digit sequences (10-12 digits total)
     let mut out = String::with_capacity(joined.len());
     let chars: Vec<char> = joined.chars().collect();
     let mut i = 0;
@@ -147,8 +151,8 @@ pub fn sanitize_operator_note(raw: &str) -> (String, bool) {
     (out, masked)
 }
 
-fn detect_clause_polarity(clause: &str, default_verdict: FeedbackVerdict) -> ClausePolarity {
-    let concern_cues = [
+mod note_lexicon {
+    pub(super) const NOTE_CONCERN_CUES: &[&str] = &[
         "不足",
         "不一致",
         "弱い",
@@ -181,7 +185,7 @@ fn detect_clause_polarity(clause: &str, default_verdict: FeedbackVerdict) -> Cla
         "希望額が高",
         "残業が多",
     ];
-    let positive_cues = [
+    pub(super) const NOTE_POSITIVE_CUES: &[&str] = &[
         "合致",
         "十分",
         "申し分",
@@ -209,38 +213,7 @@ fn detect_clause_polarity(clause: &str, default_verdict: FeedbackVerdict) -> Cla
         "好印象",
     ];
 
-    let has_concern = concern_cues.iter().any(|k| clause.contains(k));
-    let has_positive = positive_cues.iter().any(|k| clause.contains(k));
-
-    if has_concern && !has_positive {
-        ClausePolarity::Concern
-    } else if has_positive && !has_concern {
-        ClausePolarity::Positive
-    } else {
-        match default_verdict {
-            FeedbackVerdict::Accept => ClausePolarity::Positive,
-            FeedbackVerdict::Modify | FeedbackVerdict::Reject => ClausePolarity::Concern,
-        }
-    }
-}
-
-/// Analyzes natural-language operator feedback in Japanese/English and extracts 5-axis signals
-/// (`[skill, graph, commute, tariff, retention]`) with clause-level polarity.
-pub fn analyze_natural_language_feedback(
-    note: &str,
-    verdict: FeedbackVerdict,
-) -> NaturalLanguageFeedbackAnalysis {
-    let (sanitized_note, pii_masked) = sanitize_operator_note(note);
-    if sanitized_note.is_empty() {
-        return NaturalLanguageFeedbackAnalysis {
-            sanitized_note,
-            pii_masked,
-            signals: Vec::new(),
-            extracted_tags: Vec::new(),
-        };
-    }
-
-    let axis_keywords: [&[&str]; 5] = [
+    pub(super) const NOTE_AXIS_KEYWORDS: [&[&str]; 5] = [
         &[
             "スキル",
             "技術",
@@ -353,18 +326,57 @@ pub fn analyze_natural_language_feedback(
         ],
     ];
 
-    // Normalize contrastive conjunctions into clause boundaries
-    let normalized = sanitized_note
-        .replace("が、", "｜")
-        .replace("だが", "｜")
-        .replace("けれど", "｜")
-        .replace("けど", "｜")
-        .replace("ものの", "｜")
-        .replace("一方", "｜")
-        .replace("ただし", "｜")
-        .replace("ただ、", "｜")
-        .replace("しかし", "｜")
-        .replace(['。', '\n', '／', '/'], "｜");
+    pub(super) const NOTE_CONTRAST_BOUNDARIES: &[&str] = &[
+        "が、",
+        "だが",
+        "けれど",
+        "けど",
+        "ものの",
+        "一方",
+        "ただし",
+        "ただ、",
+        "しかし",
+    ];
+    pub(super) const NOTE_PUNCTUATION_BOUNDARIES: [char; 4] = ['。', '\n', '／', '/'];
+}
+
+fn detect_clause_polarity(clause: &str, default_verdict: FeedbackVerdict) -> ClausePolarity {
+    let has_concern = NOTE_CONCERN_CUES.iter().any(|k| clause.contains(k));
+    let has_positive = NOTE_POSITIVE_CUES.iter().any(|k| clause.contains(k));
+
+    if has_concern && !has_positive {
+        ClausePolarity::Concern
+    } else if has_positive && !has_concern {
+        ClausePolarity::Positive
+    } else {
+        match default_verdict {
+            FeedbackVerdict::Accept => ClausePolarity::Positive,
+            FeedbackVerdict::Modify | FeedbackVerdict::Reject => ClausePolarity::Concern,
+        }
+    }
+}
+
+/// Analyzes natural-language operator feedback in Japanese/English and extracts 5-axis signals
+/// (`[skill, graph, commute, tariff, retention]`) with clause-level polarity.
+pub fn analyze_natural_language_feedback(
+    note: &str,
+    verdict: FeedbackVerdict,
+) -> NaturalLanguageFeedbackAnalysis {
+    let (sanitized_note, pii_masked) = sanitize_operator_note(note);
+    if sanitized_note.is_empty() {
+        return NaturalLanguageFeedbackAnalysis {
+            sanitized_note,
+            pii_masked,
+            signals: Vec::new(),
+            extracted_tags: Vec::new(),
+        };
+    }
+
+    let mut normalized = sanitized_note.clone();
+    for &boundary in NOTE_CONTRAST_BOUNDARIES {
+        normalized = normalized.replace(boundary, "｜");
+    }
+    let normalized = normalized.replace(NOTE_PUNCTUATION_BOUNDARIES, "｜");
 
     let mut per_axis: [Option<(ClausePolarity, Vec<String>)>; 5] = [None, None, None, None, None];
 
@@ -376,7 +388,7 @@ pub fn analyze_natural_language_feedback(
         let lower = clause.to_lowercase();
         let polarity = detect_clause_polarity(clause, verdict);
 
-        for (axis_idx, kw_list) in axis_keywords.iter().enumerate() {
+        for (axis_idx, kw_list) in NOTE_AXIS_KEYWORDS.iter().enumerate() {
             let mut matched: Vec<String> = Vec::new();
             for &kw in *kw_list {
                 if lower.contains(kw) && !matched.iter().any(|m| m == kw) {
@@ -719,6 +731,44 @@ mod tests {
         weight_update_blocked_by_score_direction: bool,
     }
 
+    #[derive(Debug, Deserialize)]
+    struct NoteResolutionOracle {
+        schema_version: u32,
+        case_count: usize,
+        application_count: usize,
+        lexicon: NoteLexicon,
+        cases: Vec<NoteResolutionCase>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NoteLexicon {
+        axis_keywords: [Vec<String>; 5],
+        concern_cues: Vec<String>,
+        positive_cues: Vec<String>,
+        contrast_boundaries: Vec<String>,
+        punctuation_boundaries: Vec<char>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NoteResolutionCase {
+        case_id: usize,
+        note: String,
+        verdict: FeedbackVerdict,
+        score_bits: [u64; 5],
+        analysis: serde_json::Value,
+        applications: Vec<NoteApplication>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NoteApplication {
+        reason: FeedbackReasonCode,
+        targeted_axis_index: usize,
+        targeted_axis_name: String,
+        resolved_reason_code: FeedbackReasonCode,
+        extracted_axes: Vec<usize>,
+        extracted_tags: Vec<String>,
+    }
+
     fn sample_from_basis_points(features: [u32; 5]) -> ScoreBreakdown {
         let [skill, graph, commute, tariff, retention] =
             features.map(|bp| f64::from(bp) / 10_000.0);
@@ -786,6 +836,112 @@ mod tests {
             "required generated Lean oracle: set {variable}"
         );
         path
+    }
+
+    #[test]
+    fn lean4_feedback_note_resolution_matches_masking_and_intent() {
+        let Some(path) = generated_lean_oracle_path("STAFFMATCH_FEEDBACK_NOTE_ORACLE_PATH") else {
+            return;
+        };
+        let raw = fs::read_to_string(path).expect("read the generated note-resolution oracle");
+        let oracle: NoteResolutionOracle =
+            serde_json::from_str(&raw).expect("valid note-resolution oracle JSON");
+        assert_eq!(oracle.schema_version, 1);
+        assert_eq!(oracle.case_count, 1_728);
+        assert_eq!(oracle.cases.len(), oracle.case_count);
+        assert_eq!(oracle.application_count, 6_102);
+        for (expected, actual) in oracle.lexicon.axis_keywords.iter().zip(NOTE_AXIS_KEYWORDS) {
+            assert_eq!(expected, actual);
+        }
+        assert_eq!(oracle.lexicon.concern_cues, NOTE_CONCERN_CUES);
+        assert_eq!(oracle.lexicon.positive_cues, NOTE_POSITIVE_CUES);
+        assert_eq!(oracle.lexicon.contrast_boundaries, NOTE_CONTRAST_BOUNDARIES);
+        assert_eq!(
+            oracle.lexicon.punctuation_boundaries,
+            NOTE_PUNCTUATION_BOUNDARIES
+        );
+
+        let mut applied = 0;
+        for (id, case) in oracle.cases.into_iter().enumerate() {
+            assert_eq!(case.case_id, id);
+            let (sanitized_note, pii_masked) = sanitize_operator_note(&case.note);
+            assert_eq!(sanitized_note, case.analysis["sanitized_note"], "case {id}");
+            assert_eq!(pii_masked, case.analysis["pii_masked"], "case {id}");
+            let actual = analyze_natural_language_feedback(&case.note, case.verdict);
+            assert_eq!(
+                serde_json::to_value(actual).expect("serialize structured note analysis"),
+                case.analysis,
+                "case {id}: structured note analysis"
+            );
+
+            let [skill_similarity, graph_credential_fit, commute_ergonomics, tariff_margin_fit, predicted_retention] =
+                case.score_bits.map(f64::from_bits);
+            let sample = ScoreBreakdown {
+                skill_similarity,
+                graph_credential_fit,
+                commute_ergonomics,
+                tariff_margin_fit,
+                predicted_retention,
+            };
+            assert!(!case.applications.is_empty(), "case {id}");
+            for expected in case.applications {
+                let mut weights =
+                    OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+                let actual = apply_operator_feedback_with_note(
+                    &mut weights,
+                    case.verdict,
+                    expected.reason,
+                    &case.note,
+                    180,
+                    &sample,
+                );
+                let context = || format!("case {id}: {:?}", expected.reason);
+                assert_eq!(actual.sanitized_note, sanitized_note, "{}", context());
+                assert_eq!(
+                    actual.targeted_axis_index,
+                    expected.targeted_axis_index,
+                    "{}",
+                    context()
+                );
+                assert_eq!(
+                    actual.targeted_axis_name,
+                    expected.targeted_axis_name,
+                    "{}",
+                    context()
+                );
+                assert_eq!(
+                    actual.resolved_reason_code,
+                    expected.resolved_reason_code,
+                    "{}",
+                    context()
+                );
+                assert_eq!(
+                    actual.extracted_tags,
+                    expected.extracted_tags,
+                    "{}",
+                    context()
+                );
+                let axes: Vec<_> = expected
+                    .extracted_axes
+                    .iter()
+                    .map(|&axis| {
+                        format!(
+                            "{} ({}→{}bp)",
+                            AXIS_NAMES[axis],
+                            actual.previous_weights_bp[axis],
+                            actual.updated_weights_bp[axis]
+                        )
+                    })
+                    .collect();
+                assert_eq!(actual.extracted_axes, axes, "{}", context());
+                applied += 1;
+            }
+        }
+        assert_eq!(applied, oracle.application_count);
+        println!(
+            "Verified {} Lean notes and {applied} Rust intent resolutions",
+            oracle.case_count
+        );
     }
 
     #[test]

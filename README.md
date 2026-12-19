@@ -151,6 +151,8 @@ cd staff-matching-framework
 
 候補の適格性は、デモの Rust 関数 2,304 ケースと、隔離 PostgreSQL の本番用候補抽出 136 ケースを別々に照合します。AI 公開は求人・スタッフの 72 遷移を実 DB で再生し、ソースまたは埋め込みの編集後に再承認が必要なことを確認します。PII 開示では隔離 DB の関数で 72 ケースを照合し、案件・候補者・支店・目的、および同意または JIT 許可が開示結果と監査に結び付くことを検証します。この関数を本番ロールに公開する変更はありません。
 
+フィードバックは、1,728 件のメモをマスク規則と照合し、6,102 件の操作から解決される意図を実際の学習処理で比較します。Wasm ホストは、入出力・リソース・期限などの受理条件とエラーの優先順位を 130 ケースで照合します。Wasmtime 自体の隔離や実行時間上限の証明ではありません。
+
 ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` も用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。

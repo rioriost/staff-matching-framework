@@ -4,3 +4,5 @@ import StaffMatchingSpec.ImplementationBoundaries
 import StaffMatchingSpec.CandidateEligibility
 import StaffMatchingSpec.PublicationTransitions
 import StaffMatchingSpec.PiiAuthorization
+import StaffMatchingSpec.FeedbackNoteResolution
+import StaffMatchingSpec.WasmHostAdmission
