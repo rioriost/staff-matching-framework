@@ -15,6 +15,7 @@ case "$#:$*" in
     : "${STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH:?set the generated Lean runtime-membership oracle path}"
     : "${STAFFMATCH_STAMP_GENERATION_ORACLE_PATH:?set the generated Lean Stamp-generation oracle path}"
     : "${STAFFMATCH_STAMP_ROUTING_ORACLE_PATH:?set the generated Lean Stamp-routing oracle path}"
+    : "${STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH:?set the generated Lean audit-chain oracle path}"
     : "${STAFFMATCH_TEST_STAMP_SOURCE_URL:?set the restricted TLS URL for the cutover source fixture}"
     : "${STAFFMATCH_TEST_STAMP_TARGET_URL:?set the restricted TLS URL for the cutover destination fixture}"
     : "${HORIZONDB_CA_CERT:?set the TLS fixture CA certificate path}"
