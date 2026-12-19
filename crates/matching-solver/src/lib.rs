@@ -1511,14 +1511,11 @@ mod tests {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
         verify_labor_oracle(oracle_path, (92, 29));
-    }
 
-    #[test]
-    #[ignore = "requires a generated Lean --dispatch oracle"]
-    fn lean4_joint_dispatch_vectors_match() {
-        let oracle_path = std::env::var_os("STAFFMATCH_DISPATCH_ORACLE_PATH")
-            .expect("set STAFFMATCH_DISPATCH_ORACLE_PATH to the Lean --dispatch output");
-        verify_labor_oracle(PathBuf::from(oracle_path), (2592, 2592));
+        if let Some(joint_path) = std::env::var_os("STAFFMATCH_DISPATCH_ORACLE_PATH") {
+            verify_labor_oracle(PathBuf::from(joint_path), (2592, 2592));
+            println!("All 5,184 generated Lean dispatch vectors agree with Rust");
+        }
     }
 
     fn verify_labor_oracle(oracle_path: PathBuf, expected_counts: (usize, usize)) {

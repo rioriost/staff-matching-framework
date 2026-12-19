@@ -160,10 +160,11 @@ jobs:
             | grep -Fx "$test_name: test"
           cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --nocapture
           export STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/differential-oracles/dispatch.json"
-          test_name=tests::lean4_joint_dispatch_vectors_match
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --ignored --exact --list \
+          test -s "$STAFFMATCH_DISPATCH_ORACLE_PATH"
+          test_name=tests::lean4_oracle_labor_law_vectors_match_100_percent
+          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --list \
             | grep -Fx "$test_name: test"
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --ignored --exact
+          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --nocapture
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

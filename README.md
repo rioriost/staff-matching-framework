@@ -370,7 +370,7 @@ mkdir -p target
 (cd formal && lake exe oracle-gen --dispatch) > target/dispatch-oracle.json
 STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/dispatch-oracle.json" \
   cargo test --locked -p staff-matching-solver --lib \
-  tests::lean4_joint_dispatch_vectors_match -- --ignored --exact
+  tests::lean4_oracle_labor_law_vectors_match_100_percent -- --exact --nocapture
 prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_dispatch_cases_file=target/dispatch-oracle.json -f' \
   db/tests/pgtap/dispatch_oracle.sql
 ```
