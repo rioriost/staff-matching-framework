@@ -10,6 +10,10 @@ case "$#:$*" in
     : "${STAFFMATCH_TEST_DB_PRE_011_URL:?set the restricted TLS URL for the pre-011 fixture}"
     : "${HORIZONDB_CA_CERT:?set the TLS fixture CA certificate path}"
     set -- -- --include-ignored --test-threads=1
+    if [ -z "${STAFFMATCH_SHARED_PII_ORACLE_PATH+x}" ]; then
+      echo "[INFO] No shared Lean PII oracle supplied; skipping its separate differential test."
+      set -- "$@" --skip tests::lean4_shared_pii_policy_and_quota_match
+    fi
     ;;
   *)
     echo "Usage: $0 [--with-tls]" >&2

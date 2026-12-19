@@ -332,7 +332,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`（最新 DB の `staffmatch_runtime_vault_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。本番 DB は使用しません。この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`（最新 DB の `staffmatch_runtime_vault_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 
