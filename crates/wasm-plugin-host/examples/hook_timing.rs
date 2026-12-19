@@ -9,19 +9,32 @@ mod fixture;
 const LIMIT_NS: u128 = 5_000_000;
 const WARMUP: usize = 3;
 
-fn measure<T>(samples: usize, mut run: impl FnMut() -> T, verify: impl Fn(T)) -> Vec<u128> {
+fn measure<T>(
+    samples: usize,
+    mut run: impl FnMut() -> Result<T, PluginError>,
+    verify: impl Fn(Result<T, PluginError>),
+) -> (Vec<u128>, usize) {
+    let mut deadline_exceeded = 0;
+    let mut inspect = |result| {
+        if matches!(result, Err(PluginError::DeadlineExceeded)) {
+            deadline_exceeded += 1;
+        } else {
+            verify(result);
+        }
+    };
     for _ in 0..WARMUP {
-        verify(run());
+        inspect(run());
     }
-    (0..samples)
+    let samples_ns = (0..samples)
         .map(|_| {
             let start = Instant::now();
             let result = black_box(run());
             let nanos = start.elapsed().as_nanos();
-            verify(result);
+            inspect(result);
             nanos
         })
-        .collect()
+        .collect();
+    (samples_ns, deadline_exceeded)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -75,14 +88,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut exceeded = false;
     let reports: serde_json::Map<_, _> = workloads
         .into_iter()
-        .map(|(name, samples_ns)| {
+        .map(|(name, (samples_ns, deadline_exceeded))| {
             let over_5ms = samples_ns.iter().filter(|&&ns| ns > LIMIT_NS).count();
-            exceeded |= over_5ms > 0;
+            exceeded |= over_5ms > 0 || deadline_exceeded > 0;
             (
                 name.to_owned(),
                 json!({
                     "max_ns": samples_ns.iter().max(),
                     "over_5ms": over_5ms,
+                    "deadline_exceeded_including_warmup": deadline_exceeded,
                     "samples_ns": samples_ns,
                 }),
             )
@@ -104,7 +118,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     );
     if exceeded {
-        return Err("At least one Wasm hook call exceeded 5 ms".into());
+        return Err(
+            "At least one Wasm hook call exceeded 5 ms or was interrupted by its deadline".into(),
+        );
     }
     Ok(())
 }

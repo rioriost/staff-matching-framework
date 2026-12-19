@@ -292,7 +292,7 @@ G3-4 は、対象の単一 8 vCPU ワーカーで、審査対象コミットを�
 ./scripts/gates/collect-g3-4.sh "${RELEASE_SHA:?Set RELEASE_SHA}"
 ```
 
-Wasm ホストの実時間は、クリーンな checkout で下記のコマンドから採取できます。コンパイル後の採点・コンプライアンス判定・燃料枯渇を各1万回測り、全サンプルを JSON に保存します。各呼び出しは新しい Store の作成から結果の返却までを含み、1件でも 5 ms を超過すれば終了コードが非ゼロになります。この計測は合成コンポーネントに限り、ファジングやメモリリークの検査を代替しません。
+Wasm ホストの実時間は、クリーンな checkout で下記のコマンドから採取できます。コンパイル後の採点・コンプライアンス判定・燃料枯渇を各1万回測り、全サンプルを JSON に保存します。各呼び出しは新しい Store の作成から結果の返却までを含みます。5 ms を超えた計測サンプル、または時間予算で拒否した呼び出し（ウォームアップを含む）が1件でもあれば、JSON を残して非ゼロ終了します。この計測は合成コンポーネントに限り、ファジングやメモリリークの検査を代替しません。
 
 ```bash
 BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" \
@@ -375,7 +375,7 @@ Rust は Lean 4 の PII ポリシー1,920件と、15分・24時間の両枠を�
 ### Step 8: テナント別カスタマイズ（Wasm プラグイン）と UI の差し替え
 
 - **Wasm プラグインによるスコアリング拡張**:
-  - [`crates/wasm-plugin-host`](./crates/wasm-plugin-host/src/lib.rs) は、[`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の採点・コンプライアンス関数を呼び出す独立した Wasmtime ホストです。信頼済みメタデータの SHA-256 と一致する自己完結型コンポーネントのみ受け付けます。WASI を含むホストインポートは許可しません。呼び出しごとに燃料 500,000、線形メモリ 16 MiB、入出力サイズに上限を適用し、採点補正を `[-0.15, +0.15]` に制限します。Rust 1.95 以上で `cargo test --locked -p staff-matching-wasm-plugin-host` を実行できます。
+  - [`crates/wasm-plugin-host`](./crates/wasm-plugin-host/src/lib.rs) は、[`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の採点・コンプライアンス関数を呼び出す独立した Wasmtime ホストです。信頼済みメタデータの SHA-256 と一致する自己完結型コンポーネントのみ受け付けます。WASI を含むホストインポートは許可しません。呼び出しごとに燃料 500,000、線形メモリ 16 MiB、入出力サイズに上限を適用し、採点補正を `[-0.15, +0.15]` に制限します。5 ms の時間予算は Wasmtime の実行チェックで超過を検出すると中断し、チェック間で完了した場合も期限到達後の成功結果は返しません。Rust 1.95 以上で `cargo test --locked -p staff-matching-wasm-plugin-host` を実行できます。
   - コンポーネントのコンパイルは採点処理から分離しています。本番 BFF には接続しておらず、テナントによる登録・実行、5 ms 以下の保証、G3-3 全体の合格は未検証です。
   - BFF の [`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs) は引き続き組み込みモジュールのデモ専用です。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
   - `POST /api/v1/plugins/simulate` の `raw_delta_bp` は結果がない場合（未登録または実行中断）に `null` です。実際の `0 bp` 出力や、実行中断時に適用される `0 bp` の補正とは区別します。
