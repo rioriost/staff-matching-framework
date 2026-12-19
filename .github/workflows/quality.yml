@@ -73,15 +73,16 @@ jobs:
         shell: bash
         run: |
           lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -
-      - name: Generate the joint shared-RLS PII oracle
+      - name: Generate the joint shared-RLS PII and dispatch oracles
         working-directory: formal
         run: |
-          mkdir -p ../target/shared-pii-oracle
-          lake exe oracle-gen --shared-pii > ../target/shared-pii-oracle/oracle.json
+          mkdir -p ../target/differential-oracles
+          lake exe oracle-gen --shared-pii > ../target/differential-oracles/shared-pii.json
+          lake exe oracle-gen --dispatch > ../target/differential-oracles/dispatch.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shared-pii-oracle-${{ github.sha }}
-          path: target/shared-pii-oracle/oracle.json
+          name: differential-oracles-${{ github.sha }}
+          path: target/differential-oracles/
           if-no-files-found: error
           overwrite: true
 
@@ -140,22 +141,29 @@ jobs:
         run: psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pii_reveal_concurrency.sql
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: shared-pii-oracle-${{ github.sha }}
-          path: target/shared-pii-oracle
-      - name: Compare the restricted PostgreSQL shared-RLS reveal against Lean
+          name: differential-oracles-${{ github.sha }}
+          path: target/differential-oracles
+      - name: Compare restricted PostgreSQL shared-RLS reveal and dispatch against Lean
         run: |
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_pii_cases_file=target/shared-pii-oracle/oracle.json -f" \
+          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_pii_cases_file=target/differential-oracles/shared-pii.json -f" \
             db/tests/pgtap/joint/pii_oracle.sql
+          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_dispatch_cases_file=target/differential-oracles/dispatch.json -f" \
+            db/tests/pgtap/dispatch_oracle.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Compare the Rust shared-RLS policy and quota against Lean
+      - name: Compare Rust shared-RLS policy, quota, and dispatch against Lean
         shell: bash
         run: |
-          export STAFFMATCH_SHARED_PII_ORACLE_PATH="$PWD/target/shared-pii-oracle/oracle.json"
+          export STAFFMATCH_SHARED_PII_ORACLE_PATH="$PWD/target/differential-oracles/shared-pii.json"
           test_name=tests::lean4_shared_pii_policy_and_quota_match
           cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --list \
             | grep -Fx "$test_name: test"
           cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --nocapture
+          export STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/differential-oracles/dispatch.json"
+          test_name=tests::lean4_joint_dispatch_vectors_match
+          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --ignored --exact --list \
+            | grep -Fx "$test_name: test"
+          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --ignored --exact
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

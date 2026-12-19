@@ -363,7 +363,17 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_pii_cases_file=target/share
   db/tests/pgtap/joint/pii_oracle.sql
 ```
 
-派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。Rust と隔離 PostgreSQL 17 の制限ロールは、有期92件と無期29件の計121件を照合します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。記録の自動登録・移行は行わず、G3-1 全体の合格を示すものではありません。
+派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。通常 CI は従来の121件に加え、同じ Lean 出力の有期2,592件と無期2,592件を Rust と隔離 PostgreSQL 17 の制限ロールで照合します。31日以上の期間、二種類の抵触日、最低賃金、休息時間を組み合わせ、SQL の候補とスコア付き候補の両方から不適格な組み合わせが除外されることを確認します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。この5,184件は派遣適格性に限られ、短期派遣の全例外、実環境の HorizonDB、G3-1 全体の合格を示すものではありません。
+
+```bash
+mkdir -p target
+(cd formal && lake exe oracle-gen --dispatch) > target/dispatch-oracle.json
+STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/dispatch-oracle.json" \
+  cargo test --locked -p staff-matching-solver --lib \
+  tests::lean4_joint_dispatch_vectors_match -- --ignored --exact
+prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_dispatch_cases_file=target/dispatch-oracle.json -f' \
+  db/tests/pgtap/dispatch_oracle.sql
+```
 
 学習更新の単一軸オラクル12件で、同点や重みの上下限を含め、提案された重みと正規化スコアを照合します。デモでは、単一軸・複数軸ともに、その候補と求人のスコアが承認で上がる、要調整・見送りで下がる場合だけ重みを更新します。逆方向や同点なら重みを据え置き、所見とそのペアに対する評価補正は反映します。別の候補や求人の順位、すべての評価での厳密なスコア変化、本番・SQL の学習は保証せず、G3-1 全体は未達です。
 

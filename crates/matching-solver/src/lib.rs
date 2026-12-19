@@ -1510,9 +1510,21 @@ mod tests {
     fn lean4_oracle_labor_law_vectors_match_100_percent() {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
-        let raw = fs::read_to_string(&oracle_path).expect("lean-oracle-vectors.json must exist");
-        let oracle: LeanOracleFile = serde_json::from_str(&raw).expect("valid JSON");
+        verify_labor_oracle(oracle_path, (92, 29));
+    }
 
+    #[test]
+    #[ignore = "requires a generated Lean --dispatch oracle"]
+    fn lean4_joint_dispatch_vectors_match() {
+        let oracle_path = std::env::var_os("STAFFMATCH_DISPATCH_ORACLE_PATH")
+            .expect("set STAFFMATCH_DISPATCH_ORACLE_PATH to the Lean --dispatch output");
+        verify_labor_oracle(PathBuf::from(oracle_path), (2592, 2592));
+    }
+
+    fn verify_labor_oracle(oracle_path: PathBuf, expected_counts: (usize, usize)) {
+        let raw = fs::read_to_string(&oracle_path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", oracle_path.display()));
+        let oracle: LeanOracleFile = serde_json::from_str(&raw).expect("valid labor oracle JSON");
         assert_eq!(oracle.labor_vectors.len(), oracle.labor_vectors_count);
         let fixed_term = oracle
             .labor_vectors
@@ -1521,17 +1533,12 @@ mod tests {
             .count();
         assert_eq!(
             (fixed_term, oracle.labor_vectors_count - fixed_term),
-            (92, 29)
+            expected_counts
         );
 
-        let mut case_ids = HashSet::new();
         let mut inputs = HashSet::new();
-        for v in &oracle.labor_vectors {
-            assert!(
-                case_ids.insert(v.case_id),
-                "Duplicate labor vector ID: {}",
-                v.case_id
-            );
+        for (index, v) in oracle.labor_vectors.iter().enumerate() {
+            assert_eq!(v.case_id, index, "Labor vector IDs must be contiguous");
             assert!(
                 inputs.insert((
                     v.dispatch_end_day,

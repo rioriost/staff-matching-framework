@@ -317,6 +317,21 @@ def run (count : Nat) : IO Unit := do
 
 end BoundaryOracle
 
+private def dispatchOracle : String := Id.run do
+  let mut rows := #[]
+  -- Inclusive terms cover 31 days, New Year, leap day and the three-year boundary.
+  for endDay in [30, 31, 88, 89, 1094, 1095] do
+    let cutoffs := neighboringDays endDay ++ [endDay + 30]
+    for minWage in [900, 1163, 1500] do
+      for orgDay in cutoffs do
+        for indDay in cutoffs do
+          for indef in [false, true] do
+            for wage in [minWage - 1, minWage, minWage + 1] do
+              for rest in [10, 11, 12] do
+                rows := rows.push (laborRow rows.size ⟨endDay, orgDay, indDay, indef, wage, minWage, rest⟩)
+  let joined := String.intercalate ",\n" rows.toList
+  return s!"\{\"labor_vectors_count\": {rows.size}, \"labor_vectors\": [\n{joined}\n]}"
+
 open Lean in
 private def sharedPiiOracle : Json := Id.run do
   let mut cases := #[]
@@ -347,8 +362,9 @@ def main (args : List String) : IO Unit := do
   | [] => legacyMain false
   | ["--stdout"] => legacyMain true
   | ["--shared-pii"] => IO.println sharedPiiOracle.compress
+  | ["--dispatch"] => IO.println dispatchOracle
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch]")
