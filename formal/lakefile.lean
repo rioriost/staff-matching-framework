@@ -10,3 +10,5 @@ lean_lib «StaffMatchingSpec» where
 @[default_target]
 lean_exe «oracle-gen» where
   root := `OracleGen
+  -- Lean 4.15's bundled Mach-O linker omits a flag required by newer dyld.
+  moreLinkArgs := if System.Platform.isOSX then #["-Wl,-no_data_const"] else #[]

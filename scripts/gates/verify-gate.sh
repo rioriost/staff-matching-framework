@@ -62,6 +62,14 @@ run_g0_publication_model() {
     --out-dir="$ROOT_DIR/target/apalache" "$ROOT_DIR/spec/tla/DurableMatchingWorkflow.tla"
 }
 
+run_g0_oracle_scale() {
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "[NOT VERIFIED] G0-3 requires uv for JSON Schema validation." >&2
+    return 1
+  fi
+  uv run --no-project "$ROOT_DIR/scripts/gates/verify-g0-3.py"
+}
+
 run_g1() {
   echo "=================================================================="
   echo "[Gate G1] Bicep IaC, Governance Tags & Empirical PostgreSQL RLS/PII"
@@ -229,6 +237,7 @@ run_g6() {
 case "$GATE" in
   G0|g0) run_g0 ;;
   G0-2|g0-2) run_g0_publication_model ;;
+  G0-3|g0-3) run_g0_oracle_scale ;;
   G1|g1) run_g1 ;;
   G2|g2) run_g2 ;;
   G3|g3) run_g3 ;;
@@ -252,7 +261,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac

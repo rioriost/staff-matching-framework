@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lean Oracle Boundary Vectors",
+  "description": "Local Lean model evaluations emitted by oracle-gen --count N. This is separate from the tracked differential fixture.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "cases"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "nat": { "type": "integer", "minimum": 0 },
+    "positiveInt": { "type": "integer", "minimum": 1 },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain", "input", "expected"],
+      "properties": {
+        "domain": { "type": "string" },
+        "input": { "type": "object" },
+        "expected": { "type": "object" }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "domain": { "const": "pii_reveal" },
+            "input": { "$ref": "#/$defs/piiInput" },
+            "expected": { "$ref": "#/$defs/piiExpected" }
+          }
+        },
+        {
+          "properties": {
+            "domain": { "const": "pii_quota" },
+            "input": { "$ref": "#/$defs/quotaInput" },
+            "expected": { "$ref": "#/$defs/quotaExpected" }
+          }
+        },
+        {
+          "properties": {
+            "domain": { "const": "labor_feasibility" },
+            "input": { "$ref": "#/$defs/laborInput" },
+            "expected": { "$ref": "#/$defs/laborExpected" }
+          }
+        },
+        {
+          "properties": {
+            "domain": { "const": "normalized_feedback" },
+            "input": { "$ref": "#/$defs/feedbackInput" },
+            "expected": { "$ref": "#/$defs/feedbackExpected" }
+          }
+        },
+        {
+          "properties": {
+            "domain": { "const": "wasm_clamp" },
+            "input": { "$ref": "#/$defs/wasmInput" },
+            "expected": { "$ref": "#/$defs/wasmExpected" }
+          }
+        }
+      ]
+    },
+    "piiInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode", "principal_tenant", "principal_stamp", "resource_tenant", "resource_stamp",
+        "role", "consent", "jit_ticket", "velocity_tokens"
+      ],
+      "properties": {
+        "mode": { "enum": ["SharedPoolRls", "DeploymentStamp"] },
+        "principal_tenant": { "$ref": "#/$defs/positiveInt" },
+        "principal_stamp": { "$ref": "#/$defs/positiveInt" },
+        "resource_tenant": { "$ref": "#/$defs/positiveInt" },
+        "resource_stamp": { "$ref": "#/$defs/positiveInt" },
+        "role": { "enum": ["Operator", "BranchManager", "ComplianceOfficer", "SecurityAdmin", "Viewer"] },
+        "consent": { "type": "boolean" },
+        "jit_ticket": { "type": "boolean" },
+        "velocity_tokens": { "$ref": "#/$defs/nat" }
+      }
+    },
+    "piiExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["isolation_ok", "pii_reveal_ok"],
+      "properties": {
+        "isolation_ok": { "type": "boolean" },
+        "pii_reveal_ok": { "type": "boolean" }
+      }
+    },
+    "quotaInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["used_15m", "used_24h"],
+      "properties": {
+        "used_15m": { "$ref": "#/$defs/nat" },
+        "used_24h": { "$ref": "#/$defs/nat" }
+      }
+    },
+    "quotaExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["remaining_15m_quota"],
+      "properties": {
+        "remaining_15m_quota": { "type": ["integer", "null"], "minimum": 0, "maximum": 14 }
+      }
+    },
+    "laborInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dispatch_end_day", "org_conflict_day", "ind_conflict_day", "is_indefinite",
+        "offered_wage", "min_wage", "rest_hours"
+      ],
+      "properties": {
+        "dispatch_end_day": { "$ref": "#/$defs/nat" },
+        "org_conflict_day": { "$ref": "#/$defs/nat" },
+        "ind_conflict_day": { "$ref": "#/$defs/nat" },
+        "is_indefinite": { "type": "boolean" },
+        "offered_wage": { "$ref": "#/$defs/nat" },
+        "min_wage": { "$ref": "#/$defs/positiveInt" },
+        "rest_hours": { "$ref": "#/$defs/nat" }
+      }
+    },
+    "laborExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feasible"],
+      "properties": { "feasible": { "type": "boolean" } }
+    },
+    "weights": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": { "type": "integer", "minimum": 500, "maximum": 3000 }
+    },
+    "scoreRatio": {
+      "description": "Exact normalized score in basis points as numerator and denominator.",
+      "type": "array",
+      "minItems": 2,
+      "prefixItems": [
+        { "$ref": "#/$defs/nat" },
+        { "$ref": "#/$defs/positiveInt" }
+      ],
+      "items": false
+    },
+    "feedbackInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["axis", "verdict", "step_bp", "weights_bp", "features_bp"],
+      "properties": {
+        "axis": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "verdict": { "enum": ["ACCEPT", "MODIFY", "REJECT"] },
+        "step_bp": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "weights_bp": { "$ref": "#/$defs/weights" },
+        "features_bp": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "items": { "type": "integer", "minimum": 0, "maximum": 10000 }
+        }
+      }
+    },
+    "feedbackExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["updated_weights_bp", "previous_score_bp_ratio", "updated_score_bp_ratio", "score_direction"],
+      "properties": {
+        "updated_weights_bp": { "$ref": "#/$defs/weights" },
+        "previous_score_bp_ratio": { "$ref": "#/$defs/scoreRatio" },
+        "updated_score_bp_ratio": { "$ref": "#/$defs/scoreRatio" },
+        "score_direction": { "enum": ["lower", "equal", "higher"] }
+      }
+    },
+    "wasmInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["raw_delta_bp"],
+      "properties": {
+        "raw_delta_bp": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 }
+      }
+    },
+    "wasmExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clamped_bp"],
+      "properties": {
+        "clamped_bp": { "type": "integer", "minimum": -1500, "maximum": 1500 }
+      }
+    }
+  }
+}

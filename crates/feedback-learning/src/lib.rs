@@ -638,15 +638,45 @@ mod tests {
     #[derive(Debug, Deserialize)]
     struct LeanNormalizedFeedbackVector {
         case_id: usize,
+        #[serde(flatten)]
+        input: NormalizedFeedbackInput,
+        #[serde(flatten)]
+        expected: NormalizedFeedbackExpected,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NormalizedFeedbackInput {
         axis: usize,
         verdict: FeedbackVerdict,
         step_bp: u32,
         weights_bp: [u32; 5],
         features_bp: [u32; 5],
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NormalizedFeedbackExpected {
         updated_weights_bp: [u32; 5],
         previous_score_bp_ratio: [u32; 2],
         updated_score_bp_ratio: [u32; 2],
+        #[serde(alias = "score_direction")]
         expected_score_direction: ScoreDirection,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct BoundaryOracle {
+        schema_version: u32,
+        cases: Vec<BoundaryCase>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "domain", rename_all = "snake_case")]
+    enum BoundaryCase {
+        NormalizedFeedback {
+            input: NormalizedFeedbackInput,
+            expected: NormalizedFeedbackExpected,
+        },
+        #[serde(other)]
+        Other,
     }
 
     fn load_lean_oracle() -> LeanOracleFile {
@@ -679,93 +709,124 @@ mod tests {
 
     #[test]
     fn lean4_normalized_feedback_vectors_match_apply_operator_feedback() {
-        const EPSILON: f64 = 1e-12;
         let oracle = load_lean_oracle();
         assert_eq!(oracle.normalized_learning_vectors.len(), 12);
         for v in oracle.normalized_learning_vectors {
-            let case = v.case_id;
-            let reason = [
-                FeedbackReasonCode::SkillMismatch,
-                FeedbackReasonCode::PriorClientSuccess,
-                FeedbackReasonCode::CommuteTooFar,
-                FeedbackReasonCode::TariffGap,
-                FeedbackReasonCode::RetentionRisk,
-            ][v.axis];
-            let [skill, graph, commute, tariff, retention] =
-                v.features_bp.map(|bp| f64::from(bp) / 10_000.0);
-            let sample = ScoreBreakdown {
-                skill_similarity: skill,
-                graph_credential_fit: graph,
-                commute_ergonomics: commute,
-                tariff_margin_fit: tariff,
-                predicted_retention: retention,
-            };
-            let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
-            weights.weights_bp = v.weights_bp;
-            let mut proposed = weights.clone();
-            proposed.weights_bp[v.axis] =
-                update_weight_bp(proposed.weights_bp[v.axis], v.verdict, v.step_bp);
-            assert_eq!(proposed.weights_bp, v.updated_weights_bp, "case {case}");
-            let proposed_score = compute_personalized_score(&proposed, &sample);
-            let expected_move = matches!(
-                (v.verdict, &v.expected_score_direction),
-                (FeedbackVerdict::Accept, ScoreDirection::Higher)
-                    | (
-                        FeedbackVerdict::Modify | FeedbackVerdict::Reject,
-                        ScoreDirection::Lower
-                    )
-            );
-            let expected_applied = if expected_move {
-                v.updated_weights_bp
-            } else {
-                v.weights_bp
-            };
-            let update =
-                apply_operator_feedback(&mut weights, v.verdict, reason, v.step_bp, &sample);
-
-            assert_eq!(update.targeted_axis_index, v.axis, "case {case}");
-            assert_eq!(update.previous_weights_bp, v.weights_bp, "case {case}");
-            assert_eq!(update.updated_weights_bp, expected_applied, "case {case}");
-            assert_eq!(weights.weights_bp, expected_applied, "case {case}");
-            assert!(update.primary_weight_direction_verified, "case {case}");
-            for (actual, [num, den]) in [
-                (update.previous_score, v.previous_score_bp_ratio),
-                (proposed_score, v.updated_score_bp_ratio),
-            ] {
-                let expected = f64::from(num) / (10_000.0 * f64::from(den));
-                assert!(
-                    (actual - expected).abs() <= EPSILON,
-                    "case {case}: expected score {expected}, got {actual}"
-                );
+            verify_normalized_feedback_case(v.case_id, v.input, v.expected);
+        }
+        if let Some(path) = std::env::var_os("STAFFMATCH_FEEDBACK_ORACLE_PATH") {
+            let raw = fs::read_to_string(path).expect("read the generated boundary oracle");
+            let oracle: BoundaryOracle = serde_json::from_str(&raw).expect("valid boundary oracle");
+            assert_eq!(oracle.schema_version, 1);
+            assert_eq!(oracle.cases.len(), 10_000);
+            let mut verified = 0;
+            for (case_id, case) in oracle.cases.into_iter().enumerate() {
+                if let BoundaryCase::NormalizedFeedback { input, expected } = case {
+                    verify_normalized_feedback_case(case_id, input, expected);
+                    verified += 1;
+                }
             }
-            let delta = proposed_score - update.previous_score;
-            let direction = if delta < -EPSILON {
-                ScoreDirection::Lower
-            } else if delta > EPSILON {
-                ScoreDirection::Higher
-            } else {
-                ScoreDirection::Equal
-            };
-            assert_eq!(direction, v.expected_score_direction, "case {case}");
-            assert_eq!(
-                update.score_changed_in_verdict_direction, expected_move,
-                "case {case}"
+            assert!(
+                verified >= 5_000,
+                "only {verified} normalized feedback cases"
             );
-            assert_eq!(
-                update.weight_update_blocked_by_score_direction,
-                !expected_move && v.weights_bp != v.updated_weights_bp,
-                "case {case}"
-            );
-            assert_eq!(
-                update.updated_score,
-                if expected_move {
-                    proposed_score
-                } else {
-                    update.previous_score
-                },
-                "case {case}"
+            println!("Verified {verified} generated Lean normalized feedback cases against Rust");
+        }
+    }
+
+    fn verify_normalized_feedback_case(
+        case: usize,
+        input: NormalizedFeedbackInput,
+        expected: NormalizedFeedbackExpected,
+    ) {
+        const EPSILON: f64 = 1e-12;
+        let reason = [
+            FeedbackReasonCode::SkillMismatch,
+            FeedbackReasonCode::PriorClientSuccess,
+            FeedbackReasonCode::CommuteTooFar,
+            FeedbackReasonCode::TariffGap,
+            FeedbackReasonCode::RetentionRisk,
+        ][input.axis];
+        let [skill, graph, commute, tariff, retention] =
+            input.features_bp.map(|bp| f64::from(bp) / 10_000.0);
+        let sample = ScoreBreakdown {
+            skill_similarity: skill,
+            graph_credential_fit: graph,
+            commute_ergonomics: commute,
+            tariff_margin_fit: tariff,
+            predicted_retention: retention,
+        };
+        let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        weights.weights_bp = input.weights_bp;
+        let mut proposed = weights.clone();
+        proposed.weights_bp[input.axis] = update_weight_bp(
+            proposed.weights_bp[input.axis],
+            input.verdict,
+            input.step_bp,
+        );
+        assert_eq!(
+            proposed.weights_bp, expected.updated_weights_bp,
+            "case {case}"
+        );
+        let proposed_score = compute_personalized_score(&proposed, &sample);
+        let expected_move = matches!(
+            (input.verdict, &expected.expected_score_direction),
+            (FeedbackVerdict::Accept, ScoreDirection::Higher)
+                | (
+                    FeedbackVerdict::Modify | FeedbackVerdict::Reject,
+                    ScoreDirection::Lower
+                )
+        );
+        let expected_applied = if expected_move {
+            expected.updated_weights_bp
+        } else {
+            input.weights_bp
+        };
+        let update =
+            apply_operator_feedback(&mut weights, input.verdict, reason, input.step_bp, &sample);
+
+        assert_eq!(update.targeted_axis_index, input.axis, "case {case}");
+        assert_eq!(update.previous_weights_bp, input.weights_bp, "case {case}");
+        assert_eq!(update.updated_weights_bp, expected_applied, "case {case}");
+        assert_eq!(weights.weights_bp, expected_applied, "case {case}");
+        assert!(update.primary_weight_direction_verified, "case {case}");
+        for (actual, [num, den]) in [
+            (update.previous_score, expected.previous_score_bp_ratio),
+            (proposed_score, expected.updated_score_bp_ratio),
+        ] {
+            let expected = f64::from(num) / (10_000.0 * f64::from(den));
+            assert!(
+                (actual - expected).abs() <= EPSILON,
+                "case {case}: expected score {expected}, got {actual}"
             );
         }
+        let delta = proposed_score - update.previous_score;
+        let direction = if delta < -EPSILON {
+            ScoreDirection::Lower
+        } else if delta > EPSILON {
+            ScoreDirection::Higher
+        } else {
+            ScoreDirection::Equal
+        };
+        assert_eq!(direction, expected.expected_score_direction, "case {case}");
+        assert_eq!(
+            update.score_changed_in_verdict_direction, expected_move,
+            "case {case}"
+        );
+        assert_eq!(
+            update.weight_update_blocked_by_score_direction,
+            !expected_move && input.weights_bp != expected.updated_weights_bp,
+            "case {case}"
+        );
+        assert_eq!(
+            update.updated_score,
+            if expected_move {
+                proposed_score
+            } else {
+                update.previous_score
+            },
+            "case {case}"
+        );
     }
 
     #[test]

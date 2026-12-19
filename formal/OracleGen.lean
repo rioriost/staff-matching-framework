@@ -1,4 +1,5 @@
 import StaffMatchingSpec
+import Lean.Data.Json
 
 open StaffMatchingSpec
 
@@ -79,8 +80,8 @@ private def verdictToString : FeedbackVerdict → String
   | .modify => "MODIFY"
   | .reject => "REJECT"
 
-private def normalizedFeedbackRow (caseId axis : Nat) (verdict : FeedbackVerdict) (step : Nat)
-    (weights features : Array Nat) : String := Id.run do
+private def normalizedFeedbackResult (axis : Nat) (verdict : FeedbackVerdict) (step : Nat)
+    (weights features : Array Nat) : Array Nat × (Int × Int) × (Int × Int) × String := Id.run do
   let before := weights[axis]!
   let after := updateWeightBp before verdict step
   let feature := features[axis]!
@@ -90,13 +91,19 @@ private def normalizedFeedbackRow (caseId axis : Nat) (verdict : FeedbackVerdict
     if i != axis then
       otherWeight := otherWeight + weights[i]!
       otherWeightedFeatures := otherWeightedFeatures + weights[i]! * features[i]!
-  let (beforeNum, beforeDen) := normalizedScoreParts before feature otherWeight otherWeightedFeatures
-  let (afterNum, afterDen) := normalizedScoreParts after feature otherWeight otherWeightedFeatures
+  let beforeScore := normalizedScoreParts before feature otherWeight otherWeightedFeatures
+  let afterScore := normalizedScoreParts after feature otherWeight otherWeightedFeatures
   let direction := match compare (normalizedScoreCrossDelta before after feature otherWeight otherWeightedFeatures) 0 with
     | .lt => "lower"
     | .eq => "equal"
     | .gt => "higher"
-  return s!"    \{\"case_id\": {caseId}, \"axis\": {axis}, \"verdict\": \"{verdictToString verdict}\", \"step_bp\": {step}, \"weights_bp\": {weights.toList}, \"features_bp\": {features.toList}, \"updated_weights_bp\": {(weights.set! axis after).toList}, \"previous_score_bp_ratio\": [{beforeNum}, {beforeDen}], \"updated_score_bp_ratio\": [{afterNum}, {afterDen}], \"expected_score_direction\": \"{direction}\"}"
+  return (weights.set! axis after, beforeScore, afterScore, direction)
+
+private def normalizedFeedbackRow (caseId axis : Nat) (verdict : FeedbackVerdict) (step : Nat)
+    (weights features : Array Nat) : String :=
+  let (updated, (beforeNum, beforeDen), (afterNum, afterDen), direction) :=
+    normalizedFeedbackResult axis verdict step weights features
+  s!"    \{\"case_id\": {caseId}, \"axis\": {axis}, \"verdict\": \"{verdictToString verdict}\", \"step_bp\": {step}, \"weights_bp\": {weights.toList}, \"features_bp\": {features.toList}, \"updated_weights_bp\": {updated.toList}, \"previous_score_bp_ratio\": [{beforeNum}, {beforeDen}], \"updated_score_bp_ratio\": [{afterNum}, {afterDen}], \"expected_score_direction\": \"{direction}\"}"
 
 private def normalizedFeedbackCases : List (Nat × FeedbackVerdict × Nat × Array Nat × Array Nat) := [
   (0, .accept, 180, #[1500, 1500, 1500, 1500, 1500], #[2000, 8000, 8000, 8000, 8000]),
@@ -114,7 +121,7 @@ private def normalizedFeedbackCases : List (Nat × FeedbackVerdict × Nat × Arr
   (0, .modify, 1, #[1500, 1500, 1500, 1500, 1500], #[8500, 4500, 4500, 4500, 4500])
 ]
 
-def main (args : List String) : IO Unit := do
+private def legacyMain (stdout : Bool) : IO Unit := do
   let modes := [IsolationMode.SharedPoolRls, IsolationMode.DeploymentStamp]
   let roles := [
     TenantRole.Operator,
@@ -191,9 +198,131 @@ def main (args : List String) : IO Unit := do
   let wasmJoined := String.intercalate ",\n" wasmRows.reverse
 
   let jsonOut := s!"\{\n  \"generator\": \"Lean 4.15.0 StaffMatchingSpec OracleGen\",\n  \"theorems_verified\": [\n    \"cross_tenant_zero_leakage\",\n    \"cross_stamp_zero_leakage\",\n    \"pii_reveal_authorized\",\n    \"security_admin_cannot_reveal_pii\",\n    \"viewer_cannot_reveal_pii\",\n    \"zero_velocity_tokens_blocks_pii\",\n    \"pii_quota_allows_iff\",\n    \"labour_law_conflict_hard_constraint\",\n    \"individual_conflict_date_hard_constraint\",\n    \"minimum_wage_hard_constraint\",\n    \"feedback_monotone_shift_positive\",\n    \"feedback_monotone_shift_negative\",\n    \"normalized_single_axis_direction\",\n    \"normalized_single_axis_accept_can_lower_score\",\n    \"wasm_delta_bounded_clamp\"\n  ],\n  \"pii_vectors_count\": {caseId},\n  \"pii_quota_vectors_count\": {piiQuotaCases.length},\n  \"labor_vectors_count\": {lCaseId},\n  \"pii_vectors\": [\n{piiJoined}\n  ],\n  \"pii_quota_vectors\": [\n{piiQuotaJoined}\n  ],\n  \"labor_vectors\": [\n{laborJoined}\n  ],\n  \"learning_vectors\": [\n{learnJoined}\n  ],\n  \"normalized_learning_vectors\": [\n{normalizedJoined}\n  ],\n  \"wasm_clamp_vectors\": [\n{wasmJoined}\n  ]\n}\n"
-  match args with
-  | ["--stdout"] => IO.print jsonOut
-  | [] =>
+  if stdout then
+    IO.print jsonOut
+  else
     IO.FS.writeFile "../contracts/lean-oracle-vectors.json" jsonOut
     IO.println s!"[OK] Lean 4 Oracle generated {caseId} PII, {piiQuotaCases.length} PII quota, {lCaseId} Labor Law and {normalizedFeedbackCases.length} normalized feedback vectors -> ../contracts/lean-oracle-vectors.json"
-  | _ => throw (IO.userError "Usage: lean --run OracleGen.lean [-- --stdout]")
+
+namespace BoundaryOracle
+
+open Lean (Json toJson)
+
+private def row (domain : String) (input expected : List (String × Json)) : Json :=
+  Json.mkObj [("domain", toJson domain), ("input", Json.mkObj input), ("expected", Json.mkObj expected)]
+
+private def pii : Array Json := Id.run do
+  let mut rows := #[]
+  let resource : StaffResource := ⟨1, 10, 5001⟩
+  for mode in [IsolationMode.SharedPoolRls, .DeploymentStamp] do
+    for tenant in [1, 2] do
+      for stamp in [10, 20] do
+        for role in [TenantRole.Operator, .BranchManager, .ComplianceOfficer, .SecurityAdmin, .Viewer] do
+          for consent in [true, false] do
+            for jit in [true, false] do
+              for tokens in [0, 1, 2] do
+                let ctx : PrincipalContext := ⟨tenant, stamp, role, consent, jit, tokens⟩
+                rows := rows.push (row "pii_reveal"
+                  [("mode", toJson (modeToString mode)), ("principal_tenant", toJson tenant),
+                   ("principal_stamp", toJson stamp), ("resource_tenant", toJson resource.resourceTenantId),
+                   ("resource_stamp", toJson resource.resourceStampId), ("role", toJson (roleToString role)),
+                   ("consent", toJson consent), ("jit_ticket", toJson jit), ("velocity_tokens", toJson tokens)]
+                  [("isolation_ok", toJson (checkTenantIsolation mode ctx resource)),
+                   ("pii_reveal_ok", toJson (canRevealPii mode ctx resource))])
+  return rows
+
+private def quota : Array Json := Id.run do
+  let mut rows := #[]
+  for used15m in [0, 1, 7, 13, 14, 15, 16] do
+    for used24h in [0, 1, 14, 15, 16, 30, 58, 59, 60, 61] do
+      if used15m ≤ used24h then
+        rows := rows.push (row "pii_quota"
+          [("used_15m", toJson used15m), ("used_24h", toJson used24h)]
+          [("remaining_15m_quota", toJson (piiRevealQuotaAfter used15m used24h))])
+  return rows
+
+private def labor : Array Json := Id.run do
+  let mut rows := #[]
+  for endDay in [1, 365, 1095] do
+    for minWage in [900, 1163, 1500] do
+      for orgDay in neighboringDays endDay do
+        for indDay in neighboringDays endDay do
+          for indef in [false, true] do
+            for wage in [minWage - 1, minWage, minWage + 1] do
+              for rest in [10, 11, 12] do
+                let input : DispatchComplianceInput := ⟨endDay, orgDay, indDay, indef, wage, minWage, rest⟩
+                rows := rows.push (row "labor_feasibility"
+                  [("dispatch_end_day", toJson endDay), ("org_conflict_day", toJson orgDay),
+                   ("ind_conflict_day", toJson indDay), ("is_indefinite", toJson indef),
+                   ("offered_wage", toJson wage), ("min_wage", toJson minWage), ("rest_hours", toJson rest)]
+                  [("feasible", toJson (isLegallyFeasibleEdge input))])
+  return rows
+
+private def feedbackWeights (verdict : FeedbackVerdict) (step : Nat) : List Nat :=
+  let edge : Int := match verdict with
+    | .accept => 3000 - (step : Int)
+    | .modify => 500 + ((step / 2 : Nat) : Int)
+    | .reject => 500 + (step : Int)
+  let adjacent := ([edge - 1, edge, edge + 1].filter fun w => 500 ≤ w ∧ w ≤ 3000).map Int.toNat
+  ([500, 501, 1500, 2999, 3000] ++ adjacent).eraseDups
+
+private def rotateToAxis (axis : Nat) (xs : Array Nat) : Array Nat :=
+  xs.mapIdx fun i _ => xs[(i + xs.size - axis) % xs.size]!
+
+private def feedback : Array Json := Id.run do
+  let mut rows := #[]
+  -- Unchanged axes have weighted mean 4000 but a different arithmetic mean.
+  for feature in [4000, 3999, 4001, 0, 10000] do
+    for step in [0, 1, 2, 3, 179, 180, 181, 199, 200, 201, 2499, 2500, 2501, 4999, 5000, 5001, 4294967295] do
+      for verdict in [FeedbackVerdict.accept, .modify, .reject] do
+        for current in feedbackWeights verdict step do
+          for axis in [:5] do
+            let weights := rotateToAxis axis #[current, 500, 1000, 2000, 3000]
+            let features := rotateToAxis axis #[feature, 0, 1000, 5000, 5000]
+            let (updated, beforeScore, afterScore, direction) :=
+              normalizedFeedbackResult axis verdict step weights features
+            rows := rows.push (row "normalized_feedback"
+              [("axis", toJson axis), ("verdict", toJson (verdictToString verdict)), ("step_bp", toJson step),
+               ("weights_bp", toJson weights), ("features_bp", toJson features)]
+              [("updated_weights_bp", toJson updated), ("previous_score_bp_ratio", toJson beforeScore),
+               ("updated_score_bp_ratio", toJson afterScore), ("score_direction", toJson direction)])
+  return rows
+
+private def wasm : Array Json :=
+  let nearClamp := (List.range 11).flatMap fun offset =>
+    let magnitude : Int := 1495 + (offset : Int)
+    [-magnitude, magnitude]
+  ([0, -1, 1, -2147483648, 2147483647] ++ nearClamp).toArray.map fun delta =>
+    row "wasm_clamp" [("raw_delta_bp", toJson delta)]
+      [("clamped_bp", toJson (clampPluginDeltaBp delta))]
+
+private def takeCases (domains : Array (Array Json)) (count : Nat) : Array Json := Id.run do
+  let mut cases := Array.mkEmpty count
+  -- Round-robin until exhausted so even small prefixes exercise multiple domains.
+  for i in [:domains.foldl (fun n rows => max n rows.size) 0] do
+    for rows in domains do
+      if let some next := rows[i]? then
+        cases := cases.push next
+        if cases.size == count then
+          return cases
+  return cases
+
+def run (count : Nat) : IO Unit := do
+  let domains := #[pii, quota, labor, feedback, wasm]
+  let available := domains.foldl (fun n rows => n + rows.size) 0
+  if count == 0 || count > available then
+    throw (IO.userError s!"--count must be between 1 and {available}")
+  IO.println (Json.mkObj [("schema_version", toJson (1 : Nat)),
+                          ("cases", Json.arr (takeCases domains count))]).compress
+
+end BoundaryOracle
+
+def main (args : List String) : IO Unit := do
+  match args with
+  | [] => legacyMain false
+  | ["--stdout"] => legacyMain true
+  | ["--count", value] =>
+    match value.toNat? with
+    | some count => BoundaryOracle.run count
+    | none => throw (IO.userError "--count requires a positive decimal integer")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N]")

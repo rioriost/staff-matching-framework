@@ -109,6 +109,7 @@
             <li><strong>G0-4 (契約 Linter 完全通過):</strong> OpenAPI (<code>redocly lint</code>)、GraphQL (<code>graphql-inspector</code>)、WIT (<code>wasm-tools component wit</code>)、SQL (<code>sqlfluff</code>) の構文エラーが <strong>0件</strong> であること。</li>
           </ul>
           <p><strong>G0-2 の検証範囲:</strong> <code>scripts/gates/verify-gate.sh G0-2</code> は、単一成果物・最大3リビジョンの TLA+ モデルについて、12遷移までの安全性と遷移可能性を Apalache で検証します。検証済みかつ現行のリビジョンだけが公開可能で、旧版になった承認は棄却できます。実際の <code>pg_durable</code> の再試行・並行実行や障害復旧の検証ではありません。</p>
+          <p><strong>G0-3 の検証範囲:</strong> <code>scripts/gates/verify-gate.sh G0-3</code> は、ビルド済みの Lean から重複しない1万ケースを5秒以内に出力し、JSON Schema 適合性と再現性を確認します。労務・PII・学習・Wasm の形式モデルを評価するもので、全件の実装間照合ではありません。</p>
         </div>
       </section>
 
@@ -256,7 +257,7 @@
           <p><strong>G3-1 の検証範囲:</strong> Rust と隔離 PostgreSQL 17 は労務オラクル121件（有期92件、無期29件）を照合します。<code>db/tests/pgtap/dispatch_oracle.sql</code> は RLS が有効な制限ロールで、二種類の抵触日、最低賃金、休息時間の境界と、年越し・閏日の契約を実際の絞り込み関数に通します。無期雇用の例外は、移行 <code>016</code> の有効な確認記録がある場合の個人の抵触日に限ります。学習更新は SQL 未照合で、5,000ベクタの基準も未達です。</p>
           <p><strong>学習更新の差分検証:</strong> Lean 4 の12件で、単一軸の重み変更案と正規化スコアを照合します。承認の変更案でも 0.68 から 0.66875 へ下がる反例があります。デモは、固定した候補・求人の特徴量に対して単一軸・複数軸の変更案を再採点し、意図した方向へ変化するときだけ適用します。逆方向や同点の場合も所見とペア別の補正は反映します。すべての評価での厳密な変化や SQL の学習更新は未検証で、G3-1 全体の合格ではありません。</p>
           <p><strong>Wasm ホストの実装範囲:</strong> <code>crates/wasm-plugin-host</code> は既存の WIT 契約で採点とコンプライアンスの両方を実行する独立ホストです。燃料制限に加え、エポック割り込みで呼び出しごとの 5 ms の時間予算を確認し、期限後に成功結果を返しません。実行チェック間隔や OS のスケジューリングに依存するため、5 ms 以内の復帰は保証しません。合成コンポーネントの境界ファジングとコンパイル後の実時間計測は別に実行し、本番の採点やプラグイン公開には未接続です。</p>
-          <p><strong>Linux の参考証跡:</strong> <a href="https://github.com/rioriost/staff-matching-framework/actions/runs/50445896325">コミット <code>2a3d727</code> の検証</a>では、合成入力の ASan/LSan 100万反復でクラッシュ・リーク報告がなく、別計測の3万呼び出しは最大 0.499 ms でした。macOS の終了時リーク報告を否定するものではなく、任意のバイナリや G3-3 全体の合格を示すものでもありません。</p>
+          <p><strong>Linux の参考証跡:</strong> <a href="https://github.com/rioriost/staff-matching-framework/actions/runs/50456472377">時間制限を導入したコミット <code>c31f395</code> の検証</a>では、合成入力の ASan/LSan 100万反復でクラッシュ・リーク報告がなく、別計測の3万呼び出しは最大 1.147 ms、5 ms 超過とタイムアウトはいずれも0件でした。macOS の終了時リーク報告を否定するものではなく、任意のバイナリや G3-3 全体の合格を示すものでもありません。</p>
         </div>
       </section>
 

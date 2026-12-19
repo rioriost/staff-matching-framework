@@ -141,6 +141,8 @@ cd staff-matching-framework
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 
+`uv` がある環境で `./scripts/gates/verify-gate.sh G0-3` を実行すると、Lean がビルド後5秒以内に重複しない境界ケース1万件を生成し、[JSON Schema](./contracts/lean-oracle-boundary-vectors.schema.json) に適合することを確認します。出力は既存の差分検証用データとは別で、Rust や SQL との一致をこのゲートだけで検証するものではありません。
+
 OpenAPI の構造は `npm exec --yes --ignore-scripts --package=@redocly/cli@2.91.0 -- redocly lint --extends minimal contracts/openapi.yaml` で検証できます。デモ・計画段階の API などに警告が残っており、GraphQL・WIT・SQL を含む G0-4 全体の合格ではありません。
 
 G1 の SQL 検証は使い捨ての PostgreSQL で実行します。RLS テストでは、許可されたテナントやロールが対象のテスト行を参照・操作できることを確認してから、別テナントや許可されていないロールでの拒否を検証します。これは PostgreSQL 上の実証テストであり、実環境の HorizonDB や正式な pgTAP カバレッジの証跡とは別です。
@@ -350,6 +352,16 @@ Rust は Lean 4 の PII ポリシー1,920件と、15分・24時間の両枠を�
 派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。Rust と隔離 PostgreSQL 17 の制限ロールは、有期92件と無期29件の計121件を照合します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。記録の自動登録・移行は行わず、G3-1 全体の合格を示すものではありません。
 
 学習更新の単一軸オラクル12件で、同点や重みの上下限を含め、提案された重みと正規化スコアを照合します。デモでは、単一軸・複数軸ともに、その候補と求人のスコアが承認で上がる、要調整・見送りで下がる場合だけ重みを更新します。逆方向や同点なら重みを据え置き、所見とそのペアに対する評価補正は反映します。別の候補や求人の順位、すべての評価での厳密なスコア変化、本番・SQL の学習は保証せず、G3-1 全体は未達です。
+
+G0-3 の出力に含まれる単一軸の学習ケース7,979件も、次のコマンドで Rust と照合できます。SQL や自由記述の照合は含みません。
+
+```bash
+mkdir -p target
+(cd formal && lake exe oracle-gen --count 10000) > target/lean-boundary-oracle.json
+STAFFMATCH_FEEDBACK_ORACLE_PATH="$PWD/target/lean-boundary-oracle.json" \
+  cargo test --locked -p staff-matching-feedback-learning \
+  lean4_normalized_feedback_vectors_match_apply_operator_feedback -- --nocapture
+```
 
 開示 RPC は合成データの検証用です。本番の DB ロールに実行権限を付与せず、本番 API にも開示を公開しません。本番 API は、DB ロールが `pii_vault` スキーマの `USAGE` または `CREATE` を持つ場合、準備確認と DB を使うリクエストを拒否します。実データの同意・JIT 発行、認証付き復号、応答前の監査コミット、実環境の HorizonDB は未検証です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
 
