@@ -110,7 +110,7 @@ jobs:
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pool_and_pii_behavior_test.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Exercise the production router against TLS PostgreSQL as the restricted role
+      - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -136,9 +136,24 @@ jobs:
             sleep 1
           done
           test "$(psql "$TEST_DATABASE_URL" -Atc 'SHOW ssl')" = on
-          runtime_password="$(openssl rand -hex 24)"
-          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
           export HORIZONDB_CA_CERT="$tls_dir/ca.crt"
+          runtime_password="$(openssl rand -hex 24)"
+
+          pre_011_db_url="${TEST_DATABASE_URL%/*}/staffmatch_ci_pre_011"
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE staffmatch_ci_pre_011'
+          for f in db/migrations/00[1-9]_*.sql db/migrations/010_*.sql db/seeds/*.sql; do
+            echo "Applying $f to the pre-011 database ..."
+            psql "$pre_011_db_url" -v ON_ERROR_STOP=1 -q -f "$f"
+          done
+          psql "$pre_011_db_url" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
+          STAFFMATCH_TEST_DB_PRE_011_URL="host=localhost port=5432 dbname=staffmatch_ci_pre_011 user=staffmatch_runtime password=$runtime_password sslmode=require" \
+            cargo test --locked -p staff-matching-api-bff --lib tests::pre_011_schema_is_unavailable -- --ignored --exact
+
+          # Drop the cluster-wide fixture roles only after removing their grants with the pre-011 database.
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c 'DROP DATABASE staffmatch_ci_pre_011' \
+            -c 'DROP ROLE staffmatch_runtime, staffmatch_runtime_missing_grant'
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -v "runtime_password=$runtime_password" -f db/tests/production_api_fixture.sql
           export STAFFMATCH_TEST_DB_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_MISSING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_missing_grant password=$runtime_password sslmode=require"
           cargo test --locked -p staff-matching-api-bff production_ -- --ignored
