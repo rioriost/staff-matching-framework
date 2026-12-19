@@ -1591,6 +1591,65 @@ mod tests {
     }
 
     #[test]
+    fn forklift_bonus_requires_the_related_job_and_reported_training() {
+        let (staff, it_job) = matching_fixture("tenant");
+        let forklift_job = JobRequisition {
+            isco_code: "ISCO-8344".into(),
+            ..it_job.clone()
+        };
+        let mut unverified_training = staff.clone();
+        unverified_training.qualifications = vec!["フォークリフト運転技能講習修了".into()];
+        let mut incomplete_training = staff.clone();
+        incomplete_training.qualifications = vec!["フォークリフト運転技能講習修了予定".into()];
+        let sandbox = WasmPluginSandbox::new();
+        let evaluate = |staff, job| {
+            sandbox.evaluate_plugin("manufacturing-forklift-safety", staff, job, None, false)
+        };
+
+        for (staff, job) in [
+            (&staff, &forklift_job),
+            (&incomplete_training, &forklift_job),
+            (&unverified_training, &it_job),
+        ] {
+            let receipt = evaluate(staff, job);
+            assert_eq!(receipt.clamped_delta_bp, 0);
+            assert!(receipt.badge_label_ja.is_none());
+        }
+        let receipt = evaluate(&unverified_training, &forklift_job);
+        assert_eq!(receipt.clamped_delta_bp, 450);
+        assert!(receipt.badge_label_ja.is_some());
+        assert!(receipt.audit_reason_ja.contains("記載"));
+        assert!(!receipt.audit_reason_ja.contains("確認"));
+    }
+
+    #[test]
+    fn wasm_demo_distinguishes_a_zero_result_from_no_result() {
+        let (staff, job) = matching_fixture("tenant");
+        let sandbox = WasmPluginSandbox::new();
+        let name = "it-cloud-cert-accelerator";
+        let zero = sandbox.evaluate_plugin(name, &staff, &job, Some(0), false);
+        assert_eq!(serde_json::to_value(&zero).unwrap()["raw_delta_bp"], 0);
+        assert!(!zero.trapped_or_timed_out);
+
+        let timeout = sandbox.evaluate_plugin(name, &staff, &job, Some(0), true);
+        assert_eq!(
+            serde_json::to_value(&timeout).unwrap()["raw_delta_bp"],
+            serde_json::Value::Null
+        );
+        assert!(timeout.trapped_or_timed_out);
+        assert_eq!(timeout.clamped_delta_bp, 0);
+        assert_eq!(timeout.fuel_consumed, timeout.fuel_budget);
+
+        let unregistered = sandbox.evaluate_plugin("unregistered", &staff, &job, None, false);
+        assert!(
+            serde_json::to_value(&unregistered).unwrap()["raw_delta_bp"].is_null(),
+            "a module that did not execute cannot return a score"
+        );
+        assert!(!unregistered.trapped_or_timed_out);
+        assert_eq!(unregistered.fuel_consumed, 0);
+    }
+
+    #[test]
     fn labor_and_job_exclusions_agree_between_candidate_display_and_allocation() {
         type CaseChange = fn(&mut StaffProfile, &mut JobRequisition);
         let cases: [(CaseChange, &str); 7] = [

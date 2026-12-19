@@ -56,6 +56,9 @@ const requiredIds = [
   "new-tenant-mode",
   "tenant-stack-output",
   "wasm-sim-result",
+  "wasm-plugin-select",
+  "wasm-raw-delta",
+  "wasm-sim-trap",
   "master-data-summary",
   "global-mcmf-banner",
   "horizondb-core-status",
@@ -2027,6 +2030,44 @@ await withApi({
     await demoToggle._on_change({ target: { checked: false } });
     assert.match(html("job-list-sidebar"), /募集枠なし/);
     assert.match(html("selected-job-detail"), /募集枠: 0名/);
+  });
+}
+
+{
+  let unavailable = false;
+  await withApi({
+    "POST /api/v1/plugins/simulate": (_url, options) => {
+      const request = JSON.parse(options.body);
+      assert.equal(request.raw_delta_override_bp, 0);
+      if (unavailable) return reply(503, { error: "SIMULATION_UNAVAILABLE" });
+      const trapped = request.simulate_fuel_exhaustion;
+      return reply(200, {
+        plugin_name: request.plugin_name, raw_delta_bp: trapped ? null : 0,
+        clamped_delta_bp: 0, clamped_delta_score: 0,
+        fuel_consumed: trapped ? 50_000 : 5, fuel_budget: 50_000,
+        trapped_or_timed_out: trapped, audit_reason_ja: trapped ? "燃料上限に到達" : "実行完了",
+      });
+    },
+  }, async () => {
+    const output = ui("wasm-sim-result");
+    const run = () => ui("btn-sim-wasm").click();
+    await demoToggle._on_change({ target: { checked: true } });
+    ui("wasm-plugin-select").value = "it-cloud-cert-accelerator";
+    ui("wasm-raw-delta").value = "0";
+    ui("wasm-sim-trap").checked = false;
+    await run();
+    assert.match(output.innerHTML, /生出力:<\/strong> 0 bp/);
+    assert.doesNotMatch(output.innerHTML, /undefined|SHA-256/);
+
+    ui("wasm-sim-trap").checked = true;
+    await run();
+    assert.match(output.innerHTML, /実行中断（生出力なし）/);
+    assert.match(output.innerHTML, /燃料上限に到達/);
+    assert.doesNotMatch(output.innerHTML, /null bp/);
+
+    unavailable = true;
+    await run();
+    assert.match(output.textContent, /Wasm シミュレーションエラー:.*SIMULATION_UNAVAILABLE/);
   });
 }
 

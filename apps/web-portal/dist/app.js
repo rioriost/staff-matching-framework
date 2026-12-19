@@ -2759,22 +2759,40 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btn-sim-wasm").addEventListener("click", async () => {
     const pluginName = document.getElementById("wasm-plugin-select").value;
-    const rawDelta = parseInt(document.getElementById("wasm-raw-delta").value || "0", 10);
+    const rawDelta = Number(document.getElementById("wasm-raw-delta").value || "0");
     const simTrap = document.getElementById("wasm-sim-trap").checked;
-    const res = await apiFetch("/api/v1/plugins/simulate", {
-      method: "POST",
-      body: JSON.stringify({
-        plugin_name: pluginName,
-        raw_delta_override_bp: rawDelta,
-        simulate_fuel_exhaustion: simTrap,
-      }),
-    });
-    const r = res.data;
-    document.getElementById("wasm-sim-result").innerHTML = `
-      <div><strong>プラグイン:</strong> <code>${r.plugin_name}</code> | 燃料消費: ${r.fuel_consumed} / ${r.fuel_budget} instructions (Wasm Binary: ${r.wasm_binary_size_bytes} bytes, SHA-256: <code>${(r.wasm_bytecode_sha256 || "").slice(0, 16)}...</code>)</div>
-      <div><strong>生出力:</strong> ${r.raw_delta_bp} bp → <strong>Lean 4 クランプ後 (INV-WASM-05):</strong> <b style="color:#047857">${r.clamped_delta_bp} bp (${r.clamped_delta_score >= 0 ? "+" : ""}${r.clamped_delta_score.toFixed(3)})</b></div>
-      <div><strong>監査説明:</strong> ${r.audit_reason_ja}</div>
-    `;
+    const output = document.getElementById("wasm-sim-result");
+    try {
+      if (!Number.isInteger(rawDelta) || rawDelta < -2147483648 || rawDelta > 2147483647) {
+        throw new Error("補正値には32ビット整数を指定してください");
+      }
+      const { status, data: r } = await apiFetch("/api/v1/plugins/simulate", {
+        method: "POST",
+        body: JSON.stringify({
+          plugin_name: pluginName,
+          raw_delta_override_bp: rawDelta,
+          simulate_fuel_exhaustion: simTrap,
+        }),
+      });
+      if (status !== 200) throw new Error(r?.error || status);
+      if (r?.plugin_name !== pluginName || (r.raw_delta_bp !== null && !Number.isInteger(r.raw_delta_bp))
+          || !Number.isFinite(r.clamped_delta_score) || !Number.isInteger(r.clamped_delta_bp)
+          || !Number.isInteger(r.fuel_consumed) || !Number.isInteger(r.fuel_budget)
+          || typeof r.trapped_or_timed_out !== "boolean" || typeof r.audit_reason_ja !== "string"
+          || (r.trapped_or_timed_out && r.raw_delta_bp !== null)) {
+        throw new Error("実行結果の応答形式が不正です");
+      }
+      const raw = r.raw_delta_bp === null
+        ? (r.trapped_or_timed_out ? "実行中断（生出力なし）" : "実行結果なし")
+        : `${r.raw_delta_bp} bp`;
+      output.innerHTML = `
+        <div><strong>プラグイン:</strong> <code>${escapeHtml(r.plugin_name)}</code> | 燃料消費: ${r.fuel_consumed} / ${r.fuel_budget} instructions</div>
+        <div><strong>生出力:</strong> ${raw} → <strong>適用補正 (INV-WASM-05):</strong> <b style="color:#047857">${r.clamped_delta_bp} bp (${r.clamped_delta_score >= 0 ? "+" : ""}${r.clamped_delta_score.toFixed(3)})</b></div>
+        <div><strong>監査説明:</strong> ${escapeHtml(r.audit_reason_ja)}</div>
+      `;
+    } catch (err) {
+      output.textContent = `Wasm シミュレーションエラー: ${err.message || err}`;
+    }
   });
 
   const { tenantViewSeq } = state;

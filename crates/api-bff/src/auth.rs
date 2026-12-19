@@ -292,7 +292,10 @@ pub fn authenticate_request(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(auth_hdr) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+    if let Some(auth_hdr) = headers.get("authorization") {
+        let auth_hdr = auth_hdr
+            .to_str()
+            .map_err(|_| AuthError::MalformedBearerToken)?;
         let token = auth_hdr
             .strip_prefix("Bearer ")
             .or_else(|| auth_hdr.strip_prefix("bearer "))
@@ -391,6 +394,213 @@ pub fn authenticate_request(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn execution_mode_environment_defaults_to_production_and_validates_values() {
+        use std::{ffi::OsStr, process::Command};
+
+        const CHILD: &str = "STAFFMATCH_EXECUTION_MODE_TEST_CHILD";
+        const MODE: &str = "STAFFMATCH_EXECUTION_MODE";
+        if std::env::var_os(CHILD).is_some() {
+            match ExecutionMode::from_env() {
+                Ok(mode) => println!("selected mode: {mode:?}"),
+                Err(err) => println!("configuration error: {err}"),
+            }
+            return;
+        }
+
+        // Isolate the environment from other tests running in parallel.
+        let check = |value: Option<&OsStr>, expected: &str| {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "auth::tests::execution_mode_environment_defaults_to_production_and_validates_values",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove(MODE);
+            if let Some(value) = value {
+                child.env(MODE, value);
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.lines().any(|line| line.starts_with(expected)),
+                "{value:?}: expected {expected:?}, got {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        for (value, expected) in [
+            (None, "selected mode: Production"),
+            (Some("production"), "selected mode: Production"),
+            (Some(" PrOd "), "selected mode: Production"),
+            (Some("strict"), "selected mode: Production"),
+            (Some(" DeMo "), "selected mode: Demo"),
+            (
+                Some(""),
+                "configuration error: STAFFMATCH_EXECUTION_MODE must be production or demo",
+            ),
+            (
+                Some("development"),
+                "configuration error: STAFFMATCH_EXECUTION_MODE must be production or demo",
+            ),
+        ] {
+            check(value.map(OsStr::new), expected);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            check(
+                Some(OsStr::from_bytes(b"\xff")),
+                "configuration error: Invalid STAFFMATCH_EXECUTION_MODE:",
+            );
+        }
+    }
+
+    #[test]
+    fn request_mode_can_require_bearer_but_cannot_enable_demo_auth_in_production() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-operator-id", HeaderValue::from_static("demo-actor"));
+        headers.insert("x-tenant-id", HeaderValue::from_static("demo-tenant"));
+        let authenticate = |mode, headers: &HeaderMap| {
+            authenticate_request(headers, Some("demo-tenant"), mode, DEFAULT_DEV_AUTH_SECRET)
+        };
+
+        headers.insert("x-execution-mode", HeaderValue::from_static("demo"));
+        let demo = authenticate(ExecutionMode::Demo, &headers).unwrap();
+        assert_eq!(demo.auth_source, AuthSource::DemoHeaderContext);
+        assert_eq!(demo.principal_id, "demo-actor");
+        assert_eq!(demo.tenant_id, "demo-tenant");
+        assert_eq!(
+            authenticate(ExecutionMode::Production, &headers),
+            Err(AuthError::MissingBearerToken)
+        );
+
+        for strict in ["  PrOdUcTiOn  ", "STRICT"] {
+            headers.insert("x-execution-mode", HeaderValue::from_static(strict));
+            assert_eq!(
+                authenticate(ExecutionMode::Demo, &headers),
+                Err(AuthError::MissingBearerToken),
+                "{strict}"
+            );
+        }
+    }
+
+    #[test]
+    fn bearer_binds_demo_identity_and_validates_context_headers() {
+        let token = issue_signed_principal_token(
+            DEFAULT_DEV_AUTH_SECRET,
+            "signed-actor",
+            "signed-tenant",
+            "signed-stamp",
+            AppRole::BranchManager,
+            u64::MAX / 2,
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("bearer {token}")).unwrap(),
+        );
+        headers.insert("x-tenant-id", HeaderValue::from_static(" signed-tenant "));
+        headers.insert("x-operator-role", HeaderValue::from_static("BranchManager"));
+        headers.insert("x-operator-id", HeaderValue::from_static("demo-actor"));
+        headers.insert("x-stamp-id", HeaderValue::from_static("demo-stamp"));
+        let authenticate = |headers: &HeaderMap| {
+            authenticate_request(
+                headers,
+                Some(" All "),
+                ExecutionMode::Demo,
+                DEFAULT_DEV_AUTH_SECRET,
+            )
+        };
+        assert_eq!(
+            authenticate(&headers),
+            Ok(AuthenticatedPrincipal {
+                principal_id: "signed-actor".into(),
+                tenant_id: "signed-tenant".into(),
+                stamp_id: "signed-stamp".into(),
+                role: AppRole::BranchManager,
+                auth_source: AuthSource::SignedBearerToken,
+            })
+        );
+
+        headers.insert("x-tenant-id", HeaderValue::from_static("other-tenant"));
+        assert_eq!(
+            authenticate(&headers),
+            Err(AuthError::CrossTenantSpoofingAttempt {
+                principal_tenant: "signed-tenant".into(),
+                requested_tenant: "other-tenant".into(),
+            })
+        );
+        headers.remove("x-tenant-id");
+        headers.insert("x-operator-role", HeaderValue::from_static("UnknownRole"));
+        assert_eq!(
+            authenticate(&headers),
+            Err(AuthError::InvalidRoleClaim("UnknownRole".into()))
+        );
+    }
+
+    #[test]
+    fn invalid_credentials_do_not_fall_back_to_demo_headers() {
+        let secret = "test-only signing key long enough to exercise HMAC with a key above the SHA-256 block size";
+        let header = |credentials: &str| HeaderValue::from_str(credentials).unwrap();
+        let signed = |payload: &str| {
+            header(&format!(
+                "Bearer {payload}|{}",
+                compute_hmac_sha256_hex(secret, payload)
+            ))
+        };
+        let unauthorized = StatusCode::UNAUTHORIZED;
+        let malformed = "AUTH_MALFORMED_BEARER_TOKEN";
+        let mut headers = HeaderMap::new();
+        headers.insert("x-tenant-id", HeaderValue::from_static("demo-tenant"));
+        for (credentials, status, code) in [
+            (header("Basic placeholder"), unauthorized, malformed),
+            (header("Bearer incomplete"), unauthorized, malformed),
+            (
+                signed("v2|actor|demo-tenant|stamp|Operator|4102444800"),
+                unauthorized,
+                malformed,
+            ),
+            (
+                signed("v1|actor|demo-tenant|stamp|Operator|invalid"),
+                unauthorized,
+                malformed,
+            ),
+            (
+                signed("v1|actor|demo-tenant||Operator|4102444800"),
+                unauthorized,
+                malformed,
+            ),
+            (
+                header("Bearer v1|actor|demo-tenant|stamp|Operator|4102444800|00"),
+                unauthorized,
+                "AUTH_INVALID_SIGNATURE",
+            ),
+            (
+                signed("v1|actor|demo-tenant|stamp|Operator|1"),
+                unauthorized,
+                "AUTH_EXPIRED_TOKEN",
+            ),
+            (
+                signed("v1|actor|demo-tenant|stamp|UnknownRole|4102444800"),
+                StatusCode::FORBIDDEN,
+                "AUTH_INVALID_ROLE_CLAIM",
+            ),
+            (
+                HeaderValue::from_bytes(b"\xff").unwrap(),
+                unauthorized,
+                malformed,
+            ),
+        ] {
+            headers.insert("authorization", credentials);
+            let err =
+                authenticate_request(&headers, None, ExecutionMode::Demo, secret).unwrap_err();
+            assert_eq!(err.code_str(), code);
+            assert_eq!(err.status_code(), status);
+        }
+    }
 
     #[test]
     fn production_mode_rejects_unauthenticated_header_spoofing() {

@@ -14,11 +14,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(8080);
-
     let mode = ExecutionMode::from_env()?;
     if std::env::args().any(|arg| arg == "--migrate-only") {
         let report = HorizonDbRepository::from_env().run_migrations(mode).await?;
@@ -31,6 +26,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let port = match std::env::var("PORT") {
+        Ok(value) => value
+            .parse::<u16>()
+            .map_err(|_| "PORT must be a valid TCP port")?,
+        Err(std::env::VarError::NotPresent) => 8080,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("PORT must be a valid TCP port".into());
+        }
+    };
     let state = match mode {
         ExecutionMode::Demo => AppState::new_seeded(),
         ExecutionMode::Production => AppState::new_production(
@@ -41,12 +45,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = build_app(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         "Staff Matching SaaS Headless BFF listening on http://{}",
-        addr
+        listener.local_addr()?
     );
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

@@ -49,7 +49,7 @@
 7. **Headless API 分離・マルチデバイス UI（デモモード ON/OFF 切替）・Wasm プラグイン拡張**
    - OpenAPI 3.1 準拠の Headless BFF（`/api/v1/*`）により、Web ポータルだけでなくタブレット・スマートフォン・テナント専用ネイティブアプリへの差し替えが容易。
    - Web UI 最上部に **「デモモード ON / OFF」トグル** を備え、アーキテクチャ解説付きのデモ表示（ON）と、実務オペレーターが必要とする情報だけに絞ったクリーンな業務画面（OFF）をワンクリックで切り替え可能。求人一覧・候補人材一覧ともに **10 / 20 / 50 件ページング** に対応。
-   - テナント固有の加点・減点ロジックは **WASI 0.2 WebAssembly（Wasm）プラグイン** としてサンドボックス実行（ホストメモリ・ネットワーク遮断、燃料上限、$\pm 1500\text{bp}$ クランプ保証）。
+   - デモでは、インポートを許可しない限定的な **WebAssembly（Wasm）インタープリター**で組み込みのスコア補正を実行し、燃料・メモリ宣言・補正幅に上限を適用します。
 8. **日本の人材派遣業務に必要な初期マスタ・3 者間契約・債権債務モデルの標準同梱**
    - 都道府県・市区町村・主要駅（PostGIS 座標付）、職種分類（ISCO-08 / 厚生労働省編職業分類）、労基法・派遣法パラメータ、3 者間契約（労働者派遣基本契約・派遣法第 26 条個別契約 16 項目・第 34 条就業条件明示書）、タイムシート連動の売掛金（AR）/ 買掛金（AP）台帳スキーマと初期シードを標準同梱。
 
@@ -217,6 +217,8 @@ azd env get-value SERVICE_API_BFF_URI
 
 既定は `production` です。専用の 32 バイト以上の `BFF_AUTH_SECRET` と、非管理者・`NOBYPASSRLS` の実行用ロールで `sslmode=require` を使う `HORIZONDB_URL` をシークレット経由で注入します。TLS はサーバー証明書とホスト名を検証します。マイグレーションは起動時に行わず、別の管理者資格情報で実行します。本番にはデモシードを投入しないでください。
 
+HTTP の `PORT` は未指定の場合のみ `8080` です。不正な値やバインドの失敗は起動エラーになり、待ち受け開始はバインド成功後に記録します。
+
 ```bash
 export PGHOST="<your-horizondb-cluster>.japaneast.horizondb.postgres.database.azure.com"
 export PGUSER="hdbadmin"
@@ -322,7 +324,8 @@ TLS 統合テストも計測するには、通常 CI と同じ `db/tests/product
 
 - **Wasm プラグインによるスコアリング拡張**:
   - [`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の WIT インターフェース（`staff-matching:plugin/scoring-hook@0.1.0`）に準拠して Rust / Go / TinyGo 等で `.wasm` コンポーネントをビルドし、テナントごとに登録できます。
-  - ホスト側（[`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs)）が WASI 0.2 サンドボックス内で燃料制限（Fuel Limit）とスコア補正幅クランプ（`[-1500bp, +1500bp]`）を強制するため、プラグインの暴走や不当なスコア改ざんは発生しません。
+  - 現実装（[`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs)）は組み込みモジュールのデモ専用で、WASI 0.2 Component Model ランタイムや本番の外部プラグイン実行基盤ではありません。スコア補正幅を `[-1500bp, +1500bp]` に制限します。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
+  - `POST /api/v1/plugins/simulate` の `raw_delta_bp` は結果がない場合（未登録または実行中断）に `null` です。実際の `0 bp` 出力や、実行中断時に適用される `0 bp` の補正とは区別します。
 - **Headless API によるフロントエンドの差し替え**:
   - [`contracts/openapi.yaml`](./contracts/openapi.yaml) に全エンドポイント仕様が定義されています。標準同梱の Web アプリ（[`apps/web-portal/dist/`](./apps/web-portal/dist/)）をそのまま利用することも、タブレット専用 UI やモバイルアプリを別フロントエンドとして接続することも可能です。
 

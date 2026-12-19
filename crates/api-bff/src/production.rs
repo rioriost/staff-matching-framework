@@ -472,3 +472,150 @@ async fn load_allocation_graph(
         edges,
     })
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::{auth::issue_signed_principal_token, build_app, HorizonDbRepository};
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    const SECRET: &str = "test-only-production-router-signing-key";
+    const TENANT: &str = "11111111-1111-1111-1111-111111111111";
+    const ACTOR: &str = "00000000-0000-0000-0000-000000000001";
+    const ALLOCATION: &str = "/api/v1/matching/global-mcmf";
+
+    fn app_without_database() -> Router {
+        let repo = HorizonDbRepository::with_connection_config(None, "require");
+        build_app(AppState::new_production(repo, SECRET).unwrap())
+    }
+
+    fn bearer(role: AppRole) -> String {
+        let token =
+            issue_signed_principal_token(SECRET, ACTOR, TENANT, "shared", role, u64::MAX / 2);
+        format!("Bearer {token}")
+    }
+
+    async fn error_response(app: &Router, request: Request<Body>, expected: StatusCode) -> Value {
+        let path = request.uri().clone();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        assert!(!response.headers().contains_key(RETRY_AFTER), "{path}");
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            status,
+            expected,
+            "{path}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn staff_directory_distinguishes_role_denial_from_database_failure() {
+        let app = app_without_database();
+        for (role, expected, code) in [
+            (None, StatusCode::UNAUTHORIZED, "AUTH_MISSING_BEARER_TOKEN"),
+            (
+                Some(AppRole::FabricAnalyticsReader),
+                StatusCode::FORBIDDEN,
+                "AUTH_INSUFFICIENT_ROLE",
+            ),
+            (
+                Some(AppRole::BranchManager),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DATABASE_UNAVAILABLE",
+            ),
+        ] {
+            let mut request = Request::get("/api/v1/staff?limit=10&offset=3");
+            if let Some(role) = role {
+                request = request.header("authorization", bearer(role));
+            }
+            let response =
+                error_response(&app, request.body(Body::empty()).unwrap(), expected).await;
+            assert_eq!(response["error"], code);
+            if expected == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(response, json!({"error": "DATABASE_UNAVAILABLE"}));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn allocation_enforces_signed_scope_and_releases_its_slot_after_database_error() {
+        let app = app_without_database();
+        let post = |role, payload: Value| {
+            Request::post(ALLOCATION)
+                .header("authorization", bearer(role))
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap()
+        };
+
+        let other_tenant = json!({"tenant_id": "22222222-2222-2222-2222-222222222222"});
+        let response = error_response(
+            &app,
+            post(AppRole::BranchManager, other_tenant),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert_eq!(response["error"], "AUTH_CROSS_TENANT_SPOOFING_DENIED");
+
+        let scope = json!({"tenant_id": TENANT, "operator_id": ACTOR});
+        let response = error_response(
+            &app,
+            post(AppRole::SecurityAdmin, scope.clone()),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert_eq!(response, json!({"error": "TENANT_MEMBERSHIP_REQUIRED"}));
+
+        for _ in 0..2 {
+            let response = error_response(
+                &app,
+                post(AppRole::BranchManager, scope.clone()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            )
+            .await;
+            assert_eq!(response, json!({"error": "DATABASE_UNAVAILABLE"}));
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_requests_reject_malformed_paging_path_and_delta_before_database_access() {
+        let app = app_without_database();
+        let token = bearer(AppRole::Operator);
+        for (request, status) in [
+            (
+                Request::get("/api/v1/jobs?offset=invalid")
+                    .body(Body::empty())
+                    .unwrap(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                Request::get("/api/v1/staff/not-a-uuid")
+                    .body(Body::empty())
+                    .unwrap(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                Request::post(ALLOCATION)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"delta_job_id":"not-a-uuid"}"#))
+                    .unwrap(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let mut request = request;
+            let path = request.uri().clone();
+            request
+                .headers_mut()
+                .insert("authorization", token.parse().unwrap());
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{path}");
+        }
+    }
+}

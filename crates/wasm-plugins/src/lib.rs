@@ -30,7 +30,8 @@ pub struct TenantPluginDescriptor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginExecutionReceipt {
     pub plugin_name: String,
-    pub raw_delta_bp: i32,
+    /// `None` when no Wasm result was returned, even if the applied fallback is zero.
+    pub raw_delta_bp: Option<i32>,
     pub clamped_delta_bp: i32,
     pub clamped_delta_score: f64,
     pub fuel_consumed: u64,
@@ -50,6 +51,44 @@ pub enum WasmVmError {
     OutOfFuel { consumed: u64 },
     StackUnderflow,
     TrapUnreachable,
+}
+
+impl PluginExecutionReceipt {
+    fn from_execution(
+        plugin_name: &str,
+        result: Result<(i32, u64), WasmVmError>,
+        fuel_budget: u64,
+        badge: Option<String>,
+        reason: String,
+    ) -> Self {
+        let (raw_delta_bp, fuel_consumed, badge_label_ja, audit_reason_ja) = match result {
+            Ok((raw, fuel)) => (Some(raw), fuel, badge, reason),
+            Err(WasmVmError::OutOfFuel { consumed }) => (
+                None,
+                consumed,
+                Some("Wasm Fuel上限超過 (0.0)".into()),
+                "Wasm燃料上限に到達したため実行を中断し、基本スコアを維持".into(),
+            ),
+            Err(error) => (
+                None,
+                0,
+                Some("Wasm Trap発生 (0.0)".into()),
+                format!("Wasm実行時エラー ({error:?}) により基本スコアを維持"),
+            ),
+        };
+        let clamped_delta_bp = raw_delta_bp.map_or(0, clamp_plugin_delta_bp);
+        Self {
+            plugin_name: plugin_name.to_owned(),
+            raw_delta_bp,
+            clamped_delta_bp,
+            clamped_delta_score: f64::from(clamped_delta_bp) / 10_000.0,
+            fuel_consumed,
+            fuel_budget,
+            trapped_or_timed_out: raw_delta_bp.is_none(),
+            badge_label_ja,
+            audit_reason_ja,
+        }
+    }
 }
 
 /// Decodes an unsigned LEB128 integer from a WebAssembly binary stream.
@@ -510,9 +549,8 @@ struct CompiledPluginEntry {
     wasm_binary: Vec<u8>,
 }
 
-/// Wasm Component Model (`staffmatch:extensibility@1.0.0`) sandbox host.
-/// Enforces deterministic fuel accounting on real `\0asm` WebAssembly bytecode,
-/// zero WASI ambient capabilities, 16 MiB memory limits, and hard `[-0.15, +0.15]` score delta clamping (`INV-WASM-05`).
+/// Demo host for built-in, import-free WebAssembly scoring modules.
+/// Uses a limited MVP interpreter, not a WASI 0.2 Component Model runtime.
 #[derive(Debug, Clone)]
 pub struct WasmPluginSandbox {
     registered: Vec<TenantPluginDescriptor>,
@@ -554,21 +592,21 @@ impl WasmPluginSandbox {
                 "1.2.0",
                 950,
                 150,
-                "Azure/AWS高度認定資格およびRust/Kubernetes実務経験に対するテナント固有加点プラグイン (.wasm バイナリ実行)",
+                "資格欄のAzure・Architect・Rust記載とIT職種に基づくデモ補正 (.wasm バイナリ実行)",
             ),
             build_entry(
                 "nursing-night-shift-bonus",
                 "1.1.0",
                 1200,
                 0,
-                "医療・介護派遣向け夜勤専従・救急対応資格および通勤30分圏内ボーナス評価プラグイン (.wasm バイナリ実行)",
+                "資格欄の看護・救急関連記載と看護職種に基づくデモ加点 (.wasm バイナリ実行)",
             ),
             build_entry(
                 "manufacturing-forklift-safety",
-                "1.0.4",
+                "1.0.5",
                 450,
-                450,
-                "製造・物流派遣向けフォークリフト運転技能講習・無事故履歴評価プラグイン (.wasm バイナリ実行)",
+                0,
+                "フォークリフト職種と資格欄の技能講習修了記載に基づくデモ加点 (.wasm バイナリ実行)",
             ),
         ];
 
@@ -602,56 +640,39 @@ impl WasmPluginSandbox {
     ) -> PluginExecutionReceipt {
         if simulate_fuel_exhaustion {
             let runaway_wasm = build_infinite_loop_wasm();
-            let err = execute_wasm_scoring_module(
+            let result = execute_wasm_scoring_module(
                 &runaway_wasm,
                 [1, 1, 0],
                 DEFAULT_FUEL_BUDGET,
                 DEFAULT_MEMORY_LIMIT_MB,
             );
-            let consumed = match err {
-                Err(WasmVmError::OutOfFuel { consumed }) => consumed,
-                _ => DEFAULT_FUEL_BUDGET,
-            };
-            return PluginExecutionReceipt {
-                plugin_name: plugin_name.to_string(),
-                raw_delta_bp: 9999,
-                clamped_delta_bp: 0,
-                clamped_delta_score: 0.0,
-                fuel_consumed: consumed,
-                fuel_budget: DEFAULT_FUEL_BUDGET,
-                trapped_or_timed_out: true,
-                badge_label_ja: Some("Wasm Fuel上限超過 (安全フォールバック 0.0)".into()),
-                audit_reason_ja:
-                    "燃料上限(50,000 Wasm instructions)到達によりWasm VMを即時中断し、基本スコアを維持しました。"
-                        .into(),
-            };
+            return PluginExecutionReceipt::from_execution(
+                plugin_name,
+                result,
+                DEFAULT_FUEL_BUDGET,
+                None,
+                "組み込みループ試験モジュールの実行完了".into(),
+            );
         }
 
         if let Some(override_bp) = simulated_raw_delta_override_bp {
             let custom_wasm = build_conditional_plugin_wasm(override_bp, override_bp);
-            let (raw_bp, fuel_used) = execute_wasm_scoring_module(
+            let result = execute_wasm_scoring_module(
                 &custom_wasm,
                 [1, 1, 0],
                 DEFAULT_FUEL_BUDGET,
                 DEFAULT_MEMORY_LIMIT_MB,
-            )
-            .unwrap_or((0, 0));
-            let clamped_bp = clamp_plugin_delta_bp(raw_bp);
-            return PluginExecutionReceipt {
-                plugin_name: plugin_name.to_string(),
-                raw_delta_bp: raw_bp,
-                clamped_delta_bp: clamped_bp,
-                clamped_delta_score: (clamped_bp as f64) / 10_000.0,
-                fuel_consumed: fuel_used,
-                fuel_budget: DEFAULT_FUEL_BUDGET,
-                trapped_or_timed_out: false,
-                badge_label_ja: Some(format!("カスタムWasmバイナリ実行 ({:+}bp)", raw_bp)),
-                audit_reason_ja: format!(
-                    "動的アセンブルされたWebAssemblyモジュール({} bytes, {} ops消費)の出力値に対して [-1500bp, +1500bp] クランプを適用",
+            );
+            return PluginExecutionReceipt::from_execution(
+                plugin_name,
+                result,
+                DEFAULT_FUEL_BUDGET,
+                Some("カスタムWasmバイナリ実行".into()),
+                format!(
+                    "デモ用に生成したWebAssemblyモジュール ({} bytes) の出力に [-1500bp, +1500bp] クランプを適用",
                     custom_wasm.len(),
-                    fuel_used
                 ),
-            };
+            );
         }
 
         let Some(entry) = self
@@ -661,7 +682,7 @@ impl WasmPluginSandbox {
         else {
             return PluginExecutionReceipt {
                 plugin_name: plugin_name.to_string(),
-                raw_delta_bp: 0,
+                raw_delta_bp: None,
                 clamped_delta_bp: 0,
                 clamped_delta_score: 0.0,
                 fuel_consumed: 0,
@@ -681,11 +702,15 @@ impl WasmPluginSandbox {
                 let is_it = job.isco_code.starts_with("ISCO-25");
                 let (b, r) = if has_cloud_or_rust && is_it {
                     (
-                        Some("Cloud/Rust高度資格加算 (+0.095)".into()),
-                        "Azure Solutions Architect / Rust 認定資格が案件要件に合致 (.wasm VM検証済)".into(),
+                        Some("Cloud/Rust資格欄に基づくデモ加算 (+0.095)".into()),
+                        "資格欄にAzure・Architect・Rustのいずれかの記載があり、求人がIT職種 (.wasm 実行)".into(),
                     )
                 } else {
-                    (None, "標準ITスキル評価 (+0.015 / .wasm VM検証済)".into())
+                    (
+                        None,
+                        "資格欄・職種の両条件がそろわないため既定のデモ補正 (+0.015 / .wasm 実行)"
+                            .into(),
+                    )
                 };
                 (i32::from(has_cloud_or_rust), i32::from(is_it), b, r)
             }
@@ -697,66 +722,59 @@ impl WasmPluginSandbox {
                 let is_nurse_job = job.isco_code == "ISCO-2221";
                 let (b, r) = if has_nurse && is_nurse_job {
                     (
-                        Some("看護師・夜勤救急適性加算 (+0.120)".into()),
-                        "正看護師資格＋救急・夜勤シフト適性が紹介予定派遣要件に合致 (.wasm VM検証済)".into(),
+                        Some("看護・救急資格欄に基づくデモ加算 (+0.120)".into()),
+                        "資格欄に看護・救急関連の記載があり、求人が看護職種 (.wasm 実行)".into(),
                     )
                 } else {
-                    (None, "医療特化加算対象外 (0.000 / .wasm VM検証済)".into())
+                    (
+                        None,
+                        "看護・救急のデモ加算対象外 (0.000 / .wasm 実行)".into(),
+                    )
                 };
                 (i32::from(has_nurse), i32::from(is_nurse_job), b, r)
             }
-            "manufacturing-forklift-safety" => (
-                1,
-                1,
-                Some("安全衛生・技能講習加算 (+0.045)".into()),
-                "労働安全衛生講習修了履歴を確認 (.wasm VM検証済)".into(),
-            ),
+            "manufacturing-forklift-safety" => {
+                let has_training_entry = staff.qualifications.iter().any(|q| {
+                    matches!(
+                        q.trim(),
+                        "フォークリフト運転技能講習修了" | "フォークリフト運転技能講習修了証"
+                    )
+                });
+                let is_forklift_job = job.isco_code == "ISCO-8344";
+                let (badge, reason) = if has_training_entry && is_forklift_job {
+                    (
+                        Some("フォークリフト技能講習のデモ加算 (+0.045)".into()),
+                        "資格欄にフォークリフト運転技能講習修了の記載があり、求人が対象職種 (.wasm 実行)".into(),
+                    )
+                } else {
+                    (
+                        None,
+                        "フォークリフトのデモ加算対象外 (0.000 / .wasm 実行)".into(),
+                    )
+                };
+                (
+                    i32::from(has_training_entry),
+                    i32::from(is_forklift_job),
+                    badge,
+                    reason,
+                )
+            }
             _ => (0, 0, None, "未登録プラグイン".into()),
         };
 
-        match execute_wasm_scoring_module(
+        let result = execute_wasm_scoring_module(
             &entry.wasm_binary,
             [arg_qual, arg_isco, staff.desired_hourly_yen],
             entry.descriptor.fuel_budget,
             entry.descriptor.max_memory_mb,
-        ) {
-            Ok((raw_bp, fuel_used)) => {
-                let clamped_bp = clamp_plugin_delta_bp(raw_bp);
-                PluginExecutionReceipt {
-                    plugin_name: plugin_name.to_string(),
-                    raw_delta_bp: raw_bp,
-                    clamped_delta_bp: clamped_bp,
-                    clamped_delta_score: (clamped_bp as f64) / 10_000.0,
-                    fuel_consumed: fuel_used,
-                    fuel_budget: entry.descriptor.fuel_budget,
-                    trapped_or_timed_out: false,
-                    badge_label_ja: badge,
-                    audit_reason_ja: reason,
-                }
-            }
-            Err(WasmVmError::OutOfFuel { consumed }) => PluginExecutionReceipt {
-                plugin_name: plugin_name.to_string(),
-                raw_delta_bp: 0,
-                clamped_delta_bp: 0,
-                clamped_delta_score: 0.0,
-                fuel_consumed: consumed,
-                fuel_budget: entry.descriptor.fuel_budget,
-                trapped_or_timed_out: true,
-                badge_label_ja: Some("Wasm Fuel上限超過 (0.0)".into()),
-                audit_reason_ja: "Wasm燃料上限到達により中断".into(),
-            },
-            Err(_) => PluginExecutionReceipt {
-                plugin_name: plugin_name.to_string(),
-                raw_delta_bp: 0,
-                clamped_delta_bp: 0,
-                clamped_delta_score: 0.0,
-                fuel_consumed: 0,
-                fuel_budget: entry.descriptor.fuel_budget,
-                trapped_or_timed_out: true,
-                badge_label_ja: Some("Wasm Trap発生 (0.0)".into()),
-                audit_reason_ja: "Wasm実行時トラップにより安全フォールバック".into(),
-            },
-        }
+        );
+        PluginExecutionReceipt::from_execution(
+            plugin_name,
+            result,
+            entry.descriptor.fuel_budget,
+            badge,
+            reason,
+        )
     }
 }
 
@@ -862,6 +880,46 @@ mod tests {
                 "padding {padding}"
             );
         }
+    }
+
+    #[test]
+    fn scoring_bytecode_evaluates_an_integer_formula_with_a_hard_fuel_limit() {
+        // (arg0 - arg1) * arg2 | 1
+        let instructions = [0x20, 0, 0x20, 1, 0x6b, 0x20, 2, 0x6c, 0x41, 1, 0x72];
+        let wasm = assemble_scoring_wasm_module(&instructions, 256);
+
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [10, 3, 2], 8, 16),
+            Ok((15, 8))
+        );
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [3, 10, 2], 8, 16),
+            Ok((-13, 8))
+        );
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [10, 3, 2], 7, 16),
+            Err(WasmVmError::OutOfFuel { consumed: 7 })
+        );
+    }
+
+    #[test]
+    fn wasm_trap_cannot_be_mistaken_for_a_successful_receipt() {
+        let wasm = assemble_scoring_wasm_module(&[0x00], 256); // unreachable
+        let outcome = execute_wasm_scoring_module(&wasm, [0; 3], 8, 16);
+        assert_eq!(outcome, Err(WasmVmError::TrapUnreachable));
+
+        let receipt = PluginExecutionReceipt::from_execution(
+            "trap-fixture",
+            outcome,
+            8,
+            Some("success".into()),
+            "would be returned only on success".into(),
+        );
+        assert!(receipt.trapped_or_timed_out);
+        assert_eq!(receipt.raw_delta_bp, None);
+        assert_eq!(receipt.clamped_delta_bp, 0);
+        assert!(receipt.audit_reason_ja.contains("TrapUnreachable"));
+        assert_ne!(receipt.badge_label_ja.as_deref(), Some("success"));
     }
 
     mod proptests {
