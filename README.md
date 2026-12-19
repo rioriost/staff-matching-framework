@@ -289,9 +289,11 @@ BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RA
 
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 
-Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、または v24 以降で `npm --prefix apps/web-portal ci --ignore-scripts` を実行し、続けて `npm --prefix apps/web-portal run test:ui:coverage:vitest` を実行します。ポータルの行 85%・分岐 80% のどちらかに届かない場合は終了コードが非ゼロになり、通常の push・PR CI も失敗します。結果は `apps/web-portal/coverage/coverage-summary.json` に保存されます。この結果だけでは G6-1 の他レイヤーの基準を満たしたことにはなりません。
+Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、または v24 以降で `npm --prefix apps/web-portal ci --ignore-scripts` を実行し、続けて `npm --prefix apps/web-portal run test:ui:coverage:vitest` を実行します。ポータルの行 85%・分岐 80% のどちらかに届かない場合は終了コードが非ゼロになり、通常の push・PR CI も失敗します。結果は `apps/web-portal/coverage/coverage-summary.json` に保存され、CI では `portal-coverage-<commit SHA>` アーティファクトから取得できます。この結果だけでは G6-1 の他レイヤーの基準を満たしたことにはなりません。
 
-G6-1 の Rust 基準だけを確認するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。テスト本体・例・ベンチマークを除いた製品コードを集計し、ワークスペースの行 90%・分岐 85%、セキュリティクレートの行 95% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。通常の Rust テストが対象で、`#[ignore]` の TLS 統合テストは含みません。SQL・UI・Lean や実環境の証跡とは別です。
+G6-1 の Rust 基準だけを確認するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。テスト本体・例・ベンチマークを除いた製品コードを集計し、ワークスペースの行 90%・分岐 85%、セキュリティクレートの行 95% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
+
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。本番 DB は使用しません。この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 ---
 

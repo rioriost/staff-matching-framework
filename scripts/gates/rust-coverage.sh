@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case "$#:$*" in
+  0:) ;;
+  1:--with-tls)
+    : "${STAFFMATCH_TEST_DB_URL:?set the restricted TLS URL for the current-schema fixture}"
+    : "${STAFFMATCH_TEST_DB_MISSING_GRANT_URL:?set the missing-grant TLS URL for the current-schema fixture}"
+    : "${STAFFMATCH_TEST_DB_PRE_011_URL:?set the restricted TLS URL for the pre-011 fixture}"
+    : "${HORIZONDB_CA_CERT:?set the TLS fixture CA certificate path}"
+    set -- -- --include-ignored
+    ;;
+  *)
+    echo "Usage: $0 [--with-tls]" >&2
+    exit 2
+    ;;
+esac
+
 cd "$(dirname "$0")/../.."
 report=target/staffmatch-rust-coverage.json
 mkdir -p target
 cargo +nightly-2026-12-19 llvm-cov --workspace --locked --branch --json --summary-only \
   --ignore-filename-regex '(^|/)crates/[^/]+/(tests|examples|benches)/' \
-  --output-path "$report"
+  --output-path "$report" "$@"
 
 jq -er '
   def measure($label; $counts; $minimum):
