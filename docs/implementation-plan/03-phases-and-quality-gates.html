@@ -108,6 +108,7 @@
             <li><strong>G0-3 (Oracle ベクタ出力):</strong> <code>lake exe oracle-gen --count 10000</code> が JSON Schema 準拠の 10,000 テストケースを 5秒以内に出力すること。</li>
             <li><strong>G0-4 (契約 Linter 完全通過):</strong> OpenAPI (<code>redocly lint</code>)、GraphQL (<code>graphql-inspector</code>)、WIT (<code>wasm-tools component wit</code>)、SQL (<code>sqlfluff</code>) の構文エラーが <strong>0件</strong> であること。</li>
           </ul>
+          <p><strong>G0-2 の検証範囲:</strong> <code>scripts/gates/verify-gate.sh G0-2</code> は、単一成果物・最大3リビジョンの TLA+ モデルについて、12遷移までの安全性と遷移可能性を Apalache で検証します。検証済みかつ現行のリビジョンだけが公開可能で、旧版になった承認は棄却できます。実際の <code>pg_durable</code> の再試行・並行実行や障害復旧の検証ではありません。</p>
         </div>
       </section>
 
