@@ -1,5 +1,5 @@
 use serde_json::json;
-use staff_matching_wasm_plugin_host::{PluginError, PluginHost};
+use staff_matching_wasm_plugin_host::{CandidateContext, JobOrderContext, PluginError, PluginHost};
 use std::{hint::black_box, time::Instant};
 use wasmtime::Trap;
 

@@ -1,9 +1,15 @@
+use super::{CandidateContext, JobOrderContext, PluginError, PluginHost};
 use sha2::{Digest, Sha256};
-use staff_matching_wasm_plugin_host::{PluginError, PluginHost};
+use std::time::{Duration, Instant};
 use wasmtime::Trap;
 
+#[path = "../tests/support/mod.rs"]
 mod support;
 use support::{contexts, fixture_binary, FIXTURE};
+
+fn functional_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
 
 #[test]
 fn calls_real_component_hooks_and_lifts_results() {
@@ -11,17 +17,24 @@ fn calls_real_component_hooks_and_lifts_results() {
     let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
     let (candidate, job) = contexts();
 
-    let score = plugin.score(&candidate, &job).unwrap();
+    let score = plugin
+        .score_before(&candidate, &job, functional_deadline())
+        .unwrap();
     assert_eq!(score.delta, 0.15);
     assert_eq!(score.reason_code, "bonus");
     assert_eq!(score.explanation, "fixture score above the cap");
     assert_eq!(
-        plugin.score(&candidate, &job).unwrap().delta,
+        plugin
+            .score_before(&candidate, &job, functional_deadline())
+            .unwrap()
+            .delta,
         score.delta,
         "a scoring call must not reuse the previous instance"
     );
 
-    let violations = plugin.validate_assignment(&candidate, &job).unwrap();
+    let violations = plugin
+        .validate_assignment_before(&candidate, &job, functional_deadline())
+        .unwrap();
     let lifted: Vec<_> = violations
         .iter()
         .map(|violation| {
@@ -39,6 +52,23 @@ fn calls_real_component_hooks_and_lifts_results() {
             ("training", "warning", "Training due soon"),
         ],
     );
+}
+
+#[test]
+fn both_component_hooks_reject_expired_calls() {
+    let (binary, digest) = fixture_binary(FIXTURE);
+    let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
+    let (candidate, job) = contexts();
+    let expired = Instant::now();
+
+    assert!(matches!(
+        plugin.score_before(&candidate, &job, expired),
+        Err(PluginError::DeadlineExceeded)
+    ));
+    assert!(matches!(
+        plugin.validate_assignment_before(&candidate, &job, expired),
+        Err(PluginError::DeadlineExceeded)
+    ));
 }
 
 #[test]
@@ -64,7 +94,7 @@ fn finite_scoring_loop_runs_out_of_fuel() {
     candidate.commute_minutes = u32::MAX;
 
     let error = plugin
-        .score(&candidate, &job)
+        .score_before(&candidate, &job, functional_deadline())
         .expect_err("finite loop must exceed the fuel budget");
     assert!(
         matches!(&error, PluginError::Execution(source)
@@ -86,7 +116,7 @@ fn rejects_an_oversized_score_explanation() {
     let (candidate, job) = contexts();
 
     let error = plugin
-        .score(&candidate, &job)
+        .score_before(&candidate, &job, functional_deadline())
         .expect_err("513-byte explanation must be rejected");
     assert!(matches!(error, PluginError::OutputLimit), "{error:?}");
 }
@@ -107,7 +137,7 @@ fn guest_scoring_errors_do_not_echo_guest_text() {
     let (candidate, job) = contexts();
 
     let error = plugin
-        .score(&candidate, &job)
+        .score_before(&candidate, &job, functional_deadline())
         .expect_err("guest returned err");
     assert!(matches!(error, PluginError::GuestRejected), "{error:?}");
     assert!(!error.to_string().contains("fixture score above the cap"));
@@ -151,7 +181,7 @@ fn enforces_the_linear_memory_limit() {
         );
         let (binary, digest) = fixture_binary(&source);
         let plugin = host.load(&binary, digest).unwrap();
-        let result = plugin.score(&candidate, &job);
+        let result = plugin.score_before(&candidate, &job, functional_deadline());
         if succeeds {
             assert_eq!(result.unwrap().delta, 0.15);
         } else {
@@ -167,7 +197,7 @@ fn rejects_invalid_input_and_non_finite_adjustments() {
     let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
     let (mut candidate, job) = contexts();
     assert!(matches!(
-        plugin.score(&candidate, &job),
+        plugin.score_before(&candidate, &job, functional_deadline()),
         Err(PluginError::InvalidAdjustment)
     ));
 
@@ -202,7 +232,7 @@ fn caps_the_number_of_compliance_violations() {
             );
         let (binary, digest) = fixture_binary(&source);
         let plugin = host.load(&binary, digest).unwrap();
-        let result = plugin.validate_assignment(&candidate, &job);
+        let result = plugin.validate_assignment_before(&candidate, &job, functional_deadline());
         if succeeds {
             assert_eq!(result.unwrap().len(), count);
         } else {

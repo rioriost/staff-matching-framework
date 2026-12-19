@@ -1,5 +1,5 @@
+use super::{CandidateContext, JobOrderContext};
 use sha2::{Digest, Sha256};
-use staff_matching_wasm_plugin_host::{CandidateContext, JobOrderContext};
 
 pub const FIXTURE: &str = include_str!("../fixtures/tenant-extension.wat");
 

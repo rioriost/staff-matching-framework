@@ -287,9 +287,9 @@ impl CompiledPlugin {
         &self,
         candidate: &CandidateContext,
         job: &JobOrderContext,
+        deadline: Instant,
         call: impl FnOnce(&mut Store<StoreLimits>, wit::TenantExtension) -> Result<T, PluginError>,
     ) -> Result<T, PluginError> {
-        let deadline = Instant::now() + HOOK_TIME_BUDGET;
         let activity = self.clock.enter();
         let result = self
             .instantiate(candidate, job, deadline)
@@ -303,7 +303,16 @@ impl CompiledPlugin {
         candidate: &CandidateContext,
         job: &JobOrderContext,
     ) -> Result<ScoreAdjustment, PluginError> {
-        self.invoke(candidate, job, |store, binding| {
+        self.score_before(candidate, job, Instant::now() + HOOK_TIME_BUDGET)
+    }
+
+    fn score_before(
+        &self,
+        candidate: &CandidateContext,
+        job: &JobOrderContext,
+        deadline: Instant,
+    ) -> Result<ScoreAdjustment, PluginError> {
+        self.invoke(candidate, job, deadline, |store, binding| {
             let mut adjustment = binding
                 .staffmatch_extensibility_scoring_hook()
                 .call_compute_adjustment(store, candidate, job)
@@ -323,7 +332,16 @@ impl CompiledPlugin {
         candidate: &CandidateContext,
         job: &JobOrderContext,
     ) -> Result<Vec<ValidationViolation>, PluginError> {
-        self.invoke(candidate, job, |store, binding| {
+        self.validate_assignment_before(candidate, job, Instant::now() + HOOK_TIME_BUDGET)
+    }
+
+    fn validate_assignment_before(
+        &self,
+        candidate: &CandidateContext,
+        job: &JobOrderContext,
+        deadline: Instant,
+    ) -> Result<Vec<ValidationViolation>, PluginError> {
+        self.invoke(candidate, job, deadline, |store, binding| {
             // Canonical ABI lifting meters the list and string allocations against the store's fuel.
             let violations = binding
                 .staffmatch_extensibility_compliance_hook()
@@ -353,6 +371,10 @@ fn check_output_text(values: &[&str]) -> Result<(), PluginError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod component_tests;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
