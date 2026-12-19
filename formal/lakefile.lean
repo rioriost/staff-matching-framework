@@ -8,6 +8,9 @@ package «staff-matching-spec» where
 lean_lib «StaffMatchingSpec» where
   roots := #[`StaffMatchingSpec]
 
+lean_lib «ProofOracles» where
+  roots := #[`PiiAuthorizationOracle]
+
 @[default_target]
 lean_exe «oracle-gen» where
   root := `OracleGen

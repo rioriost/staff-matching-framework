@@ -1,3 +1,6 @@
 import StaffMatchingSpec.TenancyAndPii
 import StaffMatchingSpec.LaborLawAndMatching
 import StaffMatchingSpec.ImplementationBoundaries
+import StaffMatchingSpec.CandidateEligibility
+import StaffMatchingSpec.PublicationTransitions
+import StaffMatchingSpec.PiiAuthorization

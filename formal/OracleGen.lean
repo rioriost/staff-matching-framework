@@ -1,5 +1,6 @@
 import StaffMatchingSpec
 import Lean.Data.Json
+import PiiAuthorizationOracle
 
 open StaffMatchingSpec
 
@@ -445,6 +446,99 @@ private def productionPolicyOracle : Json := Id.run do
 private def productionRoles : List TenantRole :=
   [.Operator, .BranchManager, .ComplianceOfficer, .SecurityAdmin, .Viewer]
 
+open Lean in
+private def publicationHistoryOracle : Json := Id.run do
+  let histories : List (List PublicationAction) := [
+    [.stage 1, .approve 1, .editPayload, .approve 1, .editSource, .approve 1, .stage 2, .approve 2],
+    [.stage 2, .approve 2, .approve 1, .stage 1, .stage 1, .approve 1, .rollbackRevision],
+    [.editSource, .editSource, .stage 1, .stage 2, .stage 3, .approve 3],
+    [.editPayload, .stage 1, .editSource, .approve 2, .stage 2, .editPayload, .approve 2, .editSource],
+    [.stage 1, .approve 1, .editSource, .stage 2, .approve 1, .approve 2, .rollbackRevision]
+  ]
+  let mut cases := #[]
+  for jobOrder in [true, false] do
+    for history in histories do
+      let mut state : PublicationState := ⟨1, false, false⟩
+      let mut steps := #[]
+      for action in history do
+        let (name, target) := match action with
+          | .stage revision => ("stage", revision)
+          | .approve revision => ("approve", revision)
+          | .editPayload => ("edit_payload", state.revision)
+          | .editSource => ("edit_source", state.revision)
+          | .rollbackRevision => ("rollback_revision", state.revision - 1)
+        let (accepted, next) := publicationStep state action
+        state := next
+        steps := steps.push (Json.mkObj [
+          ("action", toJson name), ("target", toJson target), ("accepted", toJson accepted),
+          ("revision", toJson next.revision), ("visible", toJson (publishedRevision next))])
+      cases := cases.push (Json.mkObj [
+        ("case_id", toJson cases.size), ("job_order", toJson jobOrder), ("steps", Json.arr steps)])
+  return Json.arr cases
+
+open Lean in
+private def demoCandidateOracle : Json := Id.run do
+  let rolesAndCredentials : List (Bool × List String × List String) := [
+    (true, [], []), (true, ["看護師"], ["准看護師免許"]), (true, ["看護師", "保健師"], ["看護師"]),
+    (true, [""], []), (true, [""], ["資格"]), (false, ["看護師"], [])]
+  let mut cases := #[]
+  for sameTenant in [false, true] do
+    for laborCompliant in [false, true] do
+      for status in ["open", "", "closed", "Open"] do
+        for slots in [0, 1] do
+          for minimum in [none, some 0, some 1500] do
+            for offered in [-1, 1499, 1500, 1501] do
+              for (regulated, required, held) in rolesAndCredentials do
+                let input : DemoCandidateInput :=
+                  ⟨sameTenant, laborCompliant, status, slots, minimum, offered, regulated, required, held⟩
+                cases := cases.push (Json.mkObj [
+                  ("same_tenant", toJson sameTenant), ("labor_compliant", toJson laborCompliant),
+                  ("status", toJson status), ("slots", toJson slots),
+                  ("minimum_wage", toJson minimum), ("offered_wage", toJson offered),
+                  ("regulated", toJson regulated), ("required", toJson required), ("held", toJson held),
+                  ("expected", toJson (demoCandidateEligible input))])
+  return Json.arr cases
+
+open Lean in
+private def productionCandidateOracle : Json := Id.run do
+  let good : ProductionCandidateInput := {
+    status := "open", staffStatus := "available", availableDay := 0, commuteMinutes := some 20,
+    commuteLimit := 20, desiredWage := 1500, maxPay := 1500, regionalWage := 1163,
+    wageEffectiveDay := 0, minPay := 1163, required := ["CERT-A", "CERT-B"], verified := ["CERT-A", "CERT-B"]
+  }
+  let mut inputs := #[
+    { good with status := "filled" }, { good with staffStatus := "placed" },
+    { good with commuteMinutes := none }, { good with wageEffectiveDay := 1 },
+    { good with regionalWage := 0 }, { good with availableDay := -1 },
+    { good with required := ["CERT-A", "CERT-A"], verified := ["CERT-A"] },
+    { good with required := [], verified := [] }]
+  for status in ["open", "closed"] do
+    for staffStatus in ["available", "unavailable"] do
+      for availableDay in [0, 1] do
+        for commuteLimit in [19, 20] do
+          for desiredWage in [1500, 1501] do
+            for minPay in [1162, 1163] do
+              for verified in [good.verified, ["CERT-A", "CERT-B-extra"]] do
+                inputs := inputs.push {
+                  good with
+                  status := status
+                  staffStatus := staffStatus
+                  availableDay := availableDay
+                  commuteLimit := commuteLimit
+                  desiredWage := desiredWage
+                  minPay := minPay
+                  verified := verified
+                }
+  let cases := inputs.mapIdx fun id input => Json.mkObj [
+    ("case_id", toJson id), ("status", toJson input.status), ("staff_status", toJson input.staffStatus),
+    ("available_day", toJson input.availableDay), ("has_route", toJson input.commuteMinutes.isSome),
+    ("commute_limit", toJson input.commuteLimit), ("desired_wage", toJson input.desiredWage),
+    ("max_pay", toJson input.maxPay), ("regional_wage", toJson input.regionalWage),
+    ("wage_effective_day", toJson input.wageEffectiveDay), ("min_pay", toJson input.minPay),
+    ("required", toJson input.required), ("verified", toJson input.verified),
+    ("expected", toJson (productionCandidateEligible input))]
+  return Json.arr cases
+
 private def demoPiiClassName : DemoPiiClass → String
   | .classA => "ClassA"
   | .classB => "ClassB"
@@ -637,6 +731,10 @@ def main (args : List String) : IO Unit := do
   | ["--runtime-membership"] => IO.println runtimeMembershipOracle.compress
   | ["--token-claims"] => IO.println tokenClaimsOracle.compress
   | ["--demo-pii"] => IO.println demoPiiOracle.compress
+  | ["--pii-authorization"] => IO.println PiiAuthorizationOracle.json.compress
+  | ["--demo-candidate"] => IO.println demoCandidateOracle.compress
+  | ["--production-candidate"] => IO.println productionCandidateOracle.compress
+  | ["--publication-history"] => IO.println publicationHistoryOracle.compress
   | ["--ai-review"] => IO.println aiReviewOracle.compress
   | ["--allocation"] => IO.println allocationOracle.compress
   | ["--demo-placement"] => IO.println demoPlacementOracle.compress
@@ -644,4 +742,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy | --runtime-membership | --token-claims | --demo-pii | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --publication-history | --ai-review | --allocation | --demo-placement]")

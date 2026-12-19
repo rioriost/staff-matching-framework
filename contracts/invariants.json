@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 40,
+  "theorems_count": 51,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -203,6 +203,64 @@
       "ci_gates": ["G4"]
     },
     {
+      "id": "INV-PII-16",
+      "name": "pii_reveal_requires_proposal_scoped_authorization",
+      "lean_module": "StaffMatchingSpec.PiiAuthorization",
+      "lean_theorem": "PiiAuthorization.reveal_binding_iff",
+      "lean_definitions": [
+        "PiiAuthorization.contextBinding",
+        "PiiAuthorization.authorizationBinding",
+        "PiiAuthorization.selectAuthorization",
+        "PiiAuthorization.revealBinding"
+      ],
+      "sub_theorems": [
+        "PiiAuthorization.context_binding_iff",
+        "PiiAuthorization.authorization_binding_iff",
+        "PiiAuthorization.selected_authorization_binds",
+        "PiiAuthorization.reveal_binds_current_authorization"
+      ],
+      "proof_suites": ["pii-authorization"],
+      "requires_postgres": true,
+      "description": "Lean specifies shared tenant membership, actor and branch scope, approved purpose, candidate and proposal binding, and selection of current proposal-scoped consent or actor-bound JIT authorization. The isolated SQL fixture exercises actual reveal decisions and verifies audit authorization IDs; the RPC is not enabled for production runtime.",
+      "db_target": "db/migrations/012_pii_reveal_authorizations.sql::pii_vault.reveal_staff_contact",
+      "sql_tests": ["db/tests/pgtap/joint/pii_authorization.sql"],
+      "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-AI-15",
+      "name": "source_and_artifact_transitions_preserve_current_publication",
+      "lean_module": "StaffMatchingSpec.PublicationTransitions",
+      "lean_theorem": "visible_artifact_requires_current_review",
+      "lean_definitions": ["publicationStep", "publishedRevision"],
+      "sub_theorems": [
+        "source_or_payload_edit_requires_fresh_review",
+        "rejected_publication_transition_does_not_mutate",
+        "publication_review_cannot_skip_current_staging"
+      ],
+      "proof_suites": ["publication-history"],
+      "requires_postgres": true,
+      "description": "Lean models the current-revision projection of staging, review, publication on read, payload edits and monotone source edits. Tests replay multi-step histories through the actual source triggers, approval function and views for both artifact types. Rejection and concurrency tests are separate. This does not certify pg_durable operation or recovery.",
+      "db_target": "db/migrations/022_ai_staging_source_binding.sql",
+      "sql_tests": ["db/tests/pgtap/joint/publication_history.sql", "db/tests/ai_review_concurrency.sql"],
+      "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-LABOR-14",
+      "name": "candidate_status_capacity_wage_and_credentials",
+      "lean_module": "StaffMatchingSpec.CandidateEligibility",
+      "lean_theorem": "demo_candidate_requires_open_slots_and_documented_wage_and_credentials",
+      "lean_definitions": ["demoCandidateEligible", "productionCandidateEligible"],
+      "sub_theorems": ["production_candidate_requires_available_qualified_staff_and_applicable_wage"],
+      "proof_suites": ["demo-candidate", "production-candidate"],
+      "requires_postgres": true,
+      "description": "Lean specifies the demo and production policies separately: demo accepts open or blank job status and requires substring credential matches for the regulated occupation, while production requires open jobs, available staff, present and affordable travel, an applicable regional wage, and all exact qualification codes. Tests call the actual Rust eligibility function and scored PostgreSQL edge query; the PostgreSQL schema rejects zero headcount separately.",
+      "rust_target": "crates/matching-solver::is_candidate_eligible",
+      "rust_tests": ["crates/matching-solver::tests::lean4_demo_candidate_matches_actual_solver"],
+      "db_target": "db/migrations/016_verified_indefinite_employment.sql::matching_core.eligible_candidate_pairs",
+      "sql_tests": ["db/tests/pgtap/joint/candidate_eligibility.sql"],
+      "ci_gates": ["G0", "G1", "G3"]
+    },
+    {
       "id": "INV-PII-13",
       "name": "demo_pii_class_disclosure_policy",
       "lean_module": "StaffMatchingSpec.TenancyAndPii",
@@ -317,6 +375,10 @@
       "oracle_env": "STAFFMATCH_DEMO_PII_ORACLE_PATH",
       "rust": {"staff-matching-security-guard": ["tests::lean4_demo_pii_matches_policy_and_disclosure_service"]}
     },
+    "pii-authorization": {
+      "oracle": ["--pii-authorization"],
+      "postgres": { "file": "db/tests/pgtap/joint/pii_authorization.sql", "variable": "pii_authorization_cases_file", "assertions": 150 }
+    },
     "dispatch": {
       "oracle": ["--dispatch"],
       "oracle_env": "STAFFMATCH_DISPATCH_ORACLE_PATH",
@@ -333,6 +395,15 @@
       "oracle": ["--demo-placement"],
       "oracle_env": "STAFFMATCH_DEMO_PLACEMENT_ORACLE_PATH",
       "rust": {"staff-matching-solver": ["tests::lean4_demo_placement_matches_actual_policy"]}
+    },
+    "demo-candidate": {
+      "oracle": ["--demo-candidate"],
+      "oracle_env": "STAFFMATCH_DEMO_CANDIDATE_ORACLE_PATH",
+      "rust": {"staff-matching-solver": ["tests::lean4_demo_candidate_matches_actual_solver"]}
+    },
+    "production-candidate": {
+      "oracle": ["--production-candidate"],
+      "postgres": { "file": "db/tests/pgtap/joint/candidate_eligibility.sql", "variable": "production_candidate_file", "assertions": 139 }
     },
     "feedback": {
       "oracle": ["--count", "10000"],
@@ -402,6 +473,10 @@
     "ai-review": {
       "oracle": ["--ai-review"],
       "postgres": { "file": "db/tests/pgtap/joint/ai_review.sql", "variable": "ai_review_cases_file", "assertions": 1025 }
+    },
+    "publication-history": {
+      "oracle": ["--publication-history"],
+      "postgres": { "file": "db/tests/pgtap/joint/publication_history.sql", "variable": "publication_history_file", "assertions": 74 }
     },
     "production-tls": {
       "tls": true,

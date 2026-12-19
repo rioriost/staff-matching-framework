@@ -1864,6 +1864,61 @@ mod tests {
     }
 
     #[test]
+    fn lean4_demo_candidate_matches_actual_solver() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            same_tenant: bool,
+            labor_compliant: bool,
+            status: String,
+            slots: usize,
+            minimum_wage: Option<u32>,
+            offered_wage: i32,
+            regulated: bool,
+            required: Vec<String>,
+            held: Vec<String>,
+            expected: bool,
+        }
+        let Some(path) = generated_lean_oracle_path("STAFFMATCH_DEMO_CANDIDATE_ORACLE_PATH") else {
+            return;
+        };
+        let cases: Vec<Case> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut seen = HashSet::new();
+        for case in cases {
+            assert!(seen.insert((
+                case.same_tenant,
+                case.labor_compliant,
+                case.status.clone(),
+                case.slots,
+                case.minimum_wage,
+                case.offered_wage,
+                case.regulated,
+                case.required.clone(),
+                case.held.clone(),
+            )));
+            let (mut staff, mut job) = matching_fixture("candidate-fixture");
+            if !case.same_tenant {
+                staff.tenant_id = "other-tenant".into();
+            }
+            job.is_dispatch_permitted_job = case.labor_compliant;
+            job.status.clone_from(&case.status);
+            job.headcount_limit = case.slots;
+            job.regional_min_hourly_wage_yen = case.minimum_wage;
+            job.hourly_pay_yen = case.offered_wage;
+            if case.regulated {
+                job.isco_code = "ISCO-2221".into();
+            }
+            job.required_qualifications.clone_from(&case.required);
+            staff.qualifications.clone_from(&case.held);
+            assert_eq!(
+                is_candidate_eligible(&staff, &job),
+                case.expected,
+                "{case:?}"
+            );
+        }
+        assert_eq!(seen.len(), 2304);
+    }
+
+    #[test]
     fn overtime_caps_distinguish_ordinary_and_special_agreements() {
         let (staff, job) = matching_fixture("tenant");
         let ordinary = CandidatePlacementCtx {
