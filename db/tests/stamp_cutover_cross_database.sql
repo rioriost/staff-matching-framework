@@ -1,0 +1,307 @@
+-- Destructive: use two distinct disposable, migrated and seeded PG17 databases.
+-- The psql connection is STAMP_SOURCE_DATABASE_URL; dblink uses both URLs.
+\set ON_ERROR_STOP on
+\getenv source_dsn STAMP_SOURCE_DATABASE_URL
+\getenv target_dsn STAMP_TARGET_DATABASE_URL
+\if :{?source_dsn}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'STAMP_SOURCE_DATABASE_URL is required'; END $$;
+\endif
+\if :{?target_dsn}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'STAMP_TARGET_DATABASE_URL is required'; END $$;
+\endif
+\set oracle `jq -cs 'if length == 1 then .[0] else error("expected one oracle document") end' -- "$STAMP_CUTOVER_ORACLE_PATH"`
+
+CREATE EXTENSION IF NOT EXISTS dblink;
+CREATE TEMP TABLE stamp_checkpoints AS
+SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb) AS o("case" text, source_open boolean, target_open boolean);
+
+CREATE FUNCTION pg_temp.reject_stamp(
+    link text, command text, expected_state text DEFAULT '55000', query boolean DEFAULT true
+) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        IF query THEN
+            PERFORM FROM dblink(link, command) AS r(value text);
+        ELSE
+            PERFORM dblink_exec(link, command);
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLSTATE <> expected_state THEN RAISE; END IF;
+        RETURN;
+    END;
+    RAISE EXCEPTION 'Invalid Stamp cutover operation was accepted on %: %', link, command;
+END;
+$$;
+
+CREATE FUNCTION pg_temp.wait_stamp_seal(sealer integer, holders integer[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    deadline timestamptz := clock_timestamp() + interval '5 seconds';
+BEGIN
+    LOOP
+        EXIT WHEN pg_blocking_pids(sealer) && holders;
+        IF clock_timestamp() >= deadline THEN
+            RAISE EXCEPTION 'Source fence did not wait for the expected holders';
+        END IF;
+        PERFORM pg_sleep(0.02);
+    END LOOP;
+END;
+$$;
+
+CREATE FUNCTION pg_temp.check_stamp_access(scenario text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    expected stamp_checkpoints;
+    actual_source boolean;
+    actual_target boolean;
+    probe CONSTANT text := $probe$
+        SELECT EXISTS (
+            SELECT FROM matching_core.job_orders
+            WHERE tenant_id = '11111111-1111-1111-1111-111111111111'
+              AND order_id = 'cccccccc-0001-0001-0001-000000000001'
+        )
+    $probe$;
+BEGIN
+    SELECT * INTO STRICT expected FROM stamp_checkpoints WHERE "case" = scenario;
+    SELECT visible INTO STRICT actual_source FROM dblink('old_client', probe) AS result(visible boolean);
+    SELECT visible INTO STRICT actual_target FROM dblink('new_client', probe) AS result(visible boolean);
+    IF (actual_source, actual_target) IS DISTINCT FROM (expected.source_open, expected.target_open) THEN
+        RAISE EXCEPTION 'Stamp access diverges from oracle (%): source %, target %', scenario, actual_source, actual_target;
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION pg_temp.configure_stamp_link(link text, role_name text, generation bigint DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM dblink_exec(link, format('SET ROLE %I', role_name));
+    PERFORM dblink_exec(link, 'SET statement_timeout = ''15s''');
+    IF generation IS NOT NULL THEN
+        PERFORM dblink_exec(link, 'SET app.current_tenant_id = ''11111111-1111-1111-1111-111111111111''');
+        PERFORM dblink_exec(link, format('SET app.placement_generation = %L', generation));
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION pg_temp.run_stamp_cross_database(source_dsn text, target_dsn text)
+RETURNS void LANGUAGE plpgsql AS $test$
+DECLARE
+    source_id CONSTANT uuid := 'fcd00000-0000-0000-0000-000000000001';
+    target_id CONSTANT uuid := 'fcd00000-0000-0000-0000-000000000002';
+    transfer CONSTANT uuid := 'fcd10000-0000-0000-0000-000000000001';
+    unrelated_transfer CONSTANT uuid := 'fcd10000-0000-0000-0000-000000000002';
+    tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
+    other_tenant CONSTANT uuid := '22222222-2222-2222-2222-222222222222';
+    sample_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
+    fixture_key CONSTANT bytea := sha256(convert_to('local disposable fixture only', 'UTF8'));
+    request_seal CONSTANT text := format('SELECT saas_control.seal_stamp_source(%L)::text', transfer);
+    export_receipt CONSTANT text := format('SELECT saas_control.export_stamp_fence_receipt(%L)', transfer);
+    source_receipt bytea;
+    replay_receipt bytea;
+    fake_receipt CONSTANT bytea := sha256('\x'::bytea);
+    read_pid integer;
+    write_pid integer;
+    seal_pid integer;
+    manifest bytea;
+    copied_manifest bytea;
+    data_text text;
+    activate text;
+    target_generation bigint;
+    link text;
+    setup_link text;
+BEGIN
+    PERFORM dblink_connect('source_owner', source_dsn);
+    PERFORM dblink_connect('target_owner', target_dsn);
+    FOREACH setup_link IN ARRAY ARRAY['source_owner', 'target_owner'] LOOP
+        -- Both DSNs may also refer to different databases in the same cluster.
+        PERFORM dblink_exec(setup_link, $roles$
+            DO $$ BEGIN
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'staffmatch_cutover_orchestrator_fixture') THEN
+                    CREATE ROLE staffmatch_cutover_orchestrator_fixture NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    CREATE ROLE staffmatch_cutover_data_fixture NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    GRANT staffmatch_fenced_runtime TO staffmatch_cutover_data_fixture WITH INHERIT TRUE, SET FALSE;
+                END IF;
+            END $$
+        $roles$);
+        PERFORM dblink_exec(setup_link,
+            'GRANT USAGE ON SCHEMA saas_control TO staffmatch_cutover_orchestrator_fixture');
+        PERFORM dblink_exec(setup_link,
+            'GRANT USAGE ON SCHEMA saas_control, matching_core TO staffmatch_cutover_data_fixture');
+        PERFORM dblink_exec(setup_link,
+            'GRANT SELECT, UPDATE (title) ON matching_core.job_orders TO staffmatch_cutover_data_fixture');
+    END LOOP;
+    PERFORM dblink_exec('source_owner', 'GRANT EXECUTE ON FUNCTION saas_control.seal_stamp_source(uuid),
+        saas_control.export_stamp_fence_receipt(uuid) TO staffmatch_cutover_orchestrator_fixture');
+    PERFORM dblink_exec('target_owner', 'GRANT EXECUTE ON FUNCTION saas_control.activate_stamp_target(uuid,bytea,bytea)
+        TO staffmatch_cutover_orchestrator_fixture');
+
+    PERFORM dblink_exec('source_owner', format('INSERT INTO saas_control.stamp_cutover_authority (authority_id) VALUES (%L)', source_id));
+    PERFORM dblink_exec('target_owner', format('INSERT INTO saas_control.stamp_cutover_authority (authority_id) VALUES (%L)', target_id));
+    PERFORM dblink_exec('target_owner', format(
+        'UPDATE saas_control.tenant_placements SET isolation_mode = ''deployment_stamp'' WHERE tenant_id = %L', tenant));
+    FOREACH setup_link IN ARRAY ARRAY['source_owner', 'target_owner'] LOOP
+        PERFORM FROM dblink(setup_link, format(
+            'SELECT saas_control.prepare_stamp_cutover(%L,%L,%L,%L,1,3,%L)::text',
+            transfer, tenant, source_id, target_id, fixture_key
+        )) AS result(value text);
+    END LOOP;
+    PERFORM FROM dblink('target_owner', format(
+        'SELECT saas_control.prepare_stamp_cutover(%L,%L,%L,%L,1,3,%L)::text',
+        unrelated_transfer, other_tenant, source_id, target_id, fixture_key
+    )) AS result(value text);
+
+    PERFORM dblink_connect('old_client', source_dsn);
+    PERFORM dblink_connect('old_writer', source_dsn);
+    PERFORM dblink_connect('new_client', target_dsn);
+    PERFORM dblink_connect('sealer', source_dsn);
+    PERFORM dblink_connect('activator', target_dsn);
+    PERFORM pg_temp.configure_stamp_link('old_client', 'staffmatch_cutover_data_fixture', 1);
+    PERFORM pg_temp.configure_stamp_link('old_writer', 'staffmatch_cutover_data_fixture', 1);
+    PERFORM pg_temp.configure_stamp_link('new_client', 'staffmatch_cutover_data_fixture', 3);
+    PERFORM pg_temp.configure_stamp_link('sealer', 'staffmatch_cutover_orchestrator_fixture');
+    PERFORM pg_temp.configure_stamp_link('activator', 'staffmatch_cutover_orchestrator_fixture');
+
+    PERFORM pg_temp.check_stamp_access('staged');
+    PERFORM pg_temp.reject_stamp('sealer', export_receipt);
+    PERFORM pg_temp.reject_stamp('activator', format(
+        'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, fake_receipt, fake_receipt));
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'UPDATE saas_control.tenant_placements SET isolation_mode = ''shared_rls'' WHERE tenant_id = %L', tenant),
+        '55000', false);
+    PERFORM pg_temp.reject_stamp('activator', 'SELECT receipt_key FROM saas_control.stamp_cutover_plans', '42501');
+    PERFORM pg_temp.reject_stamp('activator', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer, fake_receipt, fake_receipt), '42501');
+    PERFORM pg_temp.reject_stamp('old_client', request_seal, '42501');
+
+    -- Same-transaction callers and other sessions cannot export a tentative
+    -- seal. Losing the source transaction before commit leaves source open.
+    PERFORM dblink_exec('sealer', 'BEGIN');
+    PERFORM FROM dblink('sealer', request_seal) AS r(value text);
+    PERFORM dblink_exec('sealer', 'SAVEPOINT before_export');
+    PERFORM pg_temp.reject_stamp('sealer', export_receipt);
+    PERFORM dblink_exec('sealer', 'ROLLBACK TO SAVEPOINT before_export');
+    PERFORM pg_temp.reject_stamp('source_owner', export_receipt);
+    PERFORM dblink_exec('sealer', 'ROLLBACK');
+    PERFORM pg_temp.check_stamp_access('source_aborted');
+
+    SELECT pid INTO STRICT read_pid FROM dblink('old_client', 'SELECT pg_backend_pid()') AS r(pid integer);
+    SELECT pid INTO STRICT write_pid FROM dblink('old_writer', 'SELECT pg_backend_pid()') AS r(pid integer);
+    SELECT pid INTO STRICT seal_pid FROM dblink('sealer', 'SELECT pg_backend_pid()') AS r(pid integer);
+    PERFORM dblink_exec('old_client', 'BEGIN ISOLATION LEVEL REPEATABLE READ');
+    PERFORM pg_temp.check_stamp_access('staged');
+    PERFORM dblink_exec('old_writer', 'BEGIN ISOLATION LEVEL REPEATABLE READ');
+    PERFORM dblink_exec('sealer', 'BEGIN');
+    IF dblink_exec('old_writer', format(
+        'UPDATE matching_core.job_orders SET title = ''Stamp fixture last committed source write'' WHERE order_id = %L',
+        sample_order
+    )) <> 'UPDATE 1' OR dblink_send_query('sealer', request_seal) <> 1 THEN
+        RAISE EXCEPTION 'Could not start source cutover with open read and write holders';
+    END IF;
+    PERFORM pg_temp.wait_stamp_seal(seal_pid, ARRAY[read_pid, write_pid]);
+    PERFORM dblink_exec('old_client', 'COMMIT');
+    PERFORM pg_temp.wait_stamp_seal(seal_pid, ARRAY[write_pid]);
+    PERFORM dblink_exec('old_writer', 'COMMIT');
+    PERFORM FROM dblink_get_result('sealer') AS r(value text);
+    PERFORM FROM dblink_get_result('sealer') AS r(value text);
+    PERFORM pg_temp.reject_stamp('source_owner', export_receipt);
+    -- Exercise the exporter's WAL flush barrier even if its caller overrides
+    -- the recommended synchronous source commit setting.
+    PERFORM dblink_exec('sealer', 'SET LOCAL synchronous_commit = off');
+    PERFORM dblink_exec('sealer', 'COMMIT');
+    PERFORM pg_temp.check_stamp_access('source_committed');
+
+    -- Reconnect the orchestrator after losing the seal acknowledgment; the
+    -- durable source can only re-export the same proof, never resume access.
+    PERFORM dblink_disconnect('sealer');
+    PERFORM dblink_connect('sealer', source_dsn);
+    PERFORM pg_temp.configure_stamp_link('sealer', 'staffmatch_cutover_orchestrator_fixture');
+    PERFORM FROM dblink('sealer', request_seal) AS r(value text);
+    SELECT receipt INTO STRICT source_receipt FROM dblink('sealer', export_receipt) AS r(receipt bytea);
+    SELECT receipt INTO STRICT replay_receipt FROM dblink('source_owner', export_receipt) AS r(receipt bytea);
+    IF source_receipt IS DISTINCT FROM replay_receipt THEN RAISE EXCEPTION 'Source receipt changed on retry'; END IF;
+    PERFORM pg_temp.reject_stamp('source_owner', format(
+        'UPDATE saas_control.tenant_placements SET isolation_mode = ''shared_rls'' WHERE tenant_id = %L', tenant),
+        '55000', false);
+    PERFORM pg_temp.reject_stamp('source_owner', format(
+        'DELETE FROM saas_control.tenant_placements WHERE tenant_id = %L', tenant), '55000', false);
+    PERFORM pg_temp.reject_stamp('source_owner', format(
+        'UPDATE saas_control.stamp_cutover_plans SET phase = ''source-ready'', transition_xid = NULL WHERE transfer_id = %L',
+        transfer), '55000', false);
+    PERFORM pg_temp.reject_stamp('source_owner', format(
+        'DELETE FROM saas_control.stamp_cutover_plans WHERE transfer_id = %L', transfer), '55000', false);
+    PERFORM dblink_exec('old_client', 'SET app.placement_generation = ''3''');
+    PERFORM pg_temp.check_stamp_access('awaiting_verification');
+    IF dblink_exec('old_writer', format(
+        'UPDATE matching_core.job_orders SET title = ''Stale'' WHERE order_id = %L', sample_order
+    )) <> 'UPDATE 0' THEN
+        RAISE EXCEPTION 'A stale write reached the sealed source';
+    END IF;
+
+    SELECT title INTO STRICT data_text FROM dblink('source_owner', format(
+        'SELECT title FROM matching_core.job_orders WHERE tenant_id = %L AND order_id = %L', tenant, sample_order
+    )) AS r(title text);
+    manifest := sha256(convert_to(data_text, 'UTF8'));
+    activate := format('SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, source_receipt, manifest);
+    PERFORM pg_temp.reject_stamp('activator', activate);
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', unrelated_transfer, source_receipt, manifest));
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer,
+        set_byte(source_receipt, 31, get_byte(source_receipt, 31) # 1), manifest));
+    PERFORM pg_temp.check_stamp_access('awaiting_verification');
+
+    -- Copy a synthetic final value across the databases. The trusted verifier
+    -- checks the target independently before recording its opaque digest.
+    PERFORM dblink_exec('target_owner', format('UPDATE matching_core.job_orders SET title = %L
+        WHERE tenant_id = %L AND order_id = %L', data_text, tenant, sample_order));
+    SELECT digest INTO STRICT copied_manifest FROM dblink('target_owner', format(
+        'SELECT sha256(convert_to(title,''UTF8'')) FROM matching_core.job_orders WHERE tenant_id = %L AND order_id = %L',
+        tenant, sample_order)) AS r(digest bytea);
+    IF manifest IS DISTINCT FROM copied_manifest OR data_text <> 'Stamp fixture last committed source write' THEN
+        RAISE EXCEPTION 'Target copy did not capture the drained source write';
+    END IF;
+    PERFORM FROM dblink('target_owner', format('SELECT saas_control.verify_stamp_target(%L,%L,%L)::text',
+        transfer, source_receipt, copied_manifest)) AS r(value text);
+    PERFORM pg_temp.reject_stamp('activator', format(
+        'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, source_receipt, fake_receipt));
+    PERFORM pg_temp.check_stamp_access('verified');
+
+    PERFORM dblink_exec('activator', 'BEGIN');
+    PERFORM FROM dblink('activator', activate) AS r(generation bigint);
+    -- Simulate losing the coordinator mid-transaction; the target's local
+    -- activation rolls back without undoing the source's committed fence.
+    PERFORM dblink_disconnect('activator');
+    PERFORM pg_temp.check_stamp_access('target_aborted');
+    PERFORM dblink_connect('activator', target_dsn);
+    PERFORM pg_temp.configure_stamp_link('activator', 'staffmatch_cutover_orchestrator_fixture');
+    SELECT generation INTO STRICT target_generation FROM dblink('activator', activate) AS r(generation bigint);
+    IF target_generation <> 3 THEN RAISE EXCEPTION 'Wrong generation was activated'; END IF;
+    PERFORM pg_temp.check_stamp_access('target_committed');
+
+    PERFORM dblink_disconnect('activator');
+    PERFORM dblink_connect('activator', target_dsn);
+    PERFORM pg_temp.configure_stamp_link('activator', 'staffmatch_cutover_orchestrator_fixture');
+    SELECT generation INTO STRICT target_generation FROM dblink('activator', activate) AS r(generation bigint);
+    IF target_generation <> 3 THEN RAISE EXCEPTION 'Replay changed the activated generation'; END IF;
+    PERFORM pg_temp.check_stamp_access('restarted');
+    PERFORM dblink_exec('new_client', 'SET app.placement_generation = ''1''');
+    IF dblink_exec('new_client', format(
+        'UPDATE matching_core.job_orders SET title = ''Stale'' WHERE order_id = %L', sample_order
+    )) <> 'UPDATE 0' THEN
+        RAISE EXCEPTION 'Target admitted an old-generation write';
+    END IF;
+    PERFORM dblink_exec('new_client', 'SET app.placement_generation = ''3''');
+    IF dblink_exec('new_client', format(
+        'UPDATE matching_core.job_orders SET title = ''Stamp fixture target active'' WHERE order_id = %L', sample_order
+    )) <> 'UPDATE 1' THEN
+        RAISE EXCEPTION 'Target did not admit the new-generation write';
+    END IF;
+    FOREACH link IN ARRAY ARRAY['source_owner', 'target_owner', 'old_client', 'old_writer', 'new_client', 'sealer', 'activator'] LOOP
+        PERFORM dblink_disconnect(link);
+    END LOOP;
+END;
+$test$;
+
+SELECT pg_temp.run_stamp_cross_database(:'source_dsn', :'target_dsn');
+\echo [PASS] Cross-database Stamp cutover drains readers and writers, rejects premature activation and replay, and fails closed on handoff rollback.

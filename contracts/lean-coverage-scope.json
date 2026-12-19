@@ -1,7 +1,7 @@
 {
   "policies": [
     { "id": "tenant-scope", "behavior": "Tenant identity and logical Stamp identity must match", "sources": ["crates/security-guard/src/lib.rs", "db/tests/rls_coverage_test.sql"], "invariant": "INV-TENANT-01" },
-    { "id": "stamp-generation", "behavior": "A stale routing generation must not read or write after a Stamp cutover", "sources": ["docs/architecture/02-tenancy-security-and-lean4.html", "crates/api-bff/src/production.rs", "db/migrations/028_fence_shared_placement_generation.sql"], "invariant": null, "partial_invariant": "INV-STAMP-24" },
+    { "id": "stamp-generation", "behavior": "A stale routing generation must not read or write after a Stamp cutover", "sources": ["docs/architecture/02-tenancy-security-and-lean4.html", "crates/api-bff/src/production.rs", "db/migrations/028_fence_shared_placement_generation.sql", "db/migrations/030_logical_stamp_cutover.sql"], "invariant": null, "partial_invariant": "INV-STAMP-24" },
     { "id": "runtime-membership", "behavior": "Production admits only active matching tenant memberships, shared-RLS placement and authorized branches", "sources": ["crates/api-bff/src/production.rs"], "invariant": "INV-AUTH-11" },
     { "id": "signed-principal-scope", "behavior": "Only a verified production principal with matching request scope is accepted", "sources": ["crates/api-bff/src/auth.rs"], "invariant": "INV-AUTH-07" },
     { "id": "token-claim-policy", "behavior": "The token envelope, required scope claims, signature, lifetime and supported role are validated before admission", "sources": ["crates/api-bff/src/auth.rs"], "invariant": "INV-AUTH-12" },

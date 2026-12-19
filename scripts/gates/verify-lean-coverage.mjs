@@ -21,6 +21,10 @@ const sourceChecks = new Map([
     evidence: /^\[OK\] Analytics cohort source conformance: [1-9]\d* Lean oracle cases against model\.bim\.$/m,
   }],
 ]);
+const databaseFixtures = new Map([
+  ["audit-cutover", /^\[PASS\] 027\/029 preserve hidden FORCE RLS archives, backfill linked digests, and preserve the reveal boundary\.$/m],
+  ["stamp-cutover", /^\[PASS\] Cross-database Stamp cutover drains readers and writers, rejects premature activation and replay, and fails closed on handoff rollback\.$/m],
+]);
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -60,6 +64,9 @@ export function validateCoverage(registry, audited) {
     requireCheck(invariant.requires_source_check === undefined ||
       bindings.some((name) => suites[name].source_check === invariant.requires_source_check),
     `${id}: missing ${invariant.requires_source_check} source implementation check`);
+    requireCheck(invariant.requires_database_fixture === undefined ||
+      bindings.some((name) => suites[name].database_fixture === invariant.requires_database_fixture),
+    `${id}: missing ${invariant.requires_database_fixture} database fixture`);
     const theorems = new Set([primary, ...secondary]);
     for (const theorem of theorems) {
       requireCheck(/^(?:[A-Za-z][A-Za-z0-9_]*\.)*[a-z][a-z0-9_]*$/.test(theorem), `${id}: invalid theorem name ${theorem}`);
@@ -82,8 +89,12 @@ export function validateCoverage(registry, audited) {
     requireCheck(usedSuites.has(name), `${name}: implementation suite has no theorem mapping`);
     requireCheck(/^[a-z][a-z0-9-]*$/.test(name), `Invalid suite name ${name}`);
     const rust = Object.entries(suite.rust ?? {});
-    requireCheck(rust.length > 0 || suite.postgres || suite.source_check,
+    requireCheck(rust.length > 0 || suite.postgres || suite.database_fixture || suite.source_check,
       `${name}: no Rust, PostgreSQL, or source implementation check`);
+    requireCheck(suite.database_fixture === undefined ||
+      (databaseFixtures.has(suite.database_fixture) && !suite.tls &&
+        (suite.database_fixture !== "stamp-cutover" || suite.oracle?.length > 0)),
+    `${name}: invalid database fixture or missing generated oracle`);
     requireCheck(suite.source_check === undefined || (sourceChecks.has(suite.source_check) && !suite.tls),
       `${name}: invalid source implementation check`);
     requireCheck(!sourceChecks.get(suite.source_check)?.usesOracle || suite.oracle,
@@ -251,7 +262,7 @@ function verifyImplementation(suites, dir, tls) {
   const temp = mkdtempSync(join(tmpdir(), "staffmatch-proof-"));
   try {
     for (const [name, suite] of Object.entries(suites)) {
-      if (Boolean(suite.tls) !== tls || (!suite.rust && !suite.postgres)) continue;
+      if (Boolean(suite.tls) !== tls || (!suite.rust && !suite.postgres && !suite.database_fixture)) continue;
       console.log(`[CHECK] ${name}`);
       const env = { ...process.env, STAFFMATCH_REQUIRE_LEAN_ORACLES: "1" };
       let oracle;
@@ -269,6 +280,13 @@ function verifyImplementation(suites, dir, tls) {
         requireRustPasses(output, tests);
       }
       if (suite.postgres) verifyPostgres(suite, oracle, dsn, join(temp, `${name}.tap`));
+      if (suite.database_fixture) {
+        const fixture = suite.database_fixture;
+        console.log(`[CHECK] PostgreSQL fixture: ${fixture}`);
+        const output = run("bash", ["scripts/gates/verify-database-fixture.sh", fixture, ...(oracle ? [oracle] : [])]);
+        process.stdout.write(output);
+        requireCheck(databaseFixtures.get(fixture).test(output), `${fixture}: missing successful implementation evidence`);
+      }
     }
   } finally {
     rmSync(temp, { recursive: true });

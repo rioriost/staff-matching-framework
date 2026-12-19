@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 160,
+  "theorems_count": 167,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -283,23 +283,31 @@
       "lean_module": "StaffMatchingSpec.StampGeneration",
       "lean_theorem": "StampGeneration.only_admitted_generation_can_read_or_write",
       "lean_definitions": [
-        "StampGeneration.admits", "StampGeneration.routes", "StampGeneration.holdersAdmitted", "StampGeneration.synchronized"
+        "StampGeneration.admits", "StampGeneration.routes", "StampGeneration.holdersAdmitted", "StampGeneration.synchronized",
+        "StampGeneration.CrossDatabase.sourceOpen", "StampGeneration.CrossDatabase.targetOpen",
+        "StampGeneration.CrossDatabase.advance", "StampGeneration.CrossDatabase.safe"
       ],
       "sub_theorems": [
         "StampGeneration.admitted_generation", "StampGeneration.legacy_only_initial",
         "StampGeneration.held_step_preserves_placement", "StampGeneration.no_unheld_read_or_write",
         "StampGeneration.history_preserves_admitted_holders", "StampGeneration.history_floor_monotone",
         "StampGeneration.synchronized_history", "StampGeneration.stale_after_history",
-        "StampGeneration.replacement_rejects_old_generation"
+        "StampGeneration.replacement_rejects_old_generation",
+        "StampGeneration.CrossDatabase.empty_safe", "StampGeneration.CrossDatabase.step_preserves_safety",
+        "StampGeneration.CrossDatabase.reachable_safe", "StampGeneration.CrossDatabase.fence_waits_for_holders",
+        "StampGeneration.CrossDatabase.target_open_requires_committed_source",
+        "StampGeneration.CrossDatabase.source_fence_irrevocable",
+        "StampGeneration.CrossDatabase.failed_handoff_does_not_reopen_source"
       ],
-      "proof_suites": ["stamp-generation", "stamp-generation-sql"],
+      "proof_suites": ["stamp-generation", "stamp-generation-sql", "stamp-cutover"],
       "requires_postgres": true,
       "requires_tls": true,
-      "description": "A shared PostgreSQL authority accepts a positive matching signed generation and holds a row lock across the authorized transaction. The local floor survives deletion, and independent PostgreSQL sessions verify lock ordering and stale read/write rejection. Dedicated Stamp routing, cross-database fencing and cutover orchestration are not implemented.",
+      "requires_database_fixture": "stamp-cutover",
+      "description": "A shared PostgreSQL authority accepts a positive matching signed generation and holds a row lock across the authorized transaction. A one-way logical handoff drains source readers and writers, rejects target activation before a committed authenticated fence and verified-copy attestation, and rejects stale generations after cutover. Dedicated production routing, data transport and replica promotion/PITR are not covered by this binding.",
       "rust_target": "crates/api-bff/src/production.rs",
       "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router"],
-      "db_target": "db/migrations/028_fence_shared_placement_generation.sql",
-      "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql"],
+      "db_target": "db/migrations/030_logical_stamp_cutover.sql",
+      "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql", "db/tests/stamp_cutover_cross_database.sql", "db/tests/stamp_cutover_post_restart.sql"],
       "ci_gates": ["G0", "G1"]
     },
     {
@@ -320,6 +328,7 @@
       ],
       "proof_suites": ["audit-chain"],
       "requires_postgres": true,
+      "requires_database_fixture": "audit-cutover",
       "description": "Lean verifies tenant-local sequence and digest predecessor linkage, including a gap-free retained prefix and a genesis linked to a tenant-specific archive digest. The Rust demo appends and verifies generated histories; the PostgreSQL fixture compares sequence, predecessor ID and hash through the real reveal RPC and tests concurrent appends and preservation of pre-chain rows. Legacy rows are snapshotted without inferring chronology. Digest primitives, durable retention and external anchoring are separate concerns.",
       "rust_target": "crates/security-guard::AuditLedger",
       "rust_tests": ["crates/security-guard::audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"],
@@ -721,7 +730,8 @@
       "oracle": ["--audit-chain"],
       "oracle_env": "STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH",
       "rust": {"staff-matching-security-guard": ["audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"]},
-      "postgres": {"file": "db/tests/pgtap/joint/audit_chain.sql", "variable": "audit_chain_cases_file", "assertions": 46}
+      "postgres": {"file": "db/tests/pgtap/joint/audit_chain.sql", "variable": "audit_chain_cases_file", "assertions": 46},
+      "database_fixture": "audit-cutover"
     },
     "matching-feature-score": {
       "oracle": ["--matching-feature-score"],
@@ -758,6 +768,10 @@
     },
     "stamp-generation-sql": {
       "postgres": {"file": "db/tests/pgtap/joint/stamp_generation_concurrency.sql", "assertions": 3}
+    },
+    "stamp-cutover": {
+      "oracle": ["--stamp-cutover"],
+      "database_fixture": "stamp-cutover"
     },
     "production-auth": {
       "rust": {

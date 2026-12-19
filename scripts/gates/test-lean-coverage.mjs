@@ -101,6 +101,15 @@ test("analytics source conformance cannot fall back to a static check without an
   assert.throws(() => validateCoverage(registry), /source implementation check requires a generated oracle/);
 });
 
+test("the Stamp cutover fixture and its generated trace cannot be omitted", () => {
+  const registry = loadRegistry();
+  delete registry.proof_suites["stamp-cutover"].oracle;
+  assert.throws(() => validateCoverage(registry), /stamp-cutover: invalid database fixture or missing generated oracle/);
+
+  delete registry.proof_suites["stamp-cutover"].database_fixture;
+  assert.throws(() => validateCoverage(registry), /INV-STAMP-24: missing stamp-cutover database fixture/);
+});
+
 test("an eligible but unmodeled behavior stays in the release denominator", () => {
   const registry = loadRegistry();
   const scope = loadScope();

@@ -21,4 +21,27 @@ def main : IO Unit := do
         ("allowed", toJson (routes shared legacy placement generation))]
   IO.println (toJson vectors).compress
 
+private def cutoverScenarios : List (String × List CrossDatabase.Event) :=
+  [("staged", []),
+   ("source_aborted", [.beginFence, .restartFromDurable]),
+   ("source_committed", [.beginFence, .commitFence]),
+   ("awaiting_verification", [.beginFence, .commitFence, .exportReceipt]),
+   ("verified", [.beginFence, .commitFence, .exportReceipt, .verifyCopy]),
+   ("target_aborted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
+      .beginActivation, .restartFromDurable]),
+   ("target_committed", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
+      .beginActivation, .commitActivation]),
+   ("restarted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
+      .beginActivation, .commitActivation, .restartFromDurable])]
+
+def mainCutover : IO Unit := do
+  let mut cases := []
+  for (name, events) in cutoverScenarios do
+    let some state := events.foldlM CrossDatabase.advance {} |
+      throw (IO.userError s!"Invalid cutover oracle trace: {name}")
+    cases := cases ++ [Json.mkObj [
+      ("case", toJson name), ("source_open", toJson (CrossDatabase.sourceOpen state)),
+      ("target_open", toJson (CrossDatabase.targetOpen state))]]
+  IO.println (toJson cases).compress
+
 end StampGenerationOracle

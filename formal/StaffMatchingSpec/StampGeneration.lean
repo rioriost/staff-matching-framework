@@ -147,4 +147,101 @@ theorem replacement_rejects_old_generation (history : History s t)
       have equal : p.generation = expected := congrArg Placement.generation (Option.some.inj same.1)
       exact False.elim ((Nat.ne_of_lt lt) equal.symm)
 
+namespace CrossDatabase
+
+inductive LocalPhase where
+  | waiting | changing | committed
+  deriving DecidableEq
+
+/-- The receipt is authenticated for this particular preconfigured plan.
+    Verification records an attestation; it does not model replication. -/
+structure State where
+  source : LocalPhase := .waiting
+  target : LocalPhase := .waiting
+  holders : Nat := 0
+  receipt : Bool := false
+  verified : Bool := false
+
+inductive Event where
+  | acquire | release | beginFence | commitFence | exportReceipt
+  | verifyCopy | beginActivation | commitActivation | restartFromDurable
+
+def sourceOpen (s : State) : Bool := decide (s.source = .waiting)
+def targetOpen (s : State) : Bool := decide (s.target = .committed)
+
+def advance (s : State) (event : Event) : Option State :=
+  match event with
+  | .acquire =>
+      if s.source = .waiting then some {s with holders := s.holders + 1} else none
+  | .release =>
+      if s.holders > 0 then some {s with holders := s.holders - 1} else none
+  | .beginFence =>
+      if s.source = .waiting ∧ s.holders = 0 then some {s with source := .changing} else none
+  | .commitFence =>
+      if s.source = .changing then some {s with source := .committed} else none
+  | .exportReceipt =>
+      if s.source = .committed then some {s with receipt := true} else none
+  | .verifyCopy =>
+      if s.receipt then some {s with verified := true} else none
+  | .beginActivation =>
+      if s.target = .waiting ∧ s.receipt = true ∧ s.verified = true then
+        some {s with target := .changing} else none
+  | .commitActivation =>
+      if s.target = .changing then some {s with target := .committed} else none
+  | .restartFromDurable =>
+      some {s with
+        holders := 0
+        source := if s.source = .changing then .waiting else s.source
+        target := if s.target = .changing then .waiting else s.target}
+
+def safe (s : State) : Prop :=
+  (s.receipt = true → s.source = .committed) ∧
+  (s.verified = true → s.receipt = true) ∧
+  (s.target ≠ .waiting → s.verified = true) ∧
+  (s.holders > 0 → s.source = .waiting)
+
+theorem empty_safe : safe {} := by simp [safe]
+
+theorem step_preserves_safety (ok : safe s) (step : advance s event = some next) : safe next := by
+  rcases ok with ⟨receipt, verified, target, holders⟩
+  cases event <;> simp only [advance] at step
+  all_goals try split at step <;> try contradiction
+  all_goals cases step
+  all_goals simp_all [safe]
+
+inductive Reachable : State → Prop where
+  | start : Reachable {}
+  | step : Reachable s → advance s event = some next → Reachable next
+
+theorem reachable_safe (path : Reachable s) : safe s := by
+  induction path with
+  | start => exact empty_safe
+  | step _ follows previous => exact step_preserves_safety previous follows
+
+theorem fence_waits_for_holders (held : s.holders > 0) :
+    advance s .beginFence = none := by
+  simp [advance, Nat.ne_of_gt held]
+
+theorem target_open_requires_committed_source (path : Reachable s) (target : targetOpen s = true) :
+    s.source = .committed ∧ s.verified = true := by
+  have targetCommitted : s.target = .committed := of_decide_eq_true target
+  have ⟨receipt, verified, targetReady, _⟩ := reachable_safe path
+  have ready := targetReady (by rw [targetCommitted]; decide)
+  exact ⟨receipt (verified ready), ready⟩
+
+theorem source_fence_irrevocable (closed : s.source = .committed)
+    (step : advance s event = some next) : next.source = .committed := by
+  cases event <;> simp only [advance, closed, reduceCtorEq, false_and, if_false, if_true] at step
+  all_goals try split at step <;> try contradiction
+  all_goals cases step
+  all_goals rfl
+
+theorem failed_handoff_does_not_reopen_source (closed : s.source = .committed)
+    (pending : s.target = .changing) (recover : advance s .restartFromDurable = some next) :
+    sourceOpen next = false ∧ targetOpen next = false := by
+  cases recover
+  simp [advance, sourceOpen, targetOpen, closed, pending]
+
+end CrossDatabase
+
 end StaffMatchingSpec.StampGeneration
