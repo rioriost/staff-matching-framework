@@ -30,8 +30,9 @@ use staff_matching_feedback_learning::{apply_operator_feedback_with_note, Feedba
 use staff_matching_security_guard::{AccessContext, AuditLedger, VelocityLimiter};
 use staff_matching_solver::{
     benchmark_parallel_mcmf, evaluate_candidate_features, evaluate_job_candidates,
-    is_candidate_eligible, meets_job_minimum_wage, solve_global_matching,
-    solve_incremental_component, solve_tenant_global_matching, GlobalMcmfSummary,
+    is_candidate_eligible, meets_job_minimum_wage, rank_demo_proposals,
+    solve_incremental_component, solve_tenant_global_matching, DemoOperatorScoring,
+    GlobalMcmfSummary,
 };
 use staff_matching_wasm_plugins::{
     PluginExecutionReceipt, TenantPluginDescriptor, WasmPluginSandbox,
@@ -1446,11 +1447,14 @@ async fn generate_proposals_handler(
             .unwrap_or_default()
     };
 
-    let proposals = solve_global_matching(
+    let proposals = rank_demo_proposals(
         &caller_tenant,
         &staff_pool,
         &filtered_jobs,
-        &op_weights,
+        DemoOperatorScoring {
+            weights: &op_weights,
+            feedback_history: &feedback_hist,
+        },
         &enabled_plugins,
         &state.wasm_sandbox,
         top_k,
@@ -2517,8 +2521,15 @@ mod tests {
             .assignments
             .iter()
             .all(|m| m.job_id != jobs[0].job_id && m.job_id != jobs[1].job_id));
-        let proposals =
-            solve_global_matching(tenant, &staff, &jobs[..3], &weights, &[], &sandbox, 5);
+        let proposals = staff_matching_solver::solve_global_matching(
+            tenant,
+            &staff,
+            &jobs[..3],
+            &weights,
+            &[],
+            &sandbox,
+            5,
+        );
         assert!(!proposals.is_empty());
         assert!(proposals.iter().all(|m| m.job_id == jobs[2].job_id));
         let evaluated =
@@ -4034,7 +4045,13 @@ mod tests {
 
     #[tokio::test]
     async fn latest_feedback_replaces_an_earlier_verdict_for_the_same_pair() {
-        let app = build_app(AppState::new_seeded());
+        let state = AppState::new_seeded();
+        state
+            .staff
+            .write()
+            .unwrap()
+            .retain(|staff| staff.staff_id == "stf-1001");
+        let app = build_app(state);
         let read_candidate = || async {
             let response = app
                 .clone()
@@ -4086,6 +4103,33 @@ mod tests {
         assert_eq!(after["feedback_history"][0]["verdict"], "REJECT");
         assert_eq!(after["feedback_history"][1], before["feedback_history"][0]);
         assert!(after["final_score"].as_f64().unwrap() < before["final_score"].as_f64().unwrap());
+
+        let response = app
+            .oneshot(
+                Request::post("/api/v1/matching/proposals")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"job_id":"job-3001","operator_id":"op-a","top_k":1}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: serde_json::Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let proposal = payload["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|proposal| proposal["staff_id"] == "stf-1001")
+            .expect("eligible evaluated pair should still be in the shortlist");
+        assert_eq!(proposal["personalized_score"], after["personalized_score"]);
+        assert_eq!(proposal["final_score"], after["final_score"]);
     }
 
     #[tokio::test]

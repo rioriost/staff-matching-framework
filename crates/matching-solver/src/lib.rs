@@ -230,7 +230,54 @@ pub fn solve_global_matching(
     plugin_sandbox: &WasmPluginSandbox,
     top_k_per_job: usize,
 ) -> Vec<MatchProposal> {
+    rank_demo_proposals(
+        tenant_id,
+        staff_pool,
+        jobs,
+        DemoOperatorScoring {
+            weights: operator_weights,
+            feedback_history: &[],
+        },
+        enabled_plugins,
+        plugin_sandbox,
+        top_k_per_job,
+    )
+}
+
+pub struct DemoOperatorScoring<'a> {
+    pub weights: &'a OperatorWeights,
+    /// Feedback entries in newest-first order.
+    pub feedback_history: &'a [OperatorFeedbackEntry],
+}
+
+fn direct_feedback_delta(verdict: &str) -> f64 {
+    match verdict {
+        "ACCEPT" => 0.06,
+        "MODIFY" => -0.05,
+        "REJECT" => -0.22,
+        _ => 0.0,
+    }
+}
+
+/// Ranks demo proposals using the requesting operator's latest evaluation of each eligible pair.
+pub fn rank_demo_proposals(
+    tenant_id: &str,
+    staff_pool: &[StaffProfile],
+    jobs: &[JobRequisition],
+    scoring: DemoOperatorScoring<'_>,
+    enabled_plugins: &[String],
+    plugin_sandbox: &WasmPluginSandbox,
+    top_k_per_job: usize,
+) -> Vec<MatchProposal> {
     let equal_weights = OperatorWeights::default_for(tenant_id, "base", "base", 90.0);
+    let mut feedback_deltas = HashMap::new();
+    for entry in scoring.feedback_history.iter().filter(|entry| {
+        entry.tenant_id == tenant_id && entry.operator_id == scoring.weights.operator_id
+    }) {
+        feedback_deltas
+            .entry((entry.job_id.as_str(), entry.staff_id.as_str()))
+            .or_insert_with(|| direct_feedback_delta(&entry.verdict));
+    }
 
     let mut proposals_per_job: Vec<Vec<MatchProposal>> = jobs
         .par_iter()
@@ -249,8 +296,13 @@ pub fn solve_global_matching(
 
                 let breakdown = evaluate_candidate_features(staff, job);
                 let base_score = compute_personalized_score(&equal_weights, &breakdown);
-                let personalized_score =
-                    compute_personalized_score(operator_weights, &breakdown);
+                let feedback_delta = feedback_deltas
+                    .get(&(job.job_id.as_str(), staff.staff_id.as_str()))
+                    .copied()
+                    .unwrap_or(0.0);
+                let personalized_score = (compute_personalized_score(scoring.weights, &breakdown)
+                    + feedback_delta)
+                    .clamp(0.0, 1.0);
 
                 let mut total_plugin_delta_bp: i32 = 0;
                 let mut applied_plugins = Vec::new();
@@ -587,16 +639,6 @@ pub fn evaluate_job_candidates(
         let latest_same_op_fb = pair_feedback
             .iter()
             .find(|f| f.operator_id == operator_weights.operator_id);
-        let operator_fb_delta = if eligible {
-            match latest_same_op_fb.map(|f| f.verdict.as_str()) {
-                Some("ACCEPT") => 0.06,
-                Some("MODIFY") => -0.05,
-                Some("REJECT") => -0.22,
-                _ => 0.0,
-            }
-        } else {
-            0.0
-        };
 
         let base_score = if eligible {
             (compute_personalized_score(&equal_weights, &breakdown) * 1000.0).round() / 1000.0
@@ -604,11 +646,10 @@ pub fn evaluate_job_candidates(
             0.0
         };
         let personalized_score = if eligible {
-            ((compute_personalized_score(operator_weights, &breakdown) + operator_fb_delta)
+            let feedback_delta =
+                latest_same_op_fb.map_or(0.0, |f| direct_feedback_delta(&f.verdict));
+            (compute_personalized_score(operator_weights, &breakdown) + feedback_delta)
                 .clamp(0.0, 1.0)
-                * 1000.0)
-                .round()
-                / 1000.0
         } else {
             0.0
         };
@@ -729,7 +770,7 @@ pub fn evaluate_job_candidates(
             recommended: false,
             pinned,
             base_score,
-            personalized_score,
+            personalized_score: (personalized_score * 1000.0).round() / 1000.0,
             plugin_delta,
             final_score,
             breakdown,
@@ -2685,6 +2726,24 @@ mod tests {
                 (0.804, personalized, final_score),
                 "{verdict}"
             );
+            let proposals = rank_demo_proposals(
+                tenant,
+                std::slice::from_ref(&staff),
+                std::slice::from_ref(&job),
+                DemoOperatorScoring {
+                    weights: &weights,
+                    feedback_history: &history,
+                },
+                &plugins,
+                &sandbox,
+                1,
+            );
+            assert_eq!(proposals.len(), 1);
+            assert_eq!(
+                proposals[0].personalized_score,
+                candidate.personalized_score
+            );
+            assert_eq!(proposals[0].final_score, candidate.final_score);
         }
     }
 
