@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -209,6 +210,13 @@ function makeProposalCardMocks(container) {
       },
     });
     const fbBtns = [makeFbBtn("ACCEPT"), makeFbBtn("MODIFY"), makeFbBtn("REJECT")];
+    const actions = Object.fromEntries(
+      Array.from(cardHtml.matchAll(/<button[^>]*class="[^"]*\b(btn-(?:inspect|pin)-cand)\b([^"]*)"[^>]*>/g),
+        ([, action, classes]) => [`.${action}`, Object.assign(makeEl(action), {
+          classList: makeClassList([action, ...classes.trim().split(/\s+/).filter(Boolean)]),
+          getAttribute: (attr) => attr === "data-staff" ? staffId : null,
+        })])
+    );
     cardObj = {
       staffId,
       propId,
@@ -228,7 +236,7 @@ function makeProposalCardMocks(container) {
       querySelector(sel) {
         if (sel === ".reason-select") return reasonSelect;
         if (sel === ".feedback-note-input") return noteInput;
-        return null;
+        return actions[sel] ?? null;
       },
       querySelectorAll(sel) {
         return sel === ".fb-btn" ? fbBtns : [];
@@ -246,7 +254,9 @@ function makeProposalCardMocks(container) {
 
 function makeEl(id) {
   let htmlValue = "";
+  let textValue = "";
   let revealOutputIds = [];
+  const attrs = new Map();
   const el = {
     id,
     get innerHTML() {
@@ -254,9 +264,17 @@ function makeEl(id) {
     },
     set innerHTML(v) {
       htmlValue = String(v);
-      el.textContent = "";
+      textValue = "";
       if (id === "proposals-container") {
         makeProposalCardMocks(el);
+      }
+      if (id === "job-list-sidebar") {
+        el._jobCards = Array.from(htmlValue.matchAll(/class="job-select-card[^"]*"[\s\S]*?data-job-id="([^"]+)"/g),
+          ([, jobId]) => {
+            const card = makeEl(jobId);
+            card.setAttribute("data-job-id", jobId);
+            return card;
+          });
       }
       if (id === "introductions-list") {
         el._introActions = Array.from(htmlValue.matchAll(/data-intro="([^"]+)" data-action="([^"]+)"/g),
@@ -271,7 +289,13 @@ function makeEl(id) {
         el._revealButton = null;
       }
     },
-    textContent: "",
+    get textContent() {
+      return textValue;
+    },
+    set textContent(v) {
+      el.innerHTML = "";
+      textValue = String(v);
+    },
     defaultValue: "",
     value: id === "job-filter-status" ? "open" : id === "job-filter-business-type" ? "all" : "",
     checked: true,
@@ -280,9 +304,11 @@ function makeEl(id) {
     offsetWidth: 100,
     _mockCards: [],
     classList: makeClassList(),
-    setAttribute() {},
+    setAttribute(attr, value) {
+      attrs.set(attr, String(value));
+    },
     getAttribute(attr) {
-      if (attr === "data-job-id") return "job-3002";
+      if (attrs.has(attr)) return attrs.get(attr);
       if (attr === "data-staff") return "stf-1001";
       if (attr === "data-prop") return "PROP-JOB-TYO-3001-STF-TYO-1001";
       if (attr === "data-verdict") return "ACCEPT";
@@ -292,14 +318,20 @@ function makeEl(id) {
     addEventListener(type, fn) {
       this[`_on_${type}`] = fn;
     },
+    click() {
+      return this._on_click?.({ currentTarget: this });
+    },
     querySelectorAll(sel) {
       if (id === "proposals-container") {
         if (sel === ".proposal-card") return el._mockCards;
         if (sel === ".feedback-note-input") return el._mockCards.map((c) => c.noteInput);
         if (sel === ".reason-select") return el._mockCards.map((c) => c.reasonSelect);
         if (sel === ".fb-btn") return el._mockCards.flatMap((c) => c.fbBtns);
-        if (sel === ".btn-inspect-cand" || sel === ".btn-pin-cand") return [];
+        if (sel === ".btn-inspect-cand" || sel === ".btn-pin-cand") {
+          return el._mockCards.map((c) => c.querySelector(sel)).filter(Boolean);
+        }
       }
+      if (id === "job-list-sidebar" && sel === ".job-select-card") return el._jobCards ?? [];
       if (id === "introductions-list" && sel === ".btn-intro-action") return el._introActions || [];
       if ((id === "staff-pii-list" && sel === ".btn-reveal-pii")
           || (id === "candidate-deepdive-header" && sel === ".btn-deepdive-reveal")) {
@@ -565,6 +597,15 @@ const mockIntroduction = {
 };
 const copilotButtons = ["query_parse", "proposal_explain", "scout_draft", "onboarding_guide"]
   .map((mode) => Object.assign(makeEl(mode), { getAttribute: () => mode }));
+const tabs = Array.from(indexHtml.matchAll(/class="tab-btn([^"]*)" role="tab" aria-selected="([^"]+)" data-tab="([^"]+)"/g),
+  ([, classes, selected, name]) => {
+    const btn = makeEl(name);
+    btn.classList = makeClassList(classes.trim().split(/\s+/).filter(Boolean));
+    btn.setAttribute("data-tab", name);
+    btn.setAttribute("aria-selected", selected);
+    if (selected === "true") elements.get(`tab-${name}`).classList.add("active");
+    return btn;
+  });
 const bodyClassSet = new Set();
 const sandbox = {
   console,
@@ -610,10 +651,14 @@ const sandbox = {
       return elements.get(id);
     },
     querySelector(sel) {
+      if (sel === ".tab-btn.active") return tabs.find((tab) => tab.classList.contains("active"));
+      if (sel === '.tab-btn[data-tab="matching"]') return tabs.find((tab) => tab.id === "matching");
       return makeEl(sel);
     },
     querySelectorAll(selector) {
       if (selector === ".copilot-mode-bar .copilot-mode-btn") return copilotButtons;
+      if (selector === ".tab-btn") return tabs;
+      if (selector === ".tab-panel") return tabs.map((tab) => elements.get(`tab-${tab.id}`));
       return [];
     },
     addEventListener(ev, fn) {
@@ -1017,14 +1062,14 @@ const sandbox = {
         return { status: 503, json: async () => ({ error: "UNAVAILABLE" }) };
       }
       payload = {
-        mode: request.mode,
+        mode: copilotExampleFailure === "wrong mode" ? "other_mode" : request.mode,
         assist_source: copilotExampleFailure === "missing provenance" ? null : "demo_fixture",
-        llm_called: false,
-        pii_scrubbed_before_llm: null,
+        llm_called: copilotExampleFailure === "claims inference",
+        pii_scrubbed_before_llm: copilotExampleFailure === "claims scrub" ? true : null,
         title: `業務支援の例 (${request.mode})`,
         reply_markdown: "架空の場面 <例示>",
         structured_filters: { condition: "<通勤時間>" },
-        compliance_considerations: ["実際の条件を確認"],
+        compliance_considerations: copilotExampleFailure === "malformed considerations" ? null : ["実際の条件を確認"],
       };
     }
     return {
@@ -1033,6 +1078,29 @@ const sandbox = {
     };
   },
 };
+
+const mockFetch = sandbox.fetch;
+const apiOverrides = new Map();
+const reply = (status, data) => ({ status, json: async () => data });
+sandbox.fetch = (url, options) => {
+  const request = new URL(url, "https://portal.invalid");
+  const override = apiOverrides.get(`${options.method || "GET"} ${request.pathname}`);
+  return override ? override(request, options, () => mockFetch(url, options)) : mockFetch(url, options);
+};
+
+async function withApi(overrides, run) {
+  const routes = Object.keys(overrides);
+  const previous = routes.map((route) => apiOverrides.get(route));
+  routes.forEach((route) => apiOverrides.set(route, overrides[route]));
+  try {
+    await run();
+  } finally {
+    routes.forEach((route, i) => {
+      if (previous[i]) apiOverrides.set(route, previous[i]);
+      else apiOverrides.delete(route);
+    });
+  }
+}
 
 vm.createContext(sandbox);
 vm.runInContext(appJs, sandbox, { filename: pathToFileURL(appJsPath).href });
@@ -1064,7 +1132,9 @@ if (!copilotResult.innerHTML.includes("業務支援の例 (query_parse)")
     || !copilotResult.innerHTML.includes("&lt;通勤時間&gt;")) {
   throw new Error("The Copilot panel must render the mode-only fixture as text without claiming live checks");
 }
-for (const failure of ["http", "network", "missing provenance"]) {
+for (const failure of [
+  "http", "network", "missing provenance", "wrong mode", "claims inference", "claims scrub", "malformed considerations",
+]) {
   copilotExampleFailure = failure;
   await reloadCopilotExample();
   if (!copilotResult.innerHTML.includes("業務支援の例を取得できませんでした")
@@ -1810,6 +1880,494 @@ if (!stackOutput.textContent.includes("テンプレート参照（未実行）: 
     || !tenantsTable.innerHTML.includes("地域 &lt;人材&gt;")
     || !elements.get("tenant-select").innerHTML.includes("地域 &lt;人材&gt;")) {
   throw new Error("Registration must confirm only a demo record and render the template reference and escaped label");
+}
+
+const ui = (id) => elements.get(id);
+const html = (id) => ui(id).innerHTML;
+const toast = () => statusToast.textContent;
+const cards = () => ui("proposals-container")._mockCards;
+const jobCard = (id) => ui("job-list-sidebar").querySelectorAll(".job-select-card")
+  .find((card) => card.getAttribute("data-job-id") === id);
+const change = (id, value) => {
+  const el = ui(id);
+  el.value = value;
+  return el._on_change({ target: el });
+};
+const prohibitedJob = {
+  ...mockJob, job_id: "job-prohibited", job_code: "JOB-PROHIBITED", title: "建設現場作業",
+  is_dispatch_permitted_job: false, occupation: "建設作業員", isco_label_ja: null,
+};
+const placementJob = {
+  ...mockJob, job_id: "job-placement", job_code: "JOB-PLACEMENT", title: "就業予定の社内開発",
+  business_type: "placement", status: "closed", hourly_pay_max_yen: 3800, client_charge_yen: 0,
+  isco_label_ja: null, occupation: "社内開発", required_skills: {}, preferred_qualifications: [],
+  worksite: { name: "就業場所別館" }, schedule_text: null, schedule_shift: "10:00–19:00", duties: null,
+};
+const availableJobs = [
+  prohibitedJob,
+  mockJob,
+  ...Array.from({ length: 20 }, (_, i) => ({
+    ...mockJob, job_id: `job-page-${i}`, job_code: `JOB-PAGE-${i}`,
+  })),
+  placementJob,
+];
+const matchingRoute = (job) => `GET /api/v1/jobs/${job.job_id}/candidates`;
+const jobResponse = (job, transform = (data) => data) => async (_url, _options, fallback) =>
+  reply(200, transform({ ...await (await fallback()).json(), job }));
+
+// Reopen, refine, and page through a realistic search without losing the active case.
+await withApi({
+  "GET /api/v1/jobs": (url) => {
+    const { q, status, business_type: businessType, occupation } = Object.fromEntries(url.searchParams);
+    if (q === "通信障害") throw new TypeError("offline");
+    if (q === "応答不正") return reply(200, {});
+    return reply(200, { jobs: availableJobs.filter((job) =>
+      (!q || job.title.includes(q)) && (status === "all" || job.status === status)
+      && (businessType === "all" || job.business_type === businessType)
+      && (!occupation || job.isco_code === occupation)) });
+  },
+  [matchingRoute(placementJob)]: jobResponse(placementJob),
+  [matchingRoute(prohibitedJob)]: jobResponse(prohibitedJob, (data) => ({
+    ...data,
+    candidates: data.candidates.map((candidate) => ({
+      ...candidate, eligible: false, recommended: false, final_score: 0,
+      reasons: ["派遣法第4条の禁止業務"],
+      labor_compliance: { ...candidate.labor_compliance, compliant: false, conflict_date_remaining_days: 0 },
+    })),
+    summary: { total_evaluated: 2, eligible_count: 0, recommended_count: 0, ineligible_count: 2 },
+    global_mcmf_summary: { ...data.global_mcmf_summary, assigned_to_this_job: [] },
+  })),
+}, async () => {
+  await demoToggle._on_change({ target: { checked: true } });
+  await switchRole("BranchManager");
+  assert.match(html("candidate-deepdive-header"), /BranchManager Class B開示/);
+  assert.doesNotMatch(html("candidate-deepdive-header"), /4821/);
+  await searchJobs();
+  assert.match(html("selected-job-detail"), /JOB-TYO-3001/);
+  assert.match(html("job-list-sidebar"), /派遣法第4条禁止業務/);
+  await change("job-page-size-select", "10");
+  ui("btn-job-next").click();
+  assert.match(html("job-pagination-bar"), /11〜20件/);
+  assert.doesNotMatch(html("job-list-sidebar"), /JOB-TYO-3001/);
+  assert.match(html("selected-job-detail"), /JOB-TYO-3001/, "Paging must not change the active job");
+  ui("btn-job-last").click();
+  assert.match(html("job-pagination-bar"), /21〜22件/);
+  ui("btn-job-prev").click();
+  assert.match(html("job-pagination-bar"), /11〜20件/);
+  ui("btn-job-first").click();
+  assert.match(html("job-pagination-bar"), /1〜10件/);
+
+  ui("job-search-q").value = "  就業予定  ";
+  ui("job-filter-business-type").value = "placement";
+  ui("job-filter-status").value = "closed";
+  await change("job-filter-occupation", placementJob.isco_code);
+  assert.match(html("job-list-sidebar"), /募集終了[\s\S]*JOB-PLACEMENT/);
+  assert.match(html("selected-job-detail"), /紹介予定派遣[\s\S]*直接雇用移行前提/);
+  assert.match(html("selected-job-detail"), /就業場所別館[\s\S]*東京駅周辺/);
+  assert.match(html("selected-job-detail"), /勤務シフト:<\/strong> 10:00–19:00/);
+
+  for (const [query, message] of [
+    ["通信障害", /求人案件検索エラー:.*offline/],
+    ["応答不正", /求人案件検索エラー:.*求人一覧の応答形式が不正/],
+  ]) {
+    ui("job-search-q").value = query;
+    await searchJobs();
+    assert.match(toast(), message);
+    assert.match(html("job-list-sidebar"), /JOB-PLACEMENT/, "A failed search must not masquerade as no results");
+  }
+  await ui("btn-reset-jobs").click();
+  assert.match(toast(), /検索条件を初期状態にリセットしました/);
+  assert.match(html("job-list-sidebar"), /JOB-TYO-3001/);
+  assert.doesNotMatch(html("job-list-sidebar"), /JOB-PLACEMENT/, "Reset must return to open jobs");
+  assert.match(html("selected-job-detail"), /JOB-TYO-3001/);
+
+  await jobCard(prohibitedJob.job_id).click();
+  assert.match(toast(), /求人案件.*JOB-PROHIBITED.*完了 — 適格 0名/);
+  assert.match(html("selected-job-detail"), /全候補者の配置をハードブロック/);
+  assert.match(html("proposals-container"), /法令・資格ハード制約により配置不可/);
+  const adminTab = tabs.find((tab) => tab.id === "saas-admin");
+  adminTab.click();
+  assert.equal(adminTab.getAttribute("aria-selected"), "true", "Admin was opened in demo mode");
+  await demoToggle._on_change({ target: { checked: false } });
+  assert.equal(tabs.find((tab) => tab.id === "matching").getAttribute("aria-selected"), "true");
+  assert.equal(adminTab.getAttribute("aria-selected"), "false");
+  assert.ok(!ui("tab-saas-admin").classList.contains("active"));
+  assert.match(html("selected-job-detail"), /派遣禁止業務（紹介不可）/);
+  assert.match(html("proposals-container"), /紹介不可（法令・資格条件外）[\s\S]*除外理由: 派遣法第4条/);
+
+  await withApi({
+    "GET /api/v1/jobs/job-3001/candidates": () => reply(503, {}),
+  }, async () => {
+    await jobCard(mockJob.job_id).click();
+    assert.match(toast(), /案件選択エラー:.*503/);
+    assert.equal(html("candidate-deepdive-header"), "", "A failed job change cannot leave the previous candidate onscreen");
+  });
+  await jobCard(mockJob.job_id).click();
+  assert.match(toast(), /JOB-TYO-3001.*候補人材マッチング完了/);
+});
+
+// Keep candidate selection, feedback, and visible eligibility consistent through a rerank.
+{
+  const extraCandidates = Array.from({ length: 19 }, (_, i) => ({
+    ...mockCandidate2, staff_id: `stf-page-${i}`, staff_code: `STAFF-PAGE-${i}`,
+    proposal_id: `PROP-PAGE-${i}`, staff_masked_name: `候補者 ${i}`,
+    recommended: false,
+  }));
+  const excluded = {
+    ...extraCandidates.at(-1), eligible: false, final_score: 0, reasons: ["必須資格が未確認"],
+  };
+  let rankingFailure = false;
+  let lastPins;
+  let lastVerdict;
+  await withApi({
+    [matchingRoute(mockJob)]: async (url, _options, fallback) => {
+      lastPins = url.searchParams.get("pins");
+      if (rankingFailure) return reply(503, { error: "RANKING_UNAVAILABLE" });
+      const data = await (await fallback()).json();
+      const [first, second] = data.candidates;
+      const sparse = {
+        ...second, pii_status: null, home_area_label: null, qualifications: [],
+        recommended: false,
+        commute: { ...second.commute, public_points: null, summary: "経路の公開座標なし" },
+      };
+      const population = [first, sparse, ...extraCandidates.slice(0, -1), excluded];
+      const filtered = url.searchParams.get("include_ineligible") === "true"
+        ? population : population.filter((candidate) => candidate.eligible);
+      const moved = lastVerdict === "ACCEPT" ? first : lastVerdict === "REJECT" ? sparse : null;
+      const ranked = moved ? [...filtered.filter((c) => c !== moved), moved] : filtered;
+      return reply(200, {
+        ...data,
+        candidates: ranked.map((c) => ({ ...c, pinned: lastPins.split(",").includes(c.staff_id) })),
+        summary: { total_evaluated: 21, eligible_count: 20, recommended_count: 1, ineligible_count: 1 },
+        global_mcmf_summary: {
+          ...data.global_mcmf_summary,
+          optimality_scope: "all_eligible_candidates",
+          assigned_to_other_jobs: [{ staff_id: sparse.staff_id, staff_code: sparse.staff_code, job_code: "JOB-OTHER" }],
+        },
+      });
+    },
+    "GET /api/v1/staff/stf-1002": async (_url, _options, fallback) => {
+      const { staff } = await (await fallback()).json();
+      return reply(200, {
+        staff: { ...staff, availability_text: null, availability_date: "2026-07-01",
+          skill_levels: {}, employment_history: [], evidence_items: [] },
+      });
+    },
+    "POST /api/v1/matching/feedback": async (_url, options, fallback) => {
+      const request = JSON.parse(options.body);
+      lastVerdict = request.verdict;
+      const response = await fallback();
+      const data = await response.json();
+      const latest = data.feedback_history[0];
+      latest.reason_code = request.reason_code;
+      latest.extracted_tags = [];
+      const operator = mockOperators.find((op) => op.operator_id === request.operator_id);
+      return reply(response.status, {
+        ...data, learning_result: { targeted_axis_name: "commute", extracted_tags: [] },
+        operator_weights: { ...operator, feedback_count: operator.feedback_count + 1 },
+      });
+    },
+  }, async () => {
+    await demoToggle._on_change({ target: { checked: true } });
+    await searchJobs();
+    await change("candidate-page-size-select", "10");
+    assert.match(html("global-mcmf-banner"), /対象の連結成分で最適割当[\s\S]*STF-TYO-1002 → JOB-OTHER/);
+    assert.match(html("proposals-container"), /他案件\(JOB-OTHER\)に割当/);
+    assert.match(html("proposals-container"), /適格候補 #2/);
+    assert.match(html("candidate-pagination-bar"), /1〜10名/);
+
+    const control = ui("toggle-show-ineligible");
+    ui("btn-cand-next").click();
+    assert.match(html("candidate-pagination-bar"), /11〜20名/);
+    ui("btn-cand-last-bottom").click();
+    assert.match(html("candidate-pagination-bar"), /21〜21名/);
+    assert.match(html("proposals-container"), /必須資格が未確認/);
+    assert.match(ui("selected-candidate-badge").textContent, /STF-TYO-1001/,
+      "Changing pages must leave the selected candidate available in the detail pane");
+    control.checked = false;
+    rankingFailure = true;
+    await control._on_change({ target: control });
+    assert.match(toast(), /候補人材の表示更新エラー:.*RANKING_UNAVAILABLE/);
+    assert.match(html("proposals-container"), /必須資格が未確認/, "A failed filter must not pretend that records were removed");
+    rankingFailure = false;
+    await control._on_change({ target: control });
+    assert.match(html("candidate-pagination-bar"), /2 \/ 2 ページ/);
+    assert.doesNotMatch(html("proposals-container"), /必須資格が未確認/);
+    ui("btn-cand-prev-bottom").click();
+    assert.match(html("candidate-pagination-bar"), /1〜10名/);
+    ui("btn-cand-next-bottom").click();
+    ui("btn-cand-first").click();
+    assert.match(html("candidate-pagination-bar"), /1〜10名/);
+
+    const first = () => cards().find((c) => c.staffId === mockCandidate.staff_id);
+    const second = () => cards().find((c) => c.staffId === mockCandidate2.staff_id);
+    for (const key of ["Enter", " "]) {
+      const card = key === "Enter" ? second() : first();
+      let consumed = false;
+      await card._on_keydown({ target: card, key, preventDefault() { consumed = true; } });
+      assert.ok(consumed, `${key} selection must not trigger default browser behavior`);
+      assert.equal(cards().find((c) => c.getAttribute("aria-selected") === "true").staffId, card.staffId);
+      assert.match(ui("selected-candidate-badge").textContent, key === "Enter" ? /STF-TYO-1002/ : /STF-TYO-1001/);
+      if (key === "Enter") {
+        assert.equal(html("commute-map-svg"), "", "Missing public points must replace the previous route");
+        assert.match(ui("commute-route-summary").textContent, /経路の公開座標なし/);
+        assert.match(html("candidate-employment-history"), /就業履歴はありません/);
+        assert.match(html("candidate-evidence-list"), /まだ登録されていません/);
+        assert.match(html("candidate-deepdive-header"), /Class B デフォルトマスク/);
+        assert.match(html("candidate-deepdive-header"), /2026-07-01/);
+      }
+    }
+
+    const focusSecond = second();
+    await focusSecond.noteInput._on_focus({ currentTarget: focusSecond.noteInput });
+    assert.strictEqual(second(), focusSecond, "Focusing the editor must not replace the focused DOM node");
+    assert.equal(focusSecond.getAttribute("aria-selected"), "true");
+    assert.equal(first().getAttribute("aria-selected"), "false");
+    assert.ok(focusSecond.querySelector(".btn-inspect-cand").classList.contains("active"));
+    const focusFirst = first();
+    await focusFirst.reasonSelect._on_focus({ currentTarget: focusFirst.reasonSelect });
+    assert.strictEqual(first(), focusFirst);
+    assert.match(html("candidate-deepdive-header"), /STF-TYO-1001/);
+
+    const clickAction = (card, selector) => {
+      const btn = card.querySelector(selector);
+      let stopped = false;
+      const done = btn._on_click({ currentTarget: btn, stopPropagation() { stopped = true; } });
+      assert.ok(stopped, `${selector} must not also trigger the card's selection click`);
+      return done;
+    };
+    await clickAction(second(), ".btn-inspect-cand");
+    assert.match(ui("selected-candidate-badge").textContent, /STF-TYO-1002/);
+    await clickAction(second(), ".btn-pin-cand");
+    assert.equal(lastPins, "stf-1002");
+    assert.ok(second().classList.contains("pinned-candidate"));
+    assert.match(toast(), /ピン留めを設定しました/);
+    rankingFailure = true;
+    await clickAction(second(), ".btn-pin-cand");
+    assert.equal(lastPins, "");
+    assert.match(toast(), /ピン留めを解除しましたが、候補一覧を更新できませんでした.*RANKING_UNAVAILABLE/);
+    rankingFailure = false;
+    await recalculate();
+    assert.ok(!second().classList.contains("pinned-candidate"), "Retry must reapply the current pin state");
+
+    const verdict = (card, label) => card.fbBtns.find((btn) => btn.getAttribute("data-verdict") === label);
+    second().noteInput.value = "";
+    second().reasonSelect.value = "SKILL_MISMATCH";
+    second().reasonSelect._on_change({ currentTarget: second().reasonSelect });
+    const reject = verdict(second(), "REJECT");
+    await reject._on_click({ currentTarget: reject, stopPropagation() {} });
+    assert.equal(lastPostedFeedbackBody.staff_id, "stf-1002");
+    assert.equal(lastPostedFeedbackBody.reason_code, "SKILL_MISMATCH");
+    assert.match(toast(), /反映完了 \(REJECT\): 主軸 commute/);
+    assert.match(html("candidate-pagination-bar"), /1〜10名/);
+    assert.equal(first().getAttribute("aria-selected"), "true", "Rejection must select someone still on the page");
+    assert.match(ui("selected-candidate-badge").textContent, /STF-TYO-1001/);
+    ui("btn-cand-last").click();
+    assert.match(html("proposals-container"), /feedback-history-strip[\s\S]*👎 見送り[\s\S]*スキル要件の過不足/);
+    ui("btn-cand-first").click();
+
+    const accept = verdict(first(), "ACCEPT");
+    await accept._on_click({ currentTarget: accept });
+    assert.match(toast(), /反映完了 \(ACCEPT\): 主軸 commute/);
+    assert.match(html("candidate-pagination-bar"), /11〜20名/);
+    assert.match(html("proposals-container"), /feedback-history-strip[\s\S]*👍 妥当/);
+    assert.equal(first().getAttribute("aria-selected"), "true", "Acceptance must follow the retained candidate to its new page");
+    control.checked = true;
+  });
+}
+await searchJobs();
+
+// An ambiguous reveal must never display data, and a bad audit read is not a clean chain.
+{
+  let revealResult;
+  let auditResult;
+  let revealBody;
+  await withApi({
+    "POST /api/v1/staff/stf-1001/reveal-pii": (_url, options) => {
+      revealBody = JSON.parse(options.body);
+      return revealResult;
+    },
+    "GET /api/v1/audit/chain": async (_url, _options, fallback) => {
+      if (auditResult === "offline") throw new TypeError("offline");
+      if (auditResult === "malformed") return reply(200, { verified: true, records: null });
+      if (auditResult === "empty") return reply(200, { verified: true, records: [] });
+      const data = await (await fallback()).json();
+      return reply(200, { ...data, verified: auditResult !== "tampered" });
+    },
+  }, async () => {
+    await switchTenant(firstTenant);
+    await switchRole("Operator");
+    ui("jit-ticket-input").value = "  DEMO-TICKET  ";
+    ui("pii-reason-input").value = "  就業条件を確認  ";
+    const output = () => ui("deepdive-pii-audit-msg").textContent;
+    for (const [status, data, message] of [
+      [503, { decision: "ALLOW" }, /開示結果を確認できませんでした/],
+      [200, { decision: "INDETERMINATE" }, /開示結果を確認できませんでした/],
+      [403, { error: "JIT_REQUIRED" }, /開示拒否: JIT_REQUIRED$/],
+      [403, {}, /開示拒否: 理由を取得できませんでした$/],
+    ]) {
+      revealResult = reply(status, { ...data, unmasked_data: { fixture: "must-not-render" } });
+      await clickReveal("candidate-deepdive-header");
+      assert.match(output(), message);
+      assert.doesNotMatch(output(), /must-not-render|デモ監査 #/, "An unconfirmed response cannot supply data or an audit receipt");
+      assert.doesNotMatch(toast(), /開示成功/);
+    }
+    assert.deepEqual(revealBody, { pii_class: "ClassB", business_reason: "就業条件を確認", jit_ticket_id: "DEMO-TICKET" });
+
+    for (const failure of ["offline", "malformed"]) {
+      assert.match(auditList.innerHTML, /audit-staff-first/);
+      auditResult = failure;
+      await clickReveal("candidate-deepdive-header");
+      assert.equal(auditList.innerHTML, "", `An ${failure} audit read must remove stale records`);
+      assert.equal(ui("audit-integrity-badge").textContent, "監査記録を取得できませんでした");
+      auditResult = null;
+      await clickReveal("candidate-deepdive-header");
+    }
+    auditResult = "tampered";
+    await clickReveal("candidate-deepdive-header");
+    assert.match(ui("audit-integrity-badge").textContent, /TAMPER DETECTED/);
+    assert.match(auditList.innerHTML, /audit-staff-first/, "Tampering must be distinguished from an unavailable chain");
+    auditResult = "empty";
+    await clickReveal("candidate-deepdive-header");
+    assert.match(ui("audit-integrity-badge").textContent, /VERIFIED \(0 records\)/);
+    assert.match(auditList.innerHTML, /まだ PII 開示監査イベントはありません/);
+  });
+}
+
+// Fail closed on unconfirmed or cross-candidate write receipts and keep unsaved input for retry.
+{
+  let introReceipt;
+  let evidenceReceipt;
+  let writes = 0;
+  await withApi({
+    "POST /api/v1/staff/stf-1001/evidence": () => { writes++; return evidenceReceipt; },
+    "POST /api/v1/introductions": () => { writes++; return introReceipt; },
+  }, async () => {
+    const goodTarget = { ...mockIntroduction, note: "違う記録を表示しない" };
+    const priorIntroductions = introductionsPanel.innerHTML;
+    introNote.value = "未送信の紹介コメント";
+    for (const [status, data] of [
+      [503, { created: true, introduction: goodTarget }],
+      [201, { created: true, introduction: { ...goodTarget, job_id: "job-other" } }],
+      [201, { created: true, introduction: { ...goodTarget, staff_id: "stf-1002" } }],
+    ]) {
+      introReceipt = reply(status, data);
+      await createIntro();
+      assert.match(toast(), /登録を確認できませんでした.*再送する前に記録を確認/);
+      assert.equal(introNote.value, "未送信の紹介コメント");
+      assert.equal(introductionsPanel.innerHTML, priorIntroductions);
+    }
+    evidenceNote.value = "  ";
+    await submitEvidence();
+    assert.match(toast(), /エビデンスメモを入力してください/);
+    assert.equal(writes, 3, "Blank evidence must not send a POST");
+
+    const priorEvidence = evidenceList.innerHTML;
+    const added = { id: "ev-new", verification: "unverified" };
+    evidenceNote.value = "未保存の確認事項";
+    for (const receipt of [
+      { staff_id: "stf-1002", added, evidence_items: [added] },
+      { staff_id: "stf-1001", added, evidence_items: [] },
+    ]) {
+      evidenceReceipt = reply(201, receipt);
+      await submitEvidence();
+      assert.match(toast(), /保存を確認できませんでした.*入力内容は保持/);
+      assert.equal(evidenceNote.value, "未保存の確認事項");
+      assert.equal(evidenceList.innerHTML, priorEvidence);
+    }
+    await withApi({ "GET /api/v1/jobs": () => reply(200, { jobs: [] }) }, async () => {
+      await searchJobs();
+      await submitEvidence();
+      assert.match(toast(), /追記する候補者を選択/);
+      await createIntro();
+      assert.match(toast(), /登録する案件と候補者を選択/);
+      assert.equal(writes, 5, "An empty search cannot target the previous job or candidate for writes");
+    });
+  });
+}
+
+// Placement interviews require recorded consent; a stale or unrelated receipt cannot advance the record.
+{
+  const record = {
+    ...mockIntroduction, intro_id: "intro-placement", job_id: placementJob.job_id,
+    job_title: placementJob.title, business_type: "placement", status: "requested", candidate_consent: false,
+  };
+  let incorrectReceipt = true;
+  let listFailure;
+  const sentActions = [];
+  await withApi({
+    "GET /api/v1/jobs": () => reply(200, { jobs: [placementJob] }),
+    [matchingRoute(placementJob)]: jobResponse(placementJob),
+    "GET /api/v1/introductions": (url) => {
+      assert.equal(url.searchParams.get("job_id"), placementJob.job_id);
+      if (listFailure === "offline") throw new TypeError("offline");
+      if (listFailure === "malformed") return reply(200, { introductions: null });
+      return reply(200, { introductions: [record, mockIntroduction] });
+    },
+    "POST /api/v1/introductions/intro-placement/action": (_url, options) => {
+      const { action } = JSON.parse(options.body);
+      sentActions.push(action);
+      if (incorrectReceipt) return reply(200, { introduction: { ...record, status: "consented", job_id: "job-other" } });
+      record.status = { record_consent: "consented", propose_interview: "interview_scheduled", cancel: "cancelled" }[action];
+      if (action === "record_consent") record.candidate_consent = true;
+      return reply(200, { introduction: { ...record } });
+    },
+  }, async () => {
+    listFailure = "malformed";
+    await searchJobs();
+    assert.match(introductionsPanel.textContent, /紹介手続の一覧を取得できませんでした/);
+    assert.match(html("candidate-deepdive-header"), /STF-TYO-1001/, "A bad introductions list must not hide the staff profile");
+    assert.equal(introductionsPanel.querySelectorAll(".btn-intro-action").length, 0);
+    listFailure = null;
+    await searchJobs();
+    assert.doesNotMatch(introductionsPanel.innerHTML, /intro-5001/, "Only introductions for the selected job are relevant");
+    assert.ok(!introductionButton("propose_interview") && !introductionButton("confirm_placement"));
+    await clickIntroduction("record_consent");
+    assert.match(toast(), /更新を確認できませんでした/);
+    assert.ok(introductionButton("record_consent") && !introductionButton("propose_interview"));
+
+    incorrectReceipt = false;
+    await clickIntroduction("record_consent");
+    assert.match(introductionsPanel.innerHTML, /本人同意を記録済/);
+    assert.ok(introductionButton("propose_interview") && introductionButton("confirm_placement"));
+    listFailure = "offline";
+    await clickIntroduction("propose_interview");
+    assert.match(toast(), /更新しましたが、一覧を再取得できませんでした/);
+    listFailure = null;
+    await recalculate();
+    assert.match(introductionsPanel.innerHTML, /事前面談日程を記録済/);
+    assert.ok(!introductionButton("propose_interview") && introductionButton("confirm_placement"));
+    await clickIntroduction("cancel");
+    assert.match(introductionsPanel.innerHTML, /辞退・見送り/);
+    assert.equal(introductionsPanel.querySelectorAll(".btn-intro-action").length, 0, "Cancellation must remove all continuation actions");
+    assert.deepEqual(sentActions, ["record_consent", "record_consent", "propose_interview", "cancel"]);
+  });
+}
+
+// Neither a late success nor a late failure should overwrite a newer search.
+for (const oldOutcome of ["success", "network failure"]) {
+  let releaseSearch;
+  const pendingSearch = new Promise((resolve) => { releaseSearch = resolve; });
+  await withApi({
+    "GET /api/v1/jobs": async (url) => {
+      if (url.searchParams.get("q") !== "旧条件") return reply(200, { jobs: [mockJob] });
+      await pendingSearch;
+      if (oldOutcome === "network failure") throw new TypeError("old request offline");
+      return reply(200, { jobs: [prohibitedJob] });
+    },
+  }, async () => {
+    ui("job-search-q").value = "旧条件";
+    const older = searchJobs();
+    ui("job-search-q").value = "新条件";
+    await searchJobs();
+    const currentToast = toast();
+    releaseSearch();
+    await older;
+    assert.match(currentToast, /検索完了: 1件ヒット/);
+    assert.equal(toast(), currentToast, `${oldOutcome} cannot replace the latest search status`);
+    assert.match(html("selected-job-detail"), /JOB-TYO-3001/);
+    assert.doesNotMatch(html("job-list-sidebar"), /JOB-PROHIBITED/, "A late result cannot restore stale jobs");
+  });
 }
 
 console.log("[OK] Web Portal UI Contract, Candidate Card Selection, Natural-Language Feedback, Demo Mode ON/OFF Toggle, 10/20/50 Pagination, Responsive Breakpoints, BFF bindings, and DOM runtime execution verified.");

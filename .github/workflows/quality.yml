@@ -154,8 +154,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify Web Portal UI contract
-        run: node apps/web-portal/verify-ui-contract.mjs
+      - name: Verify Web Portal UI contract and coverage thresholds
+        run: |
+          npm --prefix apps/web-portal ci --ignore-scripts
+          npm --prefix apps/web-portal run test:ui:coverage:vitest
       - name: Check Fabric definitions without reaching any live workspace
         run: bash scripts/gates/verify-gate.sh G5-local
       - name: Verify 12-theorem synchronization in contracts/invariants.json
