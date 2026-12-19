@@ -201,7 +201,7 @@
             <li><strong>G2-3 (セキュリティクレート高カバレッジ &amp; 変異テスト):</strong> <code>crates/security-guard</code> の <code>cargo-llvm-cov</code> が <strong>Line &ge; 95%, Branch &ge; 90%</strong>、かつ <code>cargo-mutants</code> の Mutation Score が <strong>&ge; 90%</strong> であること。</li>
             <li><strong>G2-4 (動的テナント追加・削除 E2E):</strong> <code>shared_rls</code> テナントと <code>deployment_stamp</code> テナントを各2社プロビジョニングし、分離動作確認後に削除して Azure 上の孤児リソースが <strong>0件</strong> であることを確認。</li>
           </ul>
-          <p><strong>G2-1 の検証範囲:</strong> Rust は現在の PII オラクル480件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、そのうち共有 RLS の240件で行可視性と開示可否を照合します。Deployment Stamp の SQL 検証と5,000ベクタの基準は未達です。</p>
+          <p><strong>G2-1 の検証範囲:</strong> Rust は PII オラクル1,920件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、Stamp で重複させない共有 RLS の640件（15分枠の残数0〜15件に対し各40件）を制限ロールで実行し、行可視性、開示可否、開示成功後の残数を照合します。日次上限はこの差分テストの対象外です。Deployment Stamp の1,280件は SQL 未検証で、5,000ベクタの基準も未達です。</p>
         </div>
       </section>
 

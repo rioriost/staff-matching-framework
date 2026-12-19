@@ -346,11 +346,13 @@ pub fn can_reveal_pii_lean(
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use std::collections::HashSet;
     use std::fs;
     use std::path::PathBuf;
 
     #[derive(Debug, Deserialize)]
     struct LeanOracleFile {
+        pii_vectors_count: usize,
         pii_vectors: Vec<LeanPiiVector>,
     }
 
@@ -371,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn lean4_oracle_differential_test_all_480_vectors_match() {
+    fn lean4_oracle_pii_vectors_match() {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
         let raw = fs::read_to_string(&oracle_path)
@@ -381,17 +383,44 @@ mod tests {
 
         assert_eq!(
             oracle.pii_vectors.len(),
-            480,
-            "Expected 480 exhaustive PII/Isolation vectors from Lean 4"
+            oracle.pii_vectors_count,
+            "PII vector count must match the manifest"
         );
 
-        for v in oracle.pii_vectors.iter() {
+        let mut case_ids = HashSet::new();
+        let mut inputs = HashSet::new();
+        let mut shared_cases = 0;
+        for v in &oracle.pii_vectors {
             let mode = match v.mode.as_str() {
-                "SharedPoolRls" => IsolationMode::SharedPoolRls,
-                "DeploymentStamp" => IsolationMode::DeploymentStamp,
+                "SharedPoolRls" => {
+                    assert_eq!(v.principal_stamp, 10, "Shared RLS uses a single stamp");
+                    shared_cases += 1;
+                    IsolationMode::SharedPoolRls
+                }
+                "DeploymentStamp" => {
+                    assert!(matches!(v.principal_stamp, 10 | 20));
+                    IsolationMode::DeploymentStamp
+                }
                 other => panic!("Unknown isolation_mode: {}", other),
             };
             let role = AppRole::from_lean_str(&v.role).expect("valid role");
+            assert!(matches!(v.principal_tenant, 1 | 2));
+            assert_eq!((v.resource_tenant, v.resource_stamp), (1, 10));
+            assert!(v.velocity_tokens <= 15);
+            assert!(case_ids.insert(v.case_id), "Duplicate case #{}", v.case_id);
+            assert!(
+                inputs.insert((
+                    v.mode.as_str(),
+                    v.principal_tenant,
+                    v.principal_stamp,
+                    role.to_lean_str(),
+                    v.consent,
+                    v.jit_ticket,
+                    v.velocity_tokens,
+                )),
+                "Duplicate input in case #{}",
+                v.case_id
+            );
             let ctx = LeanPrincipalContext {
                 tenant_id: v.principal_tenant,
                 stamp_id: v.principal_stamp,
@@ -433,6 +462,12 @@ mod tests {
                 v.case_id
             );
         }
+        assert_eq!(shared_cases, 640, "SharedPoolRls PII vectors");
+        assert_eq!(
+            oracle.pii_vectors.len() - shared_cases,
+            1280,
+            "DeploymentStamp PII vectors"
+        );
     }
 
     fn operator_contact_context() -> AccessContext {
@@ -770,6 +805,15 @@ mod tests {
                     reveals_in_15m,
                     velocity_cap,
                 };
+                if mode == IsolationMode::SharedPoolRls {
+                    prop_assert_eq!(can_access_resource(&access_ctx), same_tenant);
+                    prop_assert_eq!(check_tenant_isolation_lean(mode, &lean_ctx, &lean_res), same_tenant);
+                    let matching_stamp = LeanPrincipalContext { stamp_id: resource_stamp, ..lean_ctx };
+                    prop_assert_eq!(
+                        can_reveal_pii_lean(mode, &lean_ctx, &lean_res),
+                        can_reveal_pii_lean(mode, &matching_stamp, &lean_res)
+                    );
+                }
                 let decision = evaluate_pii_access(&access_ctx);
                 if principal_tenant != resource_tenant {
                     prop_assert_eq!(decision, Decision::DenyCrossTenant);

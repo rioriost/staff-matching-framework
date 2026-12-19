@@ -26,14 +26,17 @@ def main : IO Unit := do
     TenantRole.Viewer
   ]
   let tenants := [1, 2]
-  let stamps := [10, 20]
   let consents := [true, false]
   let jits := [true, false]
-  let velocities := [0, 1, 20]
+  let velocities := List.range 16
 
   let mut piiRows : List String := []
   let mut caseId : Nat := 0
   for mode in modes do
+    -- Shared RLS ignores stamps, so emit only one representative stamp.
+    let stamps := match mode with
+      | IsolationMode.SharedPoolRls => [10]
+      | IsolationMode.DeploymentStamp => [10, 20]
     for tPrincipal in tenants do
       for sPrincipal in stamps do
         for role in roles do

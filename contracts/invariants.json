@@ -18,7 +18,7 @@
       "description": "In both SharedPoolRls and DeploymentStamp isolation modes, a principal authenticated under tenant T1 (or stamp S1) can never read, write, or infer records belonging to tenant T2 (T1 != T2) or stamp S2 (S1 != S2).",
       "rust_target": "crates/security-guard::check_tenant_isolation_lean",
       "rust_tests": [
-        "crates/security-guard::tests::lean4_oracle_differential_test_all_480_vectors_match",
+        "crates/security-guard::tests::lean4_oracle_pii_vectors_match",
         "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
       ],
       "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql",
@@ -43,7 +43,7 @@
       "description": "Unmasked PII access succeeds if and only if tenant matches, velocity tokens > 0, and role is authorized (Operator with candidate consent OR BranchManager/ComplianceOfficer with active unexpired JIT ticket). SecurityAdmin and Viewer are unconditionally denied raw PII reveal.",
       "rust_target": "crates/security-guard::can_reveal_pii_lean",
       "rust_tests": [
-        "crates/security-guard::tests::lean4_oracle_differential_test_all_480_vectors_match",
+        "crates/security-guard::tests::lean4_oracle_pii_vectors_match",
         "crates/security-guard::tests::velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies",
         "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
       ],

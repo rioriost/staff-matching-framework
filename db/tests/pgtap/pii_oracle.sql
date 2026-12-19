@@ -4,7 +4,7 @@
 \set oracle `jq -ce '{pii_vectors_count, pii_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN ISOLATION LEVEL READ COMMITTED;
-SELECT plan(484);
+SELECT plan(1285);
 
 CREATE TEMP TABLE oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_vectors') AS v(
@@ -14,16 +14,16 @@ SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_vectors') AS v(
 );
 SELECT is(count(*), (:'oracle'::jsonb ->> 'pii_vectors_count')::bigint, 'PII vector count matches the oracle manifest')
 FROM oracle_vectors;
-SELECT is(count(*), 240::bigint, 'DeploymentStamp vectors are excluded from this shared database test')
-FROM oracle_vectors WHERE mode = 'DeploymentStamp';
-SELECT is(count(DISTINCT (principal_tenant, principal_stamp, resource_tenant, resource_stamp,
-                          role, consent, jit_ticket, velocity_tokens)), 240::bigint,
-          'The oracle contains 240 distinct SharedPoolRls inputs')
-FROM oracle_vectors WHERE mode = 'SharedPoolRls';
+SELECT results_eq(
+    $$SELECT mode, count(*) FROM oracle_vectors GROUP BY mode ORDER BY mode$$,
+    $$VALUES ('DeploymentStamp', 1280::bigint), ('SharedPoolRls', 640::bigint)$$,
+    'The oracle contains 640 SharedPoolRls vectors and 1280 DeploymentStamp vectors (not run here)'
+);
 
 CREATE TEMP TABLE oracle_tenants AS
 SELECT tenant_no, tenant_id, md5('tap-oracle-staff-' || tenant_no)::uuid AS staff_id,
-       md5('tap-oracle-order-' || tenant_no)::uuid AS order_id
+       md5('tap-oracle-order-' || tenant_no)::uuid AS order_id,
+       md5('tap-oracle-history-' || tenant_no)::uuid AS history_proposal_id
 FROM (VALUES (1, :'tenant_1'::uuid), (2, :'tenant_2'::uuid)) AS t(tenant_no, tenant_id);
 
 CREATE TEMP TABLE oracle_cases AS
@@ -42,8 +42,17 @@ FROM oracle_vectors v
 JOIN oracle_tenants p ON p.tenant_no = v.principal_tenant
 JOIN oracle_tenants r ON r.tenant_no = v.resource_tenant
 WHERE v.mode = 'SharedPoolRls';
-ALTER TABLE oracle_cases ADD PRIMARY KEY (case_id);
-SELECT is(count(*), 240::bigint, 'All SharedPoolRls vectors have runnable fixtures') FROM oracle_cases;
+ALTER TABLE oracle_cases
+    ADD PRIMARY KEY (case_id),
+    ALTER COLUMN velocity_tokens SET NOT NULL,
+    ADD CHECK (velocity_tokens BETWEEN 0 AND 15);
+SELECT is(count(*), 640::bigint, 'All SharedPoolRls vectors have runnable fixtures') FROM oracle_cases;
+SELECT results_eq(
+    $$SELECT velocity_tokens, count(DISTINCT (principal_tenant, resource_tenant, role, consent, jit_ticket))
+      FROM oracle_cases GROUP BY velocity_tokens ORDER BY velocity_tokens$$,
+    $$SELECT balance, 40::bigint FROM generate_series(0, 15) AS s(balance)$$,
+    'Each exact balance has 40 distinct SharedPoolRls inputs without counting stamps'
+);
 
 -- Keep tenant and branch context valid on both sides of a cross-tenant probe.
 UPDATE saas_control.tenant_placements SET isolation_mode = 'shared_rls' WHERE tenant_id = :'tenant_2';
@@ -68,7 +77,9 @@ SELECT tenant_id, staff_id, :'branch', convert_to('Synthetic name', 'UTF8'), '\x
        convert_to('555-0100', 'UTF8'), convert_to('oracle@example.invalid', 'UTF8')
 FROM oracle_tenants;
 INSERT INTO matching_core.match_proposals (tenant_id, proposal_id, order_id, staff_id, base_score_bp, final_score_bp)
-SELECT resource_id, proposal_id, order_id, staff_id, 8000, 8500 FROM oracle_cases;
+SELECT resource_id, proposal_id, order_id, staff_id, 8000, 8500 FROM oracle_cases
+UNION ALL
+SELECT tenant_id, history_proposal_id, order_id, staff_id, 8000, 8500 FROM oracle_tenants;
 
 INSERT INTO pii_vault.staff_reveal_authorizations
     (tenant_id, authorization_id, staff_id, proposal_id, purpose_code, kind, grantee_user_id, approved_by_user_id, expires_at)
@@ -81,24 +92,41 @@ CROSS JOIN LATERAL (VALUES
 ) AS a(id, kind, grantee, approver, present)
 WHERE a.present;
 
--- Spend the difference between the SQL 15-minute quota and the Lean token balance.
+-- Historical operator reveals belong to the caller's own tenant even for cross-tenant probes.
 INSERT INTO pii_vault.pii_access_audit_ledger
     (tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, revealed_at)
-SELECT principal_id, actor_id, role, staff_id, proposal_id, 'candidate_offer_call', now() - interval '1 minute'
-FROM oracle_cases CROSS JOIN LATERAL generate_series(1, greatest(0, 15 - velocity_tokens));
+SELECT c.principal_id, c.actor_id, 'Operator', t.staff_id, t.history_proposal_id,
+       'candidate_offer_call', statement_timestamp() - interval '1 minute'
+FROM oracle_cases c
+JOIN oracle_tenants t ON t.tenant_id = c.principal_id
+CROSS JOIN LATERAL generate_series(1, 15 - c.velocity_tokens);
+
+SELECT is(count(*), 0::bigint, 'Each actor starts at the exact oracle balance with daily headroom')
+FROM oracle_cases c
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE revealed_at >= statement_timestamp() - interval '15 minutes') AS used_15m,
+           count(*) AS used_24h
+    FROM pii_vault.pii_access_audit_ledger
+    WHERE tenant_id = c.principal_id AND operator_id = c.actor_id
+      AND revealed_at >= statement_timestamp() - interval '24 hours'
+) AS history
+WHERE history.used_15m <> 15 - c.velocity_tokens OR history.used_24h >= 60;
 
 CREATE FUNCTION pg_temp.oracle_reveal(staff uuid, proposal uuid, jit uuid)
-RETURNS boolean LANGUAGE plpgsql AS $$
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    quota integer;
 BEGIN
-    PERFORM 1 FROM pii_vault.reveal_staff_contact(staff, proposal, 'candidate_offer_call', jit);
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Oracle reveal returned neither a contact nor an explicit denial';
+    SELECT remaining_15m_quota INTO STRICT quota
+    FROM pii_vault.reveal_staff_contact(staff, proposal, 'candidate_offer_call', jit);
+    IF quota IS NULL THEN
+        RAISE EXCEPTION 'Oracle reveal returned a contact without a quota balance';
     END IF;
-    RETURN true;
+    RETURN quota;
 EXCEPTION WHEN SQLSTATE '42501' OR SQLSTATE '54000' THEN
     IF (SQLSTATE = '42501' AND (starts_with(SQLERRM, 'PII_ACCESS_DENIED:') OR starts_with(SQLERRM, 'PII_CONTEXT_INVALID:')))
        OR (SQLSTATE = '54000' AND starts_with(SQLERRM, 'PII_RATE_LIMIT_EXCEEDED:')) THEN
-        RETURN false;
+        RETURN NULL;
     END IF;
     RAISE;
 END;
@@ -118,9 +146,10 @@ SELECT format($$
     SELECT is(EXISTS (SELECT 1 FROM matching_core.staff_profiles WHERE staff_id = %4$L),
               %7$L::boolean, 'SharedPoolRls case %9$s: masked profile visibility');
     SELECT is(pg_temp.oracle_reveal(%4$L, %5$L, %6$L),
-              %8$L::boolean, 'SharedPoolRls case %9$s: contact reveal');
+              %8$L::integer, 'SharedPoolRls case %9$s: contact denied or revealed with exact remaining quota');
     RESET ROLE;
-$$, principal_id, actor_id, role, staff_id, proposal_id, jit_id, expected_isolation_ok, expected_pii_reveal_ok, case_id)
+$$, principal_id, actor_id, role, staff_id, proposal_id, jit_id, expected_isolation_ok,
+    CASE WHEN expected_pii_reveal_ok THEN velocity_tokens - 1 END, case_id)
 FROM oracle_cases ORDER BY case_id
 \gexec
 
