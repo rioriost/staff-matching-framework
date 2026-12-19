@@ -111,8 +111,9 @@ WITH target_orders AS (
            o.work_station_cd, o.work_location_geom,
            o.min_pay_rate, o.max_pay_rate, o.start_date, o.end_date,
            o.contract_days, o.required_qual_codes, o.search_query_text,
-           s.job_embedding, o.revision
+           s.job_embedding, o.revision, occupation.is_day_dispatch_exempt
       FROM matching_core.job_orders o
+      JOIN industry_master.m_mhlw_occupations occupation ON occupation.occupation_cd = o.occupation_cd
       -- Publication Gate を通過し、現在の revision と一致するAI派生データのみ結合
       LEFT JOIN matching_core.v_published_job_order_ai s
         ON s.tenant_id = o.tenant_id
@@ -154,8 +155,15 @@ hard_filtered_candidates AS (
        AND sp.verified_qual_codes @&gt; o.required_qual_codes
        -- ハード制約③: 労働者派遣法 離職後1年以内の元の雇用主への派遣禁止
        AND NOT (o.client_id = ANY(sp.recent_1yr_direct_employer_ids))
-       -- ハード制約④: 日雇派遣(30日以内)原則禁止と例外要件チェック
-       AND (o.contract_days &gt;= 31 OR sp.day_dispatch_exception_eligible = TRUE)
+       -- ハード制約④: 両端を含む期間と契約日数を確認し、短期の場合は例外を要求
+       AND CASE
+           WHEN isfinite(o.start_date) AND isfinite(o.end_date)
+                AND o.end_date &gt;= o.start_date AND o.contract_days &gt; 0
+           THEN (o.contract_days &gt;= 31 AND o.end_date - o.start_date &gt;= 30)
+                OR o.is_day_dispatch_exempt
+                OR (sp.day_dispatch_exception_eligible AND sp.day_dispatch_exception_verified)
+           ELSE FALSE
+       END
        -- ハード制約⑤: 個人単位(同一組織単位3年)および事業所単位抵触日チェック
        AND NOT EXISTS (
            SELECT 1

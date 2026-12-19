@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`010`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`011`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -223,7 +223,7 @@ export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
 export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜010)
+# 1. DDL マイグレーション (001〜011)
 for f in db/migrations/*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
@@ -260,7 +260,9 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `009` は AI ステージングの公開ビューを更新します。承認済みデータの信頼度は `0.85`〜`1.0` の範囲に限り、求人の差別表現フラグは JSON の真偽値 `false` の場合のみ許可します。不正なステージング行は公開せず、割当の必須条件を満たす候補の採点は、該当する埋め込みなしで続けます。既存の DB にも `009` を適用してください。
 
-`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では新しい BFF の起動前に `010` までの未適用マイグレーションを適用し、職業マスタの参照権限を含む `db/grants/production_runtime.sql` を再実行してください。
+`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では BFF の起動前に `011` までの未適用マイグレーションを適用し、職業マスタの参照権限を含む `db/grants/production_runtime.sql` を再実行してください。
+
+`011` では、契約日数と開始日・終了日を両端込みで数えた日数の双方が31日以上でない限り、職業マスタの例外指定か、スタッフの例外要件を確認した記録が必要です。日付が逆転しているなど無効な契約期間は例外があっても除外します。既存のスタッフ例外フラグだけでは許可しません。承認済みの根拠を確認して `day_dispatch_exception_eligible` と `day_dispatch_exception_verified` を両方 `true` として登録します。DB はその根拠自体を検証しません。
 
 ---
 

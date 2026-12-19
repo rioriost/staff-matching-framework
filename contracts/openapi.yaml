@@ -681,7 +681,7 @@ paths:
     post:
       operationId: solveGlobalMatching
       summary: Compute assignments without persisting placements
-      description: Production validates the signed Bearer token, tenant and principal UUIDs, and allocation role before connecting to PostgreSQL to check active shared-RLS membership. If supplied, operator_id must match the signed principal. A job marked dispatchable still cannot receive an assignment if its occupation is marked prohibited. When delta_job_id is supplied, only its connected component is solved. Each production BFF instance admits one allocation at a time, including database loading and solving, with no request queue.
+      description: Production validates the signed Bearer token, tenant and principal UUIDs, and allocation role before connecting to PostgreSQL to check active shared-RLS membership. If supplied, operator_id must match the signed principal. A job marked dispatchable still cannot receive an assignment if its occupation is marked prohibited. If the recorded duration or the inclusive date span is 30 days or less, an occupation exemption or an explicitly verified staff exception is required. When delta_job_id is supplied, only its connected component is solved. Each production BFF instance admits one allocation at a time, including database loading and solving, with no request queue.
       security:
         - signedPrincipal: []
       requestBody:

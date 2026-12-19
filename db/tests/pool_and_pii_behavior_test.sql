@@ -245,6 +245,69 @@ END
 $$;
 ROLLBACK;
 
+BEGIN;
+DO $$
+DECLARE
+    target_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
+    target_staff CONSTANT uuid := 'aaaaaaaa-0001-0001-0001-000000000001';
+    branch CONSTANT uuid := 'b0000000-0000-0000-0000-000000000001';
+    tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
+    actor CONSTANT uuid := '00000000-0000-0000-0000-000000000099';
+    contract_start CONSTANT date := '2026-10-10';
+    test_case RECORD;
+    exception_enabled BOOLEAN;
+BEGIN
+    UPDATE matching_core.staff_profiles
+       SET day_dispatch_exception_eligible = DEFAULT, day_dispatch_exception_verified = DEFAULT
+     WHERE tenant_id = tenant AND staff_id = target_staff
+     RETURNING day_dispatch_exception_eligible OR day_dispatch_exception_verified INTO STRICT exception_enabled;
+    IF exception_enabled THEN
+        RAISE EXCEPTION 'Staff exception must not be enabled by default';
+    END IF;
+
+    FOR test_case IN
+        SELECT * FROM (VALUES
+            ('30 days without exception', 30, contract_start + 29, 'ISCO-4120', false, false, false),
+            ('31 days without exception', 31, contract_start + 30, 'ISCO-4120', false, false, true),
+            ('30 calendar days recorded as 31', 31, contract_start + 29, 'ISCO-4120', false, false, false),
+            ('31 calendar days recorded as 30', 30, contract_start + 30, 'ISCO-4120', false, false, false),
+            ('legacy eligible flag only', 30, contract_start + 29, 'ISCO-4120', true, false, false),
+            ('verified but not eligible', 30, contract_start + 29, 'ISCO-4120', false, true, false),
+            ('verified staff exception', 30, contract_start + 29, 'ISCO-4120', true, true, true),
+            ('occupation exception', 30, contract_start + 29, 'ISCO-2512', false, false, true),
+            ('reversed dates with exceptions', 30, contract_start - 1, 'ISCO-2512', true, true, false),
+            ('non-finite end with exceptions', 30, '-infinity'::date, 'ISCO-2512', true, true, false),
+            ('zero contract days with exceptions', 0, contract_start + 29, 'ISCO-2512', true, true, false)
+        ) AS cases(label, days, end_date, occupation, eligible, verified, allowed)
+    LOOP
+        UPDATE matching_core.job_orders
+           SET start_date = contract_start, end_date = test_case.end_date, contract_days = test_case.days,
+               occupation_cd = test_case.occupation, workplace_id = 'f0000000-0000-0000-0000-000000000101',
+               dispatch_permitted = true, minimum_shift_rest_hours = 11
+         WHERE tenant_id = tenant AND order_id = target_order;
+        UPDATE matching_core.staff_profiles
+           SET day_dispatch_exception_eligible = test_case.eligible,
+               day_dispatch_exception_verified = test_case.verified
+         WHERE tenant_id = tenant AND staff_id = target_staff;
+
+        IF EXISTS (
+            SELECT 1 FROM matching_core.eligible_candidate_pairs(
+                tenant, branch, matching_core.verified_dispatch_order_ids(tenant, branch, ARRAY[target_order])
+            ) e WHERE e.staff_id = target_staff
+        ) IS DISTINCT FROM test_case.allowed THEN
+            RAISE EXCEPTION 'Preflight for %: expected %', test_case.label, test_case.allowed;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order]) e
+             WHERE e.staff_id = target_staff
+        ) IS DISTINCT FROM test_case.allowed THEN
+            RAISE EXCEPTION 'Scoring for %: expected %', test_case.label, test_case.allowed;
+        END IF;
+    END LOOP;
+END
+$$;
+ROLLBACK;
+
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public, contract_finance, matching_core, pii_vault FROM staffmatch_pool_verifier;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA pii_vault FROM staffmatch_pool_verifier;
 REVOKE USAGE ON SCHEMA public, saas_control, industry_master, contract_finance, matching_core, pii_vault FROM staffmatch_pool_verifier;
