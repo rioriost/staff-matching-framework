@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(418);
+SELECT plan(428);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -241,6 +241,30 @@ SELECT throws_ok(
     '23503', NULL, 'Removing a referenced staff profile cannot orphan or silently delete a proposal'
 );
 
+SELECT throws_ok(
+    format('INSERT INTO matching_core.%I (tenant_id, %I, source_revision, extracted_json, embedding_vec,
+                    schema_valid, confidence_score, gate_status)
+            VALUES (%L, %L, %L, %L, ARRAY[1.0], true, 0.95, ''auto_approved'')',
+           staging, entity_id, :'tenant_a', :'tenant_a', revision, '{"contains_discriminatory_terms":false}'),
+    '23514', NULL, staging || ': a ' || label || ' revision cannot be staged even with approval'
+)
+FROM (VALUES ('job_order_ai_staging', 'order_id'), ('staff_ai_staging', 'staff_id')) AS sources(staging, entity_id)
+CROSS JOIN (VALUES (2, 'future'), (0, 'stale')) AS versions(revision, label);
+SELECT throws_ok(
+    format('INSERT INTO matching_core.%I (tenant_id, %I, source_revision, extracted_json, embedding_vec)
+            VALUES (%L, %L, 1, %L, ARRAY[1.0])', staging, entity_id, :'tenant_a', :'tenant_b', '{}'),
+    '23503', NULL, staging || ': a source must exist in the same tenant'
+)
+FROM (VALUES ('job_order_ai_staging', 'order_id'), ('staff_ai_staging', 'staff_id')) AS sources(staging, entity_id);
+
+UPDATE matching_core.job_orders SET title = 'Revised job' WHERE tenant_id = :'tenant_a';
+UPDATE matching_core.staff_profiles SET resume_search_text = 'Revised staff' WHERE tenant_id = :'tenant_a';
+SELECT throws_ok(
+    format('UPDATE matching_core.%I SET source_revision = 2 WHERE tenant_id = %L', staging, :'tenant_a'),
+    '23514', NULL, staging || ': a retained artifact cannot be retagged to the current revision'
+)
+FROM (VALUES ('job_order_ai_staging'), ('staff_ai_staging')) AS sources(staging);
+
 SELECT is(pg_temp.affected_rows(format('DELETE FROM %s WHERE tenant_id = $1', relation), :'tenant_a'),
           1::bigint, relation || ': tenant A can delete its own row')
 FROM rls_tests ORDER BY sequence DESC;
@@ -251,6 +275,11 @@ SELECT is_empty(
     format('SELECT 1 FROM matching_core.match_proposals WHERE tenant_id = %L', :'tenant_b'),
     'Tenant deletion still cascades to its proposals'
 );
+SELECT is_empty(
+    format('SELECT 1 FROM matching_core.%I WHERE tenant_id = %L', staging, :'tenant_b'),
+    staging || ': tenant deletion removes its source-derived staging rows'
+)
+FROM (VALUES ('job_order_ai_staging'), ('staff_ai_staging')) AS sources(staging);
 
 SELECT * FROM finish();
 ROLLBACK;
