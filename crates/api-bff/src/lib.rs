@@ -4143,7 +4143,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn natural_language_feedback_updates_multi_axis_weights_and_reranks_for_same_operator() {
+    async fn natural_language_feedback_reranks_the_pair_even_when_weights_are_held() {
         let app = build_app(AppState::new_seeded());
 
         // 1. Check baseline score of stf-1002 on job-3001 for op-a and op-b
@@ -4203,6 +4203,14 @@ mod tests {
         assert_eq!(
             fb_json["learning_result"]["primary_weight_direction_verified"],
             true
+        );
+        assert_eq!(
+            fb_json["learning_result"]["weight_update_blocked_by_score_direction"],
+            true
+        );
+        assert_eq!(
+            fb_json["operator_weights"]["weights_bp"],
+            before_json["operator_weights"]["weights_bp"]
         );
         assert!(
             fb_json["feedback_entry"]["extracted_tags"]

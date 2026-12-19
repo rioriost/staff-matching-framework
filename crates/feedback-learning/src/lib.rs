@@ -5,6 +5,7 @@ use staff_matching_domain::{FeedbackReasonCode, FeedbackVerdict, OperatorWeights
 
 pub const MIN_WEIGHT_BP: u32 = 500;
 pub const MAX_WEIGHT_BP: u32 = 3000;
+const SCORE_DIRECTION_TOLERANCE: f64 = 1e-12;
 
 /// Exact Lean 4 `updateWeightBp` implementation (`INV-LEARN-04`).
 /// For an in-range initial weight:
@@ -81,6 +82,7 @@ pub struct FeedbackUpdateResult {
     pub extracted_tags: Vec<String>,
     pub primary_weight_direction_verified: bool,
     pub score_changed_in_verdict_direction: bool,
+    pub weight_update_blocked_by_score_direction: bool,
 }
 
 /// Scrubs accidental raw PII (phone numbers, email addresses, 12-digit numbers) from free-text
@@ -443,7 +445,8 @@ fn axis_to_reason_code(axis_idx: usize, verdict: FeedbackVerdict) -> FeedbackRea
 }
 
 /// Maps a reason code + optional natural-language operator note to the 5 feature axes
-/// `[skill, graph, commute, tariff, retention]` and applies the weight rule modeled in Lean (`INV-LEARN-04`).
+/// `[skill, graph, commute, tariff, retention]`. The proposed weight changes are applied together
+/// only when they move the normalized score of this pair in the verdict direction.
 pub fn apply_operator_feedback_with_note(
     weights: &mut OperatorWeights,
     verdict: FeedbackVerdict,
@@ -470,8 +473,8 @@ pub fn apply_operator_feedback_with_note(
         FeedbackReasonCode::TariffGap => (3, reason_code),
         FeedbackReasonCode::RetentionRisk => (4, reason_code),
         FeedbackReasonCode::NaturalLanguageAuto => {
-            // Prefer first NL signal aligned with the verdict's polarity, else first NL signal,
-            // else fallback to strongest/weakest axis in `sample_breakdown`.
+            // Without a note signal, the strongest feature cannot move the normalized score
+            // against the direction of its weight change.
             if let Some(sig) = nl
                 .signals
                 .iter()
@@ -480,35 +483,24 @@ pub fn apply_operator_feedback_with_note(
             {
                 (sig.axis_index, axis_to_reason_code(sig.axis_index, verdict))
             } else {
-                let feats = sample_breakdown.as_array();
-                let fallback_idx = match verdict {
-                    FeedbackVerdict::Accept => feats
-                        .iter()
-                        .enumerate()
-                        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0),
-                    FeedbackVerdict::Modify | FeedbackVerdict::Reject => feats
-                        .iter()
-                        .enumerate()
-                        .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0),
-                };
+                let fallback_idx = sample_breakdown
+                    .as_array()
+                    .into_iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(idx, _)| idx)
+                    .expect("five scoring axes");
                 (fallback_idx, axis_to_reason_code(fallback_idx, verdict))
             }
         }
     };
 
     let axis_name = AXIS_NAMES[axis_idx];
-    weights.weights_bp[axis_idx] = update_weight_bp(weights.weights_bp[axis_idx], verdict, step_bp);
+    let mut proposed = weights.clone();
+    proposed.weights_bp[axis_idx] = update_weight_bp(prev_weights[axis_idx], verdict, step_bp);
+    let mut affected_axes = vec![axis_idx];
 
-    let mut extracted_axes = vec![format!(
-        "{} ({}→{}bp)",
-        axis_name, prev_weights[axis_idx], weights.weights_bp[axis_idx]
-    )];
-
-    // Apply proportional secondary updates for additional axes detected in the natural-language note
+    // Propose proportional secondary updates for additional axes detected in the note.
     let secondary_step = (step_bp / 2).max(40);
     for sig in &nl.signals {
         if sig.axis_index == axis_idx {
@@ -521,24 +513,45 @@ pub fn apply_operator_feedback_with_note(
                 _ => FeedbackVerdict::Modify,
             },
         };
-        let before = weights.weights_bp[sig.axis_index];
-        let after = update_weight_bp(before, sec_verdict, secondary_step);
-        weights.weights_bp[sig.axis_index] = after;
-        extracted_axes.push(format!("{} ({}→{}bp)", sig.axis_name, before, after));
+        proposed.weights_bp[sig.axis_index] = update_weight_bp(
+            proposed.weights_bp[sig.axis_index],
+            sec_verdict,
+            secondary_step,
+        );
+        affected_axes.push(sig.axis_index);
     }
 
+    let proposed_score = compute_personalized_score(&proposed, sample_breakdown);
+    let score_changed_in_verdict_direction = match verdict {
+        FeedbackVerdict::Accept => proposed_score - prev_score > SCORE_DIRECTION_TOLERANCE,
+        FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
+            prev_score - proposed_score > SCORE_DIRECTION_TOLERANCE
+        }
+    };
+    let weight_update_blocked_by_score_direction =
+        proposed.weights_bp != prev_weights && !score_changed_in_verdict_direction;
+    let updated_score = if score_changed_in_verdict_direction {
+        weights.weights_bp = proposed.weights_bp;
+        proposed_score
+    } else {
+        prev_score
+    };
     weights.feedback_count += 1;
 
-    let updated_score = compute_personalized_score(weights, sample_breakdown);
+    let extracted_axes = affected_axes
+        .into_iter()
+        .map(|idx| {
+            format!(
+                "{} ({}→{}bp)",
+                AXIS_NAMES[idx], prev_weights[idx], weights.weights_bp[idx]
+            )
+        })
+        .collect();
     let primary_weight_direction_verified = match verdict {
         FeedbackVerdict::Accept => weights.weights_bp[axis_idx] >= prev_weights[axis_idx],
         FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
             weights.weights_bp[axis_idx] <= prev_weights[axis_idx]
         }
-    };
-    let score_changed_in_verdict_direction = match verdict {
-        FeedbackVerdict::Accept => updated_score > prev_score,
-        FeedbackVerdict::Modify | FeedbackVerdict::Reject => updated_score < prev_score,
     };
 
     let mut extracted_tags = nl.extracted_tags;
@@ -559,11 +572,12 @@ pub fn apply_operator_feedback_with_note(
         extracted_tags,
         primary_weight_direction_verified,
         score_changed_in_verdict_direction,
+        weight_update_blocked_by_score_direction,
     }
 }
 
 /// Maps a reason code to the primary feature axis in `[skill, graph, commute, tariff, retention]`
-/// and applies the single-axis weight rule modeled in Lean (`INV-LEARN-04`).
+/// and applies the proposed single-axis weight change subject to the verdict direction check.
 pub fn apply_operator_feedback(
     weights: &mut OperatorWeights,
     verdict: FeedbackVerdict,
@@ -688,20 +702,35 @@ mod tests {
             };
             let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
             weights.weights_bp = v.weights_bp;
+            let mut proposed = weights.clone();
+            proposed.weights_bp[v.axis] =
+                update_weight_bp(proposed.weights_bp[v.axis], v.verdict, v.step_bp);
+            assert_eq!(proposed.weights_bp, v.updated_weights_bp, "case {case}");
+            let proposed_score = compute_personalized_score(&proposed, &sample);
+            let expected_move = matches!(
+                (v.verdict, &v.expected_score_direction),
+                (FeedbackVerdict::Accept, ScoreDirection::Higher)
+                    | (
+                        FeedbackVerdict::Modify | FeedbackVerdict::Reject,
+                        ScoreDirection::Lower
+                    )
+            );
+            let expected_applied = if expected_move {
+                v.updated_weights_bp
+            } else {
+                v.weights_bp
+            };
             let update =
                 apply_operator_feedback(&mut weights, v.verdict, reason, v.step_bp, &sample);
 
             assert_eq!(update.targeted_axis_index, v.axis, "case {case}");
             assert_eq!(update.previous_weights_bp, v.weights_bp, "case {case}");
-            assert_eq!(
-                update.updated_weights_bp, v.updated_weights_bp,
-                "case {case}"
-            );
-            assert_eq!(weights.weights_bp, v.updated_weights_bp, "case {case}");
+            assert_eq!(update.updated_weights_bp, expected_applied, "case {case}");
+            assert_eq!(weights.weights_bp, expected_applied, "case {case}");
             assert!(update.primary_weight_direction_verified, "case {case}");
             for (actual, [num, den]) in [
                 (update.previous_score, v.previous_score_bp_ratio),
-                (update.updated_score, v.updated_score_bp_ratio),
+                (proposed_score, v.updated_score_bp_ratio),
             ] {
                 let expected = f64::from(num) / (10_000.0 * f64::from(den));
                 assert!(
@@ -709,7 +738,7 @@ mod tests {
                     "case {case}: expected score {expected}, got {actual}"
                 );
             }
-            let delta = update.updated_score - update.previous_score;
+            let delta = proposed_score - update.previous_score;
             let direction = if delta < -EPSILON {
                 ScoreDirection::Lower
             } else if delta > EPSILON {
@@ -719,22 +748,28 @@ mod tests {
             };
             assert_eq!(direction, v.expected_score_direction, "case {case}");
             assert_eq!(
-                update.score_changed_in_verdict_direction,
-                matches!(
-                    (v.verdict, v.expected_score_direction),
-                    (FeedbackVerdict::Accept, ScoreDirection::Higher)
-                        | (
-                            FeedbackVerdict::Modify | FeedbackVerdict::Reject,
-                            ScoreDirection::Lower
-                        )
-                ),
+                update.score_changed_in_verdict_direction, expected_move,
+                "case {case}"
+            );
+            assert_eq!(
+                update.weight_update_blocked_by_score_direction,
+                !expected_move && v.weights_bp != v.updated_weights_bp,
+                "case {case}"
+            );
+            assert_eq!(
+                update.updated_score,
+                if expected_move {
+                    proposed_score
+                } else {
+                    update.previous_score
+                },
                 "case {case}"
             );
         }
     }
 
     #[test]
-    fn increasing_a_weight_does_not_claim_the_normalized_score_rose() {
+    fn reversed_feedback_does_not_change_weights_but_still_records_evidence() {
         let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
         let sample = ScoreBreakdown {
             skill_similarity: 0.2,
@@ -752,8 +787,13 @@ mod tests {
             &sample,
         );
         assert!(update.primary_weight_direction_verified);
-        assert!(update.updated_score < update.previous_score);
+        assert!(update.weight_update_blocked_by_score_direction);
         assert!(!update.score_changed_in_verdict_direction);
+        assert_eq!(update.updated_score, update.previous_score);
+        assert_eq!(weights.weights_bp, [1500; 5]);
+        assert_eq!(weights.feedback_count, 1);
+        assert_eq!(update.sanitized_note, "Rustの実務経験が十分");
+        assert_eq!(update.extracted_axes, ["skill_similarity (1500→1500bp)"]);
     }
 
     #[test]
@@ -767,7 +807,7 @@ mod tests {
         let sample = ScoreBreakdown {
             skill_similarity: 0.90,
             graph_credential_fit: 0.95,
-            commute_ergonomics: 0.65,
+            commute_ergonomics: 0.93,
             tariff_margin_fit: 0.70,
             predicted_retention: 0.92,
         };
@@ -802,11 +842,11 @@ mod tests {
             94.2,
         );
         let sample = ScoreBreakdown {
-            skill_similarity: 0.94,
-            graph_credential_fit: 0.88,
-            commute_ergonomics: 0.62,
-            tariff_margin_fit: 0.68,
-            predicted_retention: 0.90,
+            skill_similarity: 0.70,
+            graph_credential_fit: 0.62,
+            commute_ergonomics: 0.88,
+            tariff_margin_fit: 0.94,
+            predicted_retention: 0.68,
         };
 
         // Contrastive Japanese feedback: positive on Rust/Azure skill, concern on commute & hourly pay,
@@ -822,6 +862,7 @@ mod tests {
         );
 
         assert!(res.primary_weight_direction_verified);
+        assert!(res.updated_score < res.previous_score);
         // Commute or tariff concern inferred automatically as primary axis
         assert!(
             res.targeted_axis_index == 2 || res.targeted_axis_index == 3,
@@ -865,12 +906,14 @@ mod tests {
         );
 
         assert_eq!(result.targeted_axis_index, 2);
-        assert_eq!(result.updated_weights_bp, [1590, 1500, 1320, 1500, 1500]);
+        assert!(result.weight_update_blocked_by_score_direction);
+        assert_eq!(result.updated_weights_bp, [1500; 5]);
+        assert_eq!(result.extracted_axes.len(), 2);
         assert!(!result.sanitized_note.contains("staff@example.test"));
     }
 
     #[test]
-    fn strong_and_weak_axes_are_used_only_when_no_note_signal_matches() {
+    fn strongest_axis_is_used_only_when_no_note_signal_matches() {
         let sample = ScoreBreakdown {
             skill_similarity: 0.5,
             graph_credential_fit: 0.9,
@@ -888,14 +931,14 @@ mod tests {
             (
                 FeedbackVerdict::Modify,
                 "コメントなし",
-                FeedbackReasonCode::TariffGap,
-                [1500, 1500, 1500, 1400, 1500],
+                FeedbackReasonCode::CultureFitHigh,
+                [1500, 1400, 1500, 1500, 1500],
             ),
             (
                 FeedbackVerdict::Reject,
-                "社風は良好",
-                FeedbackReasonCode::CultureFitHigh,
-                [1500, 1300, 1500, 1500, 1500],
+                "希望時給が高い",
+                FeedbackReasonCode::TariffGap,
+                [1500; 5],
             ),
         ] {
             let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
@@ -993,7 +1036,7 @@ mod tests {
             }
 
             #[test]
-            fn prop_natural_language_feedback_preserves_bounds_and_primary_monotonicity(
+            fn prop_natural_language_feedback_preserves_bounds_and_score_direction(
                 w0 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
                 w1 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
                 w2 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
@@ -1001,7 +1044,12 @@ mod tests {
                 w4 in MIN_WEIGHT_BP..=MAX_WEIGHT_BP,
                 step_bp in 40u32..=600,
                 verdict_idx in 0usize..3,
-                note in ".*",
+                features in proptest::array::uniform5(0u16..=10_000),
+                note in prop_oneof![
+                    Just("Rustの実務経験が十分。ただし遠い通勤と時給の乖離が懸念".to_owned()),
+                    Just("資格が十分だが離職のリスクあり".to_owned()),
+                    ".*",
+                ],
             ) {
                 let mut weights = OperatorWeights {
                     tenant_id: "11111111-1111-1111-1111-111111111111".into(),
@@ -1016,12 +1064,14 @@ mod tests {
                     1 => FeedbackVerdict::Modify,
                     _ => FeedbackVerdict::Reject,
                 };
+                let [skill, graph, commute, tariff, retention] =
+                    features.map(|bp| f64::from(bp) / 10_000.0);
                 let sample = ScoreBreakdown {
-                    skill_similarity: 0.85,
-                    graph_credential_fit: 0.80,
-                    commute_ergonomics: 0.75,
-                    tariff_margin_fit: 0.70,
-                    predicted_retention: 0.90,
+                    skill_similarity: skill,
+                    graph_credential_fit: graph,
+                    commute_ergonomics: commute,
+                    tariff_margin_fit: tariff,
+                    predicted_retention: retention,
                 };
                 let res = apply_operator_feedback_with_note(
                     &mut weights,
@@ -1032,6 +1082,18 @@ mod tests {
                     &sample,
                 );
                 prop_assert!(res.primary_weight_direction_verified);
+                prop_assert_eq!(res.updated_score, compute_personalized_score(&weights, &sample));
+                if res.updated_weights_bp != res.previous_weights_bp {
+                    prop_assert!(res.score_changed_in_verdict_direction);
+                    match verdict {
+                        FeedbackVerdict::Accept => prop_assert!(res.updated_score > res.previous_score),
+                        FeedbackVerdict::Modify | FeedbackVerdict::Reject => {
+                            prop_assert!(res.updated_score < res.previous_score);
+                        }
+                    }
+                } else {
+                    prop_assert_eq!(res.updated_score, res.previous_score);
+                }
                 for w in res.updated_weights_bp {
                     prop_assert!((MIN_WEIGHT_BP..=MAX_WEIGHT_BP).contains(&w));
                 }

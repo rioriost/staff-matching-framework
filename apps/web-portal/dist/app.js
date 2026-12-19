@@ -268,7 +268,7 @@ function renderOperatorWeights(op) {
   const badge = document.getElementById("op-retention-badge");
   if (!container || !op) return;
   if (badge) {
-    badge.textContent = `6ヶ月定着率: ${op.historical_6m_retention_pct.toFixed(1)}% (学習 ${op.feedback_count}回)`;
+    badge.textContent = `6ヶ月定着率: ${op.historical_6m_retention_pct.toFixed(1)}% (評価 ${op.feedback_count}件)`;
   }
   container.innerHTML = op.weights_bp
     .map((bp, idx) => {
@@ -1545,8 +1545,13 @@ function renderCandidateCards(job, candidates, globalMcmf) {
         const tagsSummary = Array.isArray(lr.extracted_tags) && lr.extracted_tags.length > 0
           ? `［抽出シグナル: ${lr.extracted_tags.join(" / ")}］`
           : "";
+        const weightMessage = lr.score_changed_in_verdict_direction === true
+          ? `${tagsSummary || `主軸 ${lr.targeted_axis_name || ""}`} の重みを更新し`
+          : lr.weight_update_blocked_by_score_direction === true
+            ? "スコアが評価方向に動かないため重みを据え置き、"
+            : "重みの変更なしで";
         setToast(
-          `✅ フィードバック反映完了 (${verdict}${noteText ? "・自然文コメント記録済" : ""}): ${tagsSummary || `主軸 ${lr.targeted_axis_name || ""}`} の重みを更新し候補人材を再採点しました`
+          `✅ フィードバック反映完了 (${verdict}${noteText ? "・自然文コメント記録済" : ""}): ${weightMessage}候補人材を再採点しました`
         );
       } catch {
         if (isCurrentFeedbackView()) {

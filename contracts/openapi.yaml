@@ -699,7 +699,10 @@ paths:
                         type: boolean
                       score_changed_in_verdict_direction:
                         type: boolean
-                        description: Whether the normalized five-axis score strictly changed in the verdict direction; not a guarantee.
+                        description: Whether the applied weights measurably moved this pair's normalized five-axis score in the verdict direction.
+                      weight_update_blocked_by_score_direction:
+                        type: boolean
+                        description: The proposed weights would not move this pair's normalized score in the verdict direction. Prior weights are retained, but the feedback entry and its pair-specific adjustment still apply.
         "403":
           description: Role or operator does not authorize submission
         "404":

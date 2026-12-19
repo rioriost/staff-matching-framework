@@ -833,6 +833,8 @@ const sandbox = {
             extracted_axes: ["skill", "commute"],
             extracted_tags: ["スキル・経験 (+評価)", "通勤負荷 (-評価)"],
             sanitized_note: body.note,
+            score_changed_in_verdict_direction: body.verdict === "ACCEPT",
+            weight_update_blocked_by_score_direction: body.verdict === "MODIFY",
           },
           feedback_history: mockFeedbackHistory,
         };
@@ -1465,6 +1467,10 @@ if (!elements.get("proposals-container").innerHTML.includes("通勤負荷 (-評�
 }
 if (!elements.get("status-toast").textContent.includes("フィードバック反映完了")) {
   throw new Error("A confirmed save and successful candidate refresh must report success");
+}
+if (!elements.get("status-toast").textContent.includes("重みを据え置き")
+    || elements.get("status-toast").textContent.includes("重みを更新")) {
+  throw new Error("A blocked learning update must not report changed weights");
 }
 const submitNext = savedCard.fbBtns.find((b) => b.getAttribute("data-verdict") === "MODIFY");
 rejectCandidateRefresh = true;
@@ -2135,7 +2141,9 @@ await withApi({
       latest.extracted_tags = [];
       const operator = mockOperators.find((op) => op.operator_id === request.operator_id);
       return reply(response.status, {
-        ...data, learning_result: { targeted_axis_name: "commute", extracted_tags: [] },
+        ...data, learning_result: {
+          targeted_axis_name: "commute", extracted_tags: [], score_changed_in_verdict_direction: true,
+        },
         operator_weights: { ...operator, feedback_count: operator.feedback_count + 1 },
       });
     },

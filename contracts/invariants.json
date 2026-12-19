@@ -92,13 +92,14 @@
         "normalized_single_axis_direction",
         "normalized_single_axis_accept_can_lower_score"
       ],
-      "description": "The unnormalized single-feature model strictly follows evaluation direction for a positive feature and learning rate. In the normalized model, a single-axis score change depends on the actual weight change and the targeted feature relative to the other axes' weighted mean. An accepted update can lower the score, and a tie or saturated update can leave it unchanged. The Rust differential test uses explicit reason codes without a note; multi-axis updates and SQL are not covered by this evidence.",
+      "description": "The unnormalized single-feature model strictly follows evaluation direction for a positive feature and learning rate. A proposed normalized single-axis update may instead move the score in the opposite direction or tie. The Rust demo applies a proposed single- or multi-axis batch only when its normalized score for the evaluated pair moves in the verdict direction. The single-axis differential test checks the proposal with the Lean oracle; only Rust tests cover multi-axis updates. Unchanged scores, other pairs, and SQL are outside the strict guarantee.",
       "rust_target": "crates/feedback-learning::{score_with_weight,update_weight_positive,update_weight_negative,apply_operator_feedback}",
       "rust_tests": [
         "crates/feedback-learning::tests::lean4_oracle_feedback_vectors_match_100_percent",
         "crates/feedback-learning::tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback",
         "crates/feedback-learning::tests::proptests::prop_lean4_monotone_shift_positive_and_negative",
-        "crates/feedback-learning::tests::proptests::prop_update_weight_bp_stays_within_bounds_and_monotone"
+        "crates/feedback-learning::tests::proptests::prop_update_weight_bp_stays_within_bounds_and_monotone",
+        "crates/feedback-learning::tests::proptests::prop_natural_language_feedback_preserves_bounds_and_score_direction"
       ],
       "db_target": "db/migrations/003_matching_and_feedback.sql::operator_weight_profiles",
       "sql_tests": [],

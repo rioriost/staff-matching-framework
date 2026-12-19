@@ -203,7 +203,7 @@ test("opens a candidate's public route and employment history, then persists unv
   await expect(seededEvidence).toBeVisible();
 });
 
-test("records feedback and displays the learned operator weights and changed rank", async ({ page }) => {
+test("records feedback, reranks the pair, and reports whether weights changed", async ({ page }) => {
   await searchByKeyword(page, dispatch);
   const before = await selectJob(page, dispatch);
   const priorRank = eligibleRank(before.candidates, eligibleStaff);
@@ -217,18 +217,20 @@ test("records feedback and displays the learned operator weights and changed ran
     waitForApi(page, "GET", candidatesPath(dispatch), { operator_id: operator, pins: "" }),
     card(page, eligibleStaff).getByRole("button", { name: /見送り/ }).click(),
   ]);
-  const { feedback_entry: entry, operator_weights: weights } = await readApi(saved);
+  const { feedback_entry: entry, operator_weights: weights, learning_result: learning } = await readApi(saved);
   const after = await readApi(recalculated);
   expect(entry).toMatchObject({ operator_id: operator, job_id: dispatch.id, staff_id: eligibleStaff, verdict: "REJECT", note });
   expect(entry.extracted_tags.length).toBeGreaterThan(1);
   expect(weights.feedback_count).toBe(before.operator_weights.feedback_count + 1);
-  expect(weights.weights_bp).not.toEqual(before.operator_weights.weights_bp);
+  expect(learning.weight_update_blocked_by_score_direction).toBe(true);
+  expect(weights.weights_bp).toEqual(before.operator_weights.weights_bp);
   expect(after.operator_weights).toMatchObject({ operator_id: operator, weights_bp: weights.weights_bp });
   const newRank = eligibleRank(after.candidates, eligibleStaff);
   expect(newRank).toBeGreaterThan(priorRank);
 
   await expect(status(page)).toContainText("フィードバック反映完了");
-  await expect(page.locator("#op-retention-badge")).toContainText(`学習 ${weights.feedback_count}回`);
+  await expect(status(page)).toContainText("重みを据え置き");
+  await expect(page.locator("#op-retention-badge")).toContainText(`評価 ${weights.feedback_count}件`);
   await expect(page.locator("#weight-bars-container .weight-row-header span:last-child")).toHaveText(
     weights.weights_bp.map((bp) => `${bp} bp (${(bp / 1000).toFixed(2)})`),
   );
@@ -239,6 +241,18 @@ test("records feedback and displays the learned operator weights and changed ran
   }
   await expect(card(page, eligibleStaff)).toContainText(`適格候補 #${newRank}`);
   await expect(card(page, eligibleStaff).locator(".feedback-history-strip")).toContainText(note);
+
+  const target = card(page, eligibleStaff);
+  await target.getByLabel("評価理由コード").selectOption("SKILL_MISMATCH");
+  const [learned] = await Promise.all([
+    waitForApi(page, "POST", "/api/v1/matching/feedback"),
+    target.getByRole("button", { name: /見送り/ }).click(),
+  ]);
+  const updated = await readApi(learned);
+  expect(updated.learning_result.score_changed_in_verdict_direction).toBe(true);
+  expect(updated.operator_weights.weights_bp[0]).toBeLessThan(weights.weights_bp[0]);
+  await expect(status(page)).toContainText("重みを更新");
+  await expect(page.locator("#op-retention-badge")).toContainText(`評価 ${updated.operator_weights.feedback_count}件`);
 });
 
 test("pins an eligible candidate and retains the pin in explicit recalculation", async ({ page }) => {
