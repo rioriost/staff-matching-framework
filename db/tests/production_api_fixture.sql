@@ -65,6 +65,27 @@ SET start_date = '2026-10-10', workplace_id = 'f0000000-0000-0000-0000-000000000
     dispatch_permitted = true, minimum_shift_rest_hours = 11
 WHERE order_id = 'cccccccc-0001-0001-0001-000000000001';
 
+\if :has_indefinite_verifications
+-- The allocation fixture's only eligible staff member must pass the verified individual cutoff exception.
+WITH fixture AS (
+    SELECT o.*, 'aaaaaaaa-0001-0001-0001-000000000001'::uuid AS staff_id,
+           (transaction_timestamp() AT TIME ZONE 'Asia/Tokyo')::date AS legal_today
+    FROM matching_core.job_orders o
+    WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001'
+), tenure AS (
+    INSERT INTO contract_finance.staff_org_unit_tenures
+        (tenant_id, staff_id, workplace_id, org_unit_id, org_unit_name, first_dispatch_start_date, individual_conflict_date)
+    SELECT tenant_id, staff_id, workplace_id, org_unit_id, 'Fixture unit', (end_date - interval '3 years')::date, end_date
+    FROM fixture
+    RETURNING tenant_id, staff_id, org_unit_id
+)
+INSERT INTO contract_finance.staff_indefinite_employment_verifications
+    (tenant_id, branch_id, staff_id, workplace_id, org_unit_id, evidence_id, valid_from, expires_on)
+SELECT f.tenant_id, f.branch_id, f.staff_id, f.workplace_id, f.org_unit_id, gen_random_uuid(),
+       LEAST(f.start_date, f.legal_today), GREATEST(f.end_date, f.legal_today) + 2
+FROM fixture f JOIN tenure t USING (tenant_id, staff_id, org_unit_id);
+\endif
+
 -- An approved but unusable embedding must not fail the authenticated allocation.
 UPDATE matching_core.job_order_ai_staging
 SET embedding_vec = array_fill(1e308::float8, ARRAY[8])

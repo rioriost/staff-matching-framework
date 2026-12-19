@@ -435,7 +435,16 @@ impl HorizonDbRepository {
                         ),
                         pg_catalog.has_schema_privilege(
                             pg_catalog.to_regnamespace('pii_vault'), 'USAGE, CREATE'
-                        ) IS TRUE
+                        ) IS TRUE,
+                        EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_class c
+                            WHERE c.oid = to_regclass('contract_finance.staff_indefinite_employment_verifications')
+                              AND c.relrowsecurity AND c.relforcerowsecurity AND row_security_active(c.oid)
+                              AND NOT pg_has_role(c.relowner, 'MEMBER')
+                              AND NOT has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                              AND NOT has_any_column_privilege(c.oid, 'INSERT, UPDATE')
+                              AND NOT has_column_privilege(c.oid, 'evidence_id', 'SELECT')
+                        )
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
                 )
@@ -458,6 +467,12 @@ impl HorizonDbRepository {
             if row.get::<_, bool>(3) {
                 return Err(HorizonDbError::QueryFailed(
                     "Production runtime must not have access to the PII vault schema".into(),
+                ));
+            }
+            if !row.get::<_, bool>(4) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production requires migration 016 with FORCE RLS and limited read-only runtime access to indefinite employment verifications"
+                        .into(),
                 ));
             }
         }
@@ -516,6 +531,15 @@ impl HorizonDbRepository {
                         SELECT 'saas_control.tenants.' || name,
                                has_column_privilege(to_regclass('saas_control.tenants'), name, 'SELECT')
                         FROM unnest(ARRAY['tenant_id', 'status']) AS columns(name)
+                        UNION ALL
+                        SELECT 'contract_finance.staff_indefinite_employment_verifications.' || name,
+                               has_column_privilege(
+                                   to_regclass('contract_finance.staff_indefinite_employment_verifications'), name, 'SELECT'
+                               )
+                        FROM unnest(ARRAY[
+                            'tenant_id', 'branch_id', 'staff_id', 'workplace_id', 'org_unit_id',
+                            'verified_at', 'valid_from', 'expires_on', 'revoked_at'
+                        ]) AS columns(name)
                         UNION ALL
                         SELECT name, has_function_privilege(to_regprocedure(name), 'EXECUTE')
                         FROM unnest(ARRAY[

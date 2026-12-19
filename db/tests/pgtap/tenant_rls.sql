@@ -1,8 +1,9 @@
 \set tenant_a 'a1000000-0000-0000-0000-000000000001'
 \set tenant_b 'b2000000-0000-0000-0000-000000000002'
+\set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(397);
+SELECT plan(412);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -71,6 +72,9 @@ INSERT INTO rls_cases (schema_name, table_name, policy_name, insert_clause) VALU
     ('matching_core', 'staff_profiles', 'rls_mc_staff_profiles',
      $sql$(tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd, desired_min_wage)
            VALUES ($1, $2, $2, 'TAP', 'masked', 'ST-TOKYO', 1500)$sql$),
+    ('contract_finance', 'staff_indefinite_employment_verifications', 'rls_indefinite_employment_verifications',
+     $sql$(tenant_id, branch_id, staff_id, workplace_id, org_unit_id, evidence_id, valid_from, expires_on)
+           VALUES ($1, $2, $2, $2, $2, gen_random_uuid(), current_date, current_date + 365)$sql$),
     ('matching_core', 'job_orders', 'rls_mc_job_orders',
      $sql$(tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title, work_station_cd, occupation_cd,
             min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days)
@@ -142,10 +146,14 @@ FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
 INSERT INTO saas_control.tenants (tenant_id, tenant_slug, company_legal_name, dispatch_license_no, license_valid_until, plan_tier, status)
 SELECT id, id::text, 'TAP tenant', 'fixture', current_date + 365, 'standard', 'active'
 FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
+INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
+SELECT id, :'actor', :'actor', 'tenant_operator', ARRAY[id]
+FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
 
 CREATE ROLE staffmatch_pgtap_rls NOLOGIN NOSUPERUSER NOBYPASSRLS;
-GRANT USAGE ON SCHEMA public, matching_core, contract_finance, pii_vault TO staffmatch_pgtap_rls;
+GRANT USAGE ON SCHEMA public, matching_core, contract_finance, pii_vault, saas_control TO staffmatch_pgtap_rls;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, matching_core, contract_finance, pii_vault TO staffmatch_pgtap_rls;
+GRANT SELECT ON saas_control.tenant_user_roles TO staffmatch_pgtap_rls;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, pii_vault TO staffmatch_pgtap_rls;
 GRANT SELECT ON rls_tests TO staffmatch_pgtap_rls;
 
@@ -162,6 +170,7 @@ $$;
 
 SET LOCAL ROLE staffmatch_pgtap_rls;
 SET LOCAL app."current_role" = 'Operator';
+SET LOCAL app.user_id = :'actor';
 SET LOCAL app.current_tenant_id = :'tenant_a';
 SELECT is(pg_temp.affected_rows(insert_sql, :'tenant_a', :'tenant_a'), 1::bigint, relation || ': tenant A inserts its own row')
 FROM rls_tests ORDER BY sequence;

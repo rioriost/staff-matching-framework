@@ -1,14 +1,18 @@
 \set tenant '11111111-1111-1111-1111-111111111111'
+\set other_tenant '22222222-2222-2222-2222-222222222222'
 \set branch 'b0000000-0000-0000-0000-000000000017'
 \set other_branch 'b0000000-0000-0000-0000-000000000018'
 \set other_branch_order 'c0000000-0000-0000-0000-000000000018'
+\set actor '00000000-0000-0000-0000-000000000072'
+\set single_branch_actor '00000000-0000-0000-0000-000000000073'
 \set staff 'aaaaaaaa-0001-0001-0001-000000000072'
 \set client 'd0000000-0000-0000-0000-000000000072'
 \set start_date '2027-12-02'
 \set oracle `jq -ce '{labor_vectors_count, labor_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN;
-SELECT plan(99);
+SELECT plan(147);
+SELECT (transaction_timestamp() AT TIME ZONE 'Asia/Tokyo')::date AS legal_today \gset
 
 CREATE TEMP TABLE dispatch_oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'labor_vectors') AS v(
@@ -17,33 +21,54 @@ SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'labor_vectors') AS v(
 );
 SELECT is(count(*), (:'oracle'::jsonb ->> 'labor_vectors_count')::bigint, 'Labor vector count matches the oracle manifest')
 FROM dispatch_oracle_vectors;
--- The production dispatch gates have no verified indefinite-employment input.
-SELECT is(count(*), 29::bigint, 'Indefinite-employment vectors are excluded from this fixed-term test')
+SELECT is(count(*), 29::bigint, '29 indefinite-employment vectors require trusted verification')
 FROM dispatch_oracle_vectors WHERE is_indefinite;
 
 CREATE TEMP TABLE dispatch_oracle_cases AS
-SELECT v.*, md5('tap-dispatch-order-' || case_id)::uuid AS order_id,
+WITH cases AS (
+    SELECT v.*, NULL::text AS rejected_evidence, :'start_date'::date AS start_date
+    FROM dispatch_oracle_vectors v
+    UNION ALL
+    -- Reuse the otherwise feasible case that ends exactly on the individual cutoff.
+    SELECT f.case_id, CASE WHEN f.label = 'short dispatch' THEN 29 ELSE v.dispatch_end_day END,
+           CASE WHEN f.label = 'short dispatch' THEN 30 ELSE v.org_conflict_day END,
+           CASE WHEN f.label = 'short dispatch' THEN 29 ELSE v.ind_conflict_day END,
+           true, v.offered_wage, v.min_wage, v.rest_hours, false, f.label,
+           CASE f.label
+               WHEN 'expired' THEN :'legal_today'::date - v.dispatch_end_day - 1
+               WHEN 'not yet effective' THEN :'legal_today'::date + 1
+               WHEN 'started after order start' THEN :'legal_today'::date - 1
+               WHEN 'expires on order end' THEN :'legal_today'::date
+               ELSE :'start_date'::date
+           END
+    FROM dispatch_oracle_vectors v
+    CROSS JOIN (VALUES (1001, 'absent'), (1002, 'expired'), (1003, 'not yet effective'),
+        (1004, 'future verification'), (1005, 'revoked'), (1006, 'wrong branch'),
+        (1007, 'wrong tenant'), (1008, 'wrong workplace'), (1009, 'started after order start'),
+        (1010, 'expires on order end'), (1011, 'short dispatch')) AS f(case_id, label)
+    WHERE v.case_id = 120
+)
+SELECT c.*, md5('tap-dispatch-order-' || case_id)::uuid AS order_id,
        md5('tap-dispatch-workplace-' || case_id)::uuid AS workplace_id,
        md5('tap-dispatch-org-unit-' || case_id)::uuid AS org_unit_id,
-       :'start_date'::date + dispatch_end_day AS end_date,
-       :'start_date'::date + org_conflict_day AS office_conflict_date,
-       :'start_date'::date + ind_conflict_day AS individual_conflict_date
-FROM dispatch_oracle_vectors v WHERE is_indefinite IS FALSE;
+       start_date + dispatch_end_day AS end_date,
+       start_date + org_conflict_day AS office_conflict_date,
+       start_date + ind_conflict_day AS individual_conflict_date
+FROM cases c;
 ALTER TABLE dispatch_oracle_cases ADD PRIMARY KEY (case_id);
 SELECT is(count(DISTINCT (dispatch_end_day, org_conflict_day, ind_conflict_day, offered_wage, min_wage, rest_hours)),
           92::bigint, 'The oracle contains 92 distinct fixed-term inputs')
-FROM dispatch_oracle_cases;
+FROM dispatch_oracle_cases WHERE is_indefinite IS FALSE;
 SELECT ok(
     EXISTS (SELECT 1 FROM dispatch_oracle_cases WHERE dispatch_end_day + 1 = 31 AND end_date = DATE '2028-01-01')
     AND EXISTS (SELECT 1 FROM dispatch_oracle_cases WHERE end_date = DATE '2028-02-29'),
     'The concrete date adapter exercises a 31-day term through New Year and a term through leap day'
 );
 
--- Map day zero to order start and make the oracle's regional floor effective that day.
 INSERT INTO industry_master.m_jis_prefectures
     (pref_cd, pref_name, region_block, current_min_hourly_wage, min_wage_effective_date)
-SELECT DISTINCT '99', 'Fixture prefecture', 'Fixture region', min_wage, :'start_date'::date
-FROM dispatch_oracle_cases;
+SELECT '99', 'Fixture prefecture', 'Fixture region', min_wage, min(start_date)
+FROM dispatch_oracle_cases GROUP BY min_wage;
 INSERT INTO industry_master.m_jis_municipalities
     (municipality_cd, pref_cd, municipality_name, centroid_lat, centroid_lon)
 VALUES ('99001', '99', 'Fixture municipality', 0, 0);
@@ -53,9 +78,14 @@ INSERT INTO matching_core.staff_profiles
     (tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd,
      station_walk_minutes, max_commute_minutes, desired_min_wage, availability_status,
      available_from, verified_qual_codes, recent_1yr_direct_employer_ids,
-     day_dispatch_exception_eligible, day_dispatch_exception_verified)
-VALUES (:'tenant', :'staff', :'branch', 'TAP-DISPATCH', 'Masked fixture', 'ST-SHINJUKU',
-        6, 60, 800, 'available', :'start_date', '{}', '{}', false, false);
+     day_dispatch_exception_eligible, day_dispatch_exception_verified, resume_search_text)
+SELECT tenant, :'staff', :'branch', 'TAP-DISPATCH', 'Masked fixture', 'ST-SHINJUKU',
+       6, 60, 800, 'available', (SELECT min(start_date) FROM dispatch_oracle_cases), '{}', '{}', false, false, 'fixture'
+FROM (VALUES (:'tenant'::uuid), (:'other_tenant'::uuid)) AS fixture(tenant);
+
+INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
+VALUES (:'tenant', :'actor', :'actor', 'tenant_operator', ARRAY[:'branch'::uuid, :'other_branch'::uuid]),
+       (:'tenant', :'single_branch_actor', :'single_branch_actor', 'tenant_operator', ARRAY[:'branch'::uuid]);
 
 INSERT INTO contract_finance.client_workplaces
     (tenant_id, workplace_id, client_company_id, workplace_name, municipality_cd, office_conflict_date)
@@ -65,18 +95,57 @@ FROM dispatch_oracle_cases;
 INSERT INTO contract_finance.staff_org_unit_tenures
     (tenant_id, staff_id, workplace_id, org_unit_id, org_unit_name, first_dispatch_start_date,
      individual_conflict_date, is_indefinite_employment)
-SELECT :'tenant', :'staff', workplace_id, org_unit_id, 'Fixture unit',
-       LEAST(:'start_date'::date, (individual_conflict_date - INTERVAL '3 years')::date),
-       individual_conflict_date, false
-FROM dispatch_oracle_cases;
+SELECT scope.tenant, :'staff', workplace_id, org_unit_id, 'Fixture unit',
+       LEAST(start_date, (individual_conflict_date - INTERVAL '3 years')::date),
+       individual_conflict_date, is_indefinite AND case_id <> 120
+FROM dispatch_oracle_cases
+CROSS JOIN LATERAL (
+    SELECT :'tenant'::uuid AS tenant
+    UNION ALL SELECT :'other_tenant'::uuid WHERE rejected_evidence = 'wrong tenant'
+) scope;
+
+INSERT INTO contract_finance.staff_indefinite_employment_verifications
+    (tenant_id, branch_id, staff_id, workplace_id, org_unit_id, evidence_id,
+     verified_at, valid_from, expires_on, revoked_at)
+SELECT CASE WHEN c.rejected_evidence = 'wrong tenant' THEN :'other_tenant' ELSE :'tenant' END::uuid,
+       CASE WHEN c.rejected_evidence = 'wrong branch' THEN :'other_branch' ELSE :'branch' END::uuid,
+       :'staff',
+       CASE WHEN c.rejected_evidence = 'wrong workplace' THEN md5('tap-dispatch-workplace-120')::uuid ELSE c.workplace_id END,
+       c.org_unit_id, gen_random_uuid(),
+       transaction_timestamp() + CASE WHEN c.rejected_evidence = 'future verification' THEN interval '1 day' ELSE interval '-1 day' END,
+       CASE WHEN c.rejected_evidence = 'not yet effective' THEN c.start_date
+            WHEN c.rejected_evidence = 'started after order start' THEN :'legal_today'::date
+            ELSE LEAST(c.start_date, :'legal_today'::date) - 1 END,
+       CASE WHEN c.rejected_evidence = 'expired' THEN :'legal_today'::date
+            WHEN c.rejected_evidence = 'expires on order end' THEN c.end_date
+            ELSE GREATEST(c.end_date, :'legal_today'::date) + 1 END,
+       CASE WHEN c.rejected_evidence = 'revoked' THEN transaction_timestamp() END
+FROM dispatch_oracle_cases c
+WHERE c.is_indefinite AND c.rejected_evidence IS DISTINCT FROM 'absent';
+
+-- A classified employment contract and a dispatch document location are not verification.
+WITH dispatch_contract AS (
+    INSERT INTO contract_finance.individual_dispatch_contracts
+        (tenant_id, workplace_id, org_unit_id, order_id, statutory_16_items_json, start_date, end_date,
+         hourly_bill_rate_yen, overtime_bill_rate_yen, contract_status, signed_document_blob_uri)
+    SELECT :'tenant', workplace_id, org_unit_id, order_id, '{}', start_date, end_date,
+           2000, 2500, 'active', 'fixture://dispatch-document'
+    FROM dispatch_oracle_cases WHERE rejected_evidence = 'absent'
+    RETURNING tenant_id, contract_id
+)
+INSERT INTO contract_finance.employment_contracts
+    (tenant_id, dispatch_contract_id, staff_id, employment_type, hourly_pay_rate_yen, overtime_pay_rate_yen,
+     late_night_pay_rate_yen, holiday_pay_rate_yen, working_conditions_json)
+SELECT tenant_id, contract_id, :'staff', 'indefinite_dispatch', 1163, 1454, 1454, 1571, '{}'
+FROM dispatch_contract;
 -- Inclusive terms stay within the ordinary (31+ days) dispatch path, including New Year's Day and leap day.
 INSERT INTO matching_core.job_orders
     (tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title, work_station_cd, occupation_cd,
      min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days, required_qual_codes, status,
-     workplace_id, dispatch_permitted, minimum_shift_rest_hours)
+     workplace_id, dispatch_permitted, minimum_shift_rest_hours, search_query_text)
 SELECT :'tenant', order_id, :'branch', :'client', org_unit_id, 'TAP-DISPATCH-' || case_id, 'Fixture job',
-       'ST-TOKYO', 'ISCO-4120', offered_wage, offered_wage, 2000, :'start_date',
-       end_date, dispatch_end_day + 1, '{}', 'open', workplace_id, true, rest_hours
+       'ST-TOKYO', 'ISCO-4120', offered_wage, offered_wage, 2000, start_date,
+       end_date, dispatch_end_day + 1, '{}', 'open', workplace_id, true, rest_hours, 'fixture'
 FROM dispatch_oracle_cases;
 
 -- Copy a feasible order into another branch of the same tenant.
@@ -94,17 +163,13 @@ FROM matching_core.job_orders
 WHERE tenant_id = :'tenant' AND order_id = :'same_branch_order';
 
 CREATE ROLE staffmatch_pgtap_dispatch_oracle NOLOGIN NOSUPERUSER NOBYPASSRLS;
-GRANT USAGE ON SCHEMA public, matching_core, contract_finance, industry_master TO staffmatch_pgtap_dispatch_oracle;
-GRANT SELECT ON dispatch_oracle_cases, matching_core.job_orders, matching_core.staff_profiles,
-    contract_finance.client_workplaces, contract_finance.staff_org_unit_tenures,
-    industry_master.m_jis_prefectures, industry_master.m_jis_municipalities,
-    industry_master.m_mhlw_occupations, industry_master.m_station_travel_matrix TO staffmatch_pgtap_dispatch_oracle;
-GRANT EXECUTE ON FUNCTION matching_core.verified_dispatch_order_ids(uuid, uuid, uuid[]),
-    matching_core.eligible_candidate_pairs(uuid, uuid, uuid[]) TO staffmatch_pgtap_dispatch_oracle;
+\set runtime_role staffmatch_pgtap_dispatch_oracle
+\ir ../../grants/production_runtime.sql
+GRANT SELECT ON dispatch_oracle_cases TO staffmatch_pgtap_dispatch_oracle;
 
 SET LOCAL ROLE staffmatch_pgtap_dispatch_oracle;
 SET LOCAL app.current_tenant_id = :'tenant';
-SET LOCAL app.branch_id = :'branch';
+SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 
 SELECT ok(
@@ -112,22 +177,55 @@ SELECT ok(
     AND row_security_active('matching_core.job_orders')
     AND row_security_active('matching_core.staff_profiles')
     AND row_security_active('contract_finance.client_workplaces')
-    AND row_security_active('contract_finance.staff_org_unit_tenures'),
+    AND row_security_active('contract_finance.staff_org_unit_tenures')
+    AND row_security_active('contract_finance.staff_indefinite_employment_verifications'),
     'The dispatch differential runs under the restricted role with source-table RLS active'
 );
+SELECT throws_ok('SELECT evidence_id FROM contract_finance.staff_indefinite_employment_verifications',
+                 '42501', NULL, 'Matching runtime cannot read the employment evidence reference');
+SELECT throws_ok('UPDATE contract_finance.staff_indefinite_employment_verifications SET expires_on = expires_on WHERE false',
+                 '42501', NULL, 'Matching runtime cannot change verification validity');
+SELECT ok(NOT has_table_privilege('contract_finance.staff_indefinite_employment_verifications', 'INSERT, DELETE, TRUNCATE, TRIGGER')
+          AND NOT has_any_column_privilege('contract_finance.staff_indefinite_employment_verifications', 'INSERT, UPDATE'),
+          'Matching runtime cannot provision, revoke, or replace employment evidence');
 
 SELECT is(
-    EXISTS (
+    ARRAY[EXISTS (
         SELECT 1 FROM matching_core.eligible_candidate_pairs(
             :'tenant', :'branch', matching_core.verified_dispatch_order_ids(:'tenant', :'branch', ARRAY[c.order_id])
         ) e WHERE e.order_id = c.order_id AND e.staff_id = :'staff'
-    ),
-    c.expected_feasible,
-    format('Fixed-term case %s: end=%s (%s days), workplace cutoff=%s, individual cutoff=%s, wage=%s/%s, rest=%s h',
+    ), EXISTS (
+        SELECT 1 FROM matching_core.verified_dispatch_edges(:'tenant', :'branch', :'actor', ARRAY[c.order_id]) e
+        WHERE e.order_id = c.order_id AND e.staff_id = :'staff'
+    )],
+    ARRAY[c.expected_feasible, c.expected_feasible],
+    format('%s (case %s): end=%s (%s days), workplace cutoff=%s, individual cutoff=%s, wage=%s/%s, rest=%s h',
+           COALESCE(c.rejected_evidence, CASE WHEN c.is_indefinite THEN 'Verified indefinite' ELSE 'Fixed term' END),
            c.case_id, c.end_date, c.dispatch_end_day + 1, c.office_conflict_date,
            c.individual_conflict_date, c.offered_wage, c.min_wage, c.rest_hours)
 )
 FROM dispatch_oracle_cases c ORDER BY c.case_id;
+
+SELECT is((SELECT array_agg(DISTINCT branch_id ORDER BY branch_id)
+           FROM contract_finance.staff_indefinite_employment_verifications),
+          ARRAY[:'branch'::uuid, :'other_branch'::uuid],
+          'The other-branch test has visible evidence that cannot authorize a different branch');
+SELECT is((SELECT array_agg(DISTINCT tenant_id)
+           FROM contract_finance.staff_indefinite_employment_verifications),
+          ARRAY[:'tenant'::uuid], 'Matching runtime sees evidence only in its own tenant');
+SET LOCAL app.user_id = :'single_branch_actor';
+SELECT is((SELECT array_agg(DISTINCT branch_id)
+           FROM contract_finance.staff_indefinite_employment_verifications),
+          ARRAY[:'branch'::uuid], 'Matching runtime sees evidence only in assigned branches');
+RESET app.user_id;
+SELECT is_empty('SELECT tenant_id FROM contract_finance.staff_indefinite_employment_verifications',
+                'Missing actor context fails closed on verification visibility');
+SELECT is(
+    EXISTS (
+        SELECT 1 FROM matching_core.verified_dispatch_edges(:'tenant', :'branch', :'actor', ARRAY[c.order_id]) e
+        WHERE e.staff_id = :'staff'
+    ), false, 'An explicit operator argument cannot restore the exception without authenticated DB context'
+) FROM dispatch_oracle_cases c WHERE c.case_id = 120;
 
 SELECT is(
     (SELECT branch_id FROM matching_core.job_orders WHERE tenant_id = :'tenant' AND order_id = :'other_branch_order'),
