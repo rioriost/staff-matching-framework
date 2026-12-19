@@ -417,6 +417,7 @@ mod tests {
                     "--exact",
                     "auth::tests::execution_mode_environment_defaults_to_production_and_validates_values",
                     "--nocapture",
+                    "--format=terse",
                 ])
                 .env(CHILD, "1")
                 .env_remove(MODE);
