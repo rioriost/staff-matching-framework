@@ -15,6 +15,11 @@ pub const STATUTORY_MONTHLY_LIMIT_MIN: u32 = 2700;
 pub const STATUTORY_ANNUAL_LIMIT_MIN: u32 = 21600;
 pub const DISPATCH_CONFLICT_LIMIT_DAYS: u32 = 1095;
 
+fn remaining_dispatch_days(days_dispatched: u32) -> i32 {
+    let remaining = i64::from(DISPATCH_CONFLICT_LIMIT_DAYS) - i64::from(days_dispatched);
+    remaining.max(i64::from(i32::MIN)) as i32
+}
+
 /// Exact candidate-job labor law context modeled identically in Lean 4 (`StaffMatchingSpec.LaborLawAndMatching`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidatePlacementCtx {
@@ -188,10 +193,12 @@ pub fn evaluate_candidate_features(staff: &StaffProfile, job: &JobRequisition) -
     let commute_ergonomics = (1.0 - (dist_km / 45.0)).clamp(0.15, 0.99);
 
     // 4. Tariff & Statutory Margin Fit
-    let pay_diff = (job.hourly_pay_yen - staff.desired_hourly_yen) as f64;
+    let hourly_pay = f64::from(job.hourly_pay_yen);
+    let pay_diff = hourly_pay - f64::from(staff.desired_hourly_yen);
     let pay_satisfaction = (0.78 + (pay_diff / 1500.0)).clamp(0.20, 0.98);
     let margin_ratio = if job.client_charge_yen > 0 {
-        (job.client_charge_yen - job.hourly_pay_yen) as f64 / (job.client_charge_yen as f64)
+        let charge = f64::from(job.client_charge_yen);
+        (charge - hourly_pay) / charge
     } else {
         0.25
     };
@@ -268,12 +275,10 @@ pub fn solve_global_matching(
                 let plugin_delta = (clamped_total_bp as f64) / 10_000.0;
                 let final_score = (personalized_score + plugin_delta).clamp(0.0, 1.0);
 
-                let remaining_days = (DISPATCH_CONFLICT_LIMIT_DAYS as i32)
-                    - (ctx.days_already_dispatched_at_client as i32);
+                let remaining_days = remaining_dispatch_days(ctx.days_already_dispatched_at_client);
                 let margin_ratio_pct = if job.client_charge_yen > 0 {
-                    ((job.client_charge_yen - job.hourly_pay_yen) as f64
-                        / (job.client_charge_yen as f64))
-                        * 100.0
+                    let charge = f64::from(job.client_charge_yen);
+                    ((charge - f64::from(job.hourly_pay_yen)) / charge) * 100.0
                 } else {
                     0.0
                 };
@@ -490,11 +495,10 @@ pub fn evaluate_job_candidates(
         let ctx = build_placement_ctx(staff, job);
         let commute = build_commute_route(staff, job);
         let breakdown = evaluate_candidate_features(staff, job);
-        let remaining_days =
-            (DISPATCH_CONFLICT_LIMIT_DAYS as i32) - (ctx.days_already_dispatched_at_client as i32);
+        let remaining_days = remaining_dispatch_days(ctx.days_already_dispatched_at_client);
         let margin_ratio_pct = if job.client_charge_yen > 0 {
-            ((job.client_charge_yen - job.hourly_pay_yen) as f64 / (job.client_charge_yen as f64))
-                * 100.0
+            let charge = f64::from(job.client_charge_yen);
+            ((charge - f64::from(job.hourly_pay_yen)) / charge) * 100.0
         } else {
             0.0
         };
@@ -1566,6 +1570,250 @@ mod tests {
     }
 
     #[test]
+    fn overtime_caps_distinguish_ordinary_and_special_agreements() {
+        let (staff, job) = matching_fixture("tenant");
+        let ordinary = CandidatePlacementCtx {
+            max_monthly_overtime_min: 6_000,
+            max_annual_overtime_min: 43_200,
+            expected_monthly_overtime_min: STATUTORY_MONTHLY_LIMIT_MIN,
+            expected_annual_overtime_min: STATUTORY_ANNUAL_LIMIT_MIN,
+            ..build_placement_ctx(&staff, &job)
+        };
+        let special = CandidatePlacementCtx {
+            has_special_clause: true,
+            expected_monthly_overtime_min: 5_999,
+            expected_annual_overtime_min: 43_200,
+            max_special_months_count: 6,
+            expected_special_months_count: 6,
+            max_holiday_work_days: 2,
+            expected_holiday_work_days: 2,
+            ..ordinary
+        };
+        assert!(is_three_six_compliant(&ordinary));
+        assert!(is_three_six_compliant(&special));
+
+        for (boundary, ctx) in [
+            (
+                "annual statutory cap without a special clause",
+                CandidatePlacementCtx {
+                    expected_annual_overtime_min: STATUTORY_ANNUAL_LIMIT_MIN + 1,
+                    ..ordinary
+                },
+            ),
+            (
+                "lower contractual monthly cap",
+                CandidatePlacementCtx {
+                    max_monthly_overtime_min: STATUTORY_MONTHLY_LIMIT_MIN - 1,
+                    ..ordinary
+                },
+            ),
+            (
+                "annual contractual cap with a special clause",
+                CandidatePlacementCtx {
+                    expected_annual_overtime_min: 43_201,
+                    ..special
+                },
+            ),
+            (
+                "number of special-clause months",
+                CandidatePlacementCtx {
+                    expected_special_months_count: 7,
+                    ..special
+                },
+            ),
+            (
+                "holiday work days",
+                CandidatePlacementCtx {
+                    expected_holiday_work_days: 3,
+                    ..special
+                },
+            ),
+            (
+                "exclusive monthly ceiling with a special clause",
+                CandidatePlacementCtx {
+                    expected_monthly_overtime_min: 6_000,
+                    ..special
+                },
+            ),
+        ] {
+            assert!(!is_three_six_compliant(&ctx), "{boundary}");
+        }
+    }
+
+    #[test]
+    fn blank_status_keeps_qualified_candidates_eligible_but_pins_do_not_expand_allocation() {
+        let (mut qualified, mut job) = matching_fixture("tenant");
+        job.status.clear();
+        job.business_type.clear();
+        job.client_charge_yen = 0;
+        job.isco_code = "ISCO-2221".into();
+        job.required_qualifications = vec!["看護師".into(), "保健師".into()];
+        qualified.qualifications = vec!["看護師免許".into(), "保健師免許".into()];
+        qualified
+            .current_tenure_days_at_client
+            .insert(job.client_id.clone(), DISPATCH_CONFLICT_LIMIT_DAYS - 1);
+        let mut staff =
+            ["preferred", "second-pin", "alternate", "missing", "foreign"].map(|id| StaffProfile {
+                staff_id: id.into(),
+                staff_code: id.into(),
+                ..qualified.clone()
+            });
+        staff[0].prior_client_ids.push(job.client_id.clone());
+        staff[3].qualifications.pop();
+        staff[4].tenant_id = "other-tenant".into();
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+        let plugins = ["unregistered".into()];
+        let pins = [0, 1, 3].map(|index| staff[index].staff_id.clone());
+
+        assert!(is_candidate_eligible(&staff[0], &job));
+        assert!(!is_candidate_eligible(&staff[4], &job));
+        let candidates =
+            evaluate_job_candidates(&job, &staff, &weights, &plugins, &sandbox, &pins, &[]);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| (c.staff_id.as_str(), c.eligible, c.pinned, c.recommended))
+                .collect::<Vec<_>>(),
+            [
+                ("preferred", true, true, true),
+                ("second-pin", true, true, true),
+                ("alternate", true, false, false),
+                ("missing", false, false, false),
+            ]
+        );
+        assert_eq!(
+            candidates[0].labor_compliance.conflict_date_remaining_days,
+            1
+        );
+        assert_eq!(candidates[0].labor_compliance.margin_ratio_pct, 0.0);
+        assert_eq!(candidates[0].business_type, "dispatch");
+        assert_eq!(candidates[0].final_score, candidates[0].personalized_score);
+        assert!(candidates[0].applied_plugins.is_empty());
+
+        let proposals = solve_global_matching(
+            "tenant",
+            &staff,
+            std::slice::from_ref(&job),
+            &weights,
+            &plugins,
+            &sandbox,
+            4,
+        );
+        assert_eq!(proposals.len(), 3);
+        assert_eq!(proposals[0].staff_id, "preferred");
+        assert_eq!(proposals[0].final_score, proposals[0].personalized_score);
+        assert!(proposals[0].applied_plugins.is_empty());
+
+        let pinned_pairs = pins.map(|staff_id| (job.job_id.clone(), staff_id));
+        let allocation = solve_tenant_global_matching(
+            "tenant",
+            &[job],
+            &staff,
+            &weights,
+            &plugins,
+            &sandbox,
+            &pinned_pairs,
+        );
+        assert_eq!(allocation.feasible_edges, 3);
+        assert_eq!(allocation.assignments.len(), 1);
+        assert_eq!(allocation.assignments[0].staff_id, "preferred");
+    }
+
+    #[test]
+    fn feature_scores_have_defined_fallbacks_for_zero_embeddings_and_unknown_charge() {
+        let (mut staff, mut job) = matching_fixture("tenant");
+        let assert_score = |actual: f64, expected: f64| {
+            assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
+        };
+
+        job.client_charge_yen = 0;
+        staff.embedding_proj = [0.0; 8];
+        let features = evaluate_candidate_features(&staff, &job);
+        assert_score(features.skill_similarity, 0.56);
+        assert_score(features.graph_credential_fit, 0.7225);
+        assert_score(features.commute_ergonomics, 1.0 - 14.0 / 45.0);
+        assert_score(features.tariff_margin_fit, 0.7335);
+
+        staff.embedding_proj = [1.0; 8];
+        job.embedding_proj = [0.0; 8];
+        assert_score(
+            evaluate_candidate_features(&staff, &job).skill_similarity,
+            0.56,
+        );
+
+        job.embedding_proj = [-1.0; 8];
+        job.distance_km_by_station
+            .insert(staff.home_station_code.clone(), 200.0);
+        let features = evaluate_candidate_features(&staff, &job);
+        assert_score(features.skill_similarity, 0.12);
+        assert_score(features.commute_ergonomics, 0.15);
+    }
+
+    #[test]
+    fn extreme_signed_wages_do_not_wrap_score_differences() {
+        let (mut staff, mut job) = matching_fixture("tenant");
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+
+        staff.desired_hourly_yen = i32::MIN;
+        job.hourly_pay_yen = i32::MAX;
+        job.client_charge_yen = 0;
+        let proposals = solve_global_matching(
+            "tenant",
+            std::slice::from_ref(&staff),
+            std::slice::from_ref(&job),
+            &weights,
+            &[],
+            &sandbox,
+            1,
+        );
+        assert_eq!(proposals.len(), 1);
+        assert!((proposals[0].breakdown.tariff_margin_fit - 0.8735).abs() < 1e-12);
+        assert_eq!(proposals[0].labor_compliance.margin_ratio_pct, 0.0);
+
+        staff.desired_hourly_yen = i32::MAX;
+        job.hourly_pay_yen = i32::MIN;
+        job.client_charge_yen = i32::MAX;
+        let candidates = evaluate_job_candidates(&job, &[staff], &weights, &[], &sandbox, &[], &[]);
+        assert_eq!(candidates.len(), 1);
+        assert!(!candidates[0].eligible);
+        assert_eq!(candidates[0].final_score, 0.0);
+        assert!((candidates[0].breakdown.tariff_margin_fit - 0.44).abs() < 1e-12);
+        assert_eq!(candidates[0].labor_compliance.margin_ratio_pct, 200.0);
+    }
+
+    #[test]
+    fn overdue_dispatch_days_never_wrap_into_remaining_days() {
+        let (mut staff, job) = matching_fixture("tenant");
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+        for (tenure, remaining) in [
+            (DISPATCH_CONFLICT_LIMIT_DAYS, 0),
+            (DISPATCH_CONFLICT_LIMIT_DAYS + 1, -1),
+            (u32::MAX, i32::MIN),
+        ] {
+            staff
+                .current_tenure_days_at_client
+                .insert(job.client_id.clone(), tenure);
+            let candidates = evaluate_job_candidates(
+                &job,
+                std::slice::from_ref(&staff),
+                &weights,
+                &[],
+                &sandbox,
+                &[],
+                &[],
+            );
+            assert!(!candidates[0].eligible, "tenure {tenure}");
+            assert_eq!(
+                candidates[0].labor_compliance.conflict_date_remaining_days, remaining,
+                "tenure {tenure}"
+            );
+        }
+    }
+
+    #[test]
     fn proposal_ranking_never_relabels_another_tenants_pair() {
         let (local_staff, local_job) = matching_fixture("tenant");
         let (mut foreign_staff, mut foreign_job) = matching_fixture("other-tenant");
@@ -1623,6 +1871,36 @@ mod tests {
     }
 
     #[test]
+    fn nursing_bonus_requires_a_listed_nursing_or_emergency_entry_and_occupation() {
+        let (mut staff, it_job) = matching_fixture("tenant");
+        let nursing_job = JobRequisition {
+            isco_code: "ISCO-2221".into(),
+            ..it_job.clone()
+        };
+        let sandbox = WasmPluginSandbox::new();
+
+        for (entry, job, expected_bp) in [
+            ("看護師免許", &nursing_job, 1_200),
+            ("保健師免許", &nursing_job, 1_200),
+            ("救急対応研修修了", &nursing_job, 1_200),
+            ("医療事務研修修了", &nursing_job, 0),
+            ("看護師免許", &it_job, 0),
+        ] {
+            staff.qualifications = vec![entry.into()];
+            let receipt =
+                sandbox.evaluate_plugin("nursing-night-shift-bonus", &staff, job, None, false);
+            assert_eq!(
+                receipt.raw_delta_bp,
+                Some(expected_bp),
+                "{entry} / {}",
+                job.isco_code,
+            );
+            assert_eq!(receipt.clamped_delta_bp, expected_bp);
+            assert!(!receipt.trapped_or_timed_out);
+        }
+    }
+
+    #[test]
     fn wasm_demo_distinguishes_a_zero_result_from_no_result() {
         let (staff, job) = matching_fixture("tenant");
         let sandbox = WasmPluginSandbox::new();
@@ -1652,7 +1930,7 @@ mod tests {
     #[test]
     fn labor_and_job_exclusions_agree_between_candidate_display_and_allocation() {
         type CaseChange = fn(&mut StaffProfile, &mut JobRequisition);
-        let cases: [(CaseChange, &str); 7] = [
+        let cases: [(CaseChange, &str); 9] = [
             (|_, job| job.is_dispatch_permitted_job = false, "禁止業務"),
             (
                 |_, job| {
@@ -1677,6 +1955,11 @@ mod tests {
                 |_, job| job.regional_min_hourly_wage_yen = None,
                 "最低賃金の未確認",
             ),
+            (
+                |_, job| job.regional_min_hourly_wage_yen = Some(0),
+                "最低賃金の未確認",
+            ),
+            (|_, job| job.hourly_pay_yen -= 1, "最低賃金未満"),
             (|_, job| job.status = "closed".into(), "募集が終了"),
             (
                 |_, job| {
@@ -1812,15 +2095,112 @@ mod tests {
         );
 
         let (pairs0, total0) = solve_via_min_cost_max_flow(&subs[0]);
-        assert_eq!(pairs0.len(), 2);
+        assert_eq!(pairs0, [(0, 1, 9200), (1, 0, 9000)]);
         assert_eq!(
             total0, 18200,
             "Global MCMF must find 9200 + 9000 = 18200 instead of greedy 13500"
         );
 
         let (pairs1, total1) = solve_via_min_cost_max_flow(&subs[1]);
-        assert_eq!(pairs1.len(), 1);
+        assert_eq!(pairs1, [(2, 2, 8800)]);
         assert_eq!(total1, 8800);
+    }
+
+    #[test]
+    fn exact_flow_maximizes_cardinality_before_utility_with_valid_canonical_edges() {
+        let edges = [
+            (0, 0, 15_000),
+            (0, 2, 100),
+            (1, 0, 250),
+            (1, 0, 200), // Lower-scoring duplicate.
+            (2, 3, 8_000),
+            (3, 3, 9_000),
+            (4, 3, 10_000),
+            (2, 1, 15_000), // Job has no slots.
+            (2, 4, 15_000), // Unknown job.
+            (5, 3, 15_000), // Unknown staff.
+        ]
+        .map(|(staff_idx, job_idx, score_bp)| BipartiteCandidateEdge {
+            staff_idx,
+            job_idx,
+            score_bp,
+        });
+        let (count, score, mut pairs) = solve_full_production_mcmf(5, &[1, 0, 1, 2], &edges);
+        pairs.sort_unstable();
+        assert_eq!(
+            pairs,
+            [(0, 2, 100), (1, 0, 250), (3, 3, 9_000), (4, 3, 10_000)]
+        );
+        assert_eq!((count, score), (4, 19_350));
+    }
+
+    #[test]
+    fn empty_flow_side_or_no_candidate_edges_means_zero_assignments() {
+        for (staff, jobs) in [(vec![], vec![7]), (vec![5], vec![]), (vec![5], vec![7])] {
+            let sub = ConnectedSubproblem {
+                component_id: 0,
+                global_staff_indices: staff,
+                local_job_caps: vec![1; jobs.len()],
+                global_job_indices: jobs,
+                local_edges: Vec::new(),
+            };
+            assert_eq!(solve_via_min_cost_max_flow(&sub), (Vec::new(), 0));
+        }
+    }
+
+    #[test]
+    fn large_candidate_space_reports_pruning_and_preserves_the_pinned_edge() {
+        let (staff_template, mut open_job) = matching_fixture("tenant");
+        open_job.headcount_limit = 2;
+        let jobs: Vec<_> = std::iter::once(open_job.clone())
+            .chain((1..100).map(|i| JobRequisition {
+                job_id: format!("closed-{i}"),
+                status: "closed".into(),
+                ..open_job.clone()
+            }))
+            .collect();
+        let staff: Vec<_> = (0..=250)
+            .map(|i| {
+                let mut staff = staff_template.clone();
+                staff.staff_id = format!("staff-{i:03}");
+                if i != 1 {
+                    staff.embedding_proj = [-1.0; 8];
+                    staff.isco_codes.clear();
+                }
+                staff
+            })
+            .collect();
+        let pinned = [(open_job.job_id, staff[249].staff_id.clone())];
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+
+        for (staff_count, expected_edges, scope) in [
+            (250, 250, OptimalityScope::AllEligibleCandidates),
+            (251, 4, OptimalityScope::RetainedCandidatesOnly),
+        ] {
+            let result = solve_tenant_global_matching(
+                "tenant",
+                &jobs,
+                &staff[..staff_count],
+                &weights,
+                &[],
+                &sandbox,
+                &pinned,
+            );
+            assert_eq!(result.eligible_edges_before_pruning, staff_count);
+            assert_eq!(result.feasible_edges, expected_edges);
+            assert_eq!(result.optimality_scope, scope);
+            assert_eq!(result.connected_components, 1);
+            assert_eq!(
+                result
+                    .assignments
+                    .iter()
+                    .map(|a| (a.job_id.as_str(), a.staff_id.as_str(), a.final_score))
+                    .collect::<Vec<_>>(),
+                [("job-1", "staff-249", 1.0), ("job-1", "staff-001", 0.804)]
+            );
+            assert_eq!(result.total_utility_score, 1.877);
+        }
     }
 
     /// Independent exact reference solver implemented via exhaustive branch-and-bound

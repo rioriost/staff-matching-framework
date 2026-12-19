@@ -325,7 +325,7 @@ TLS 統合テストも計測するには、通常 CI と同じ `db/tests/product
 ### Step 8: テナント別カスタマイズ（Wasm プラグイン）と UI の差し替え
 
 - **Wasm プラグインによるスコアリング拡張**:
-  - [`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の WIT インターフェース（`staff-matching:plugin/scoring-hook@0.1.0`）に準拠して Rust / Go / TinyGo 等で `.wasm` コンポーネントをビルドし、テナントごとに登録できます。
+  - [`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) は将来のコンポーネント連携用インターフェースです。現時点では、テナントによる外部 `.wasm` コンポーネントの登録・実行には対応していません。
   - 現実装（[`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs)）は組み込みモジュールのデモ専用で、WASI 0.2 Component Model ランタイムや本番の外部プラグイン実行基盤ではありません。スコア補正幅を `[-1500bp, +1500bp]` に制限します。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
   - `POST /api/v1/plugins/simulate` の `raw_delta_bp` は結果がない場合（未登録または実行中断）に `null` です。実際の `0 bp` 出力や、実行中断時に適用される `0 bp` の補正とは区別します。
 - **Headless API によるフロントエンドの差し替え**:

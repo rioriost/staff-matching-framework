@@ -101,14 +101,14 @@ fn read_uleb128(bytes: &[u8], pos: &mut usize) -> Result<u32, WasmVmError> {
         }
         let byte = bytes[*pos];
         *pos += 1;
+        if shift == 28 && byte > 0x0f {
+            return Err(WasmVmError::MalformedModule("uleb128 overflow"));
+        }
         result |= ((byte & 0x7f) as u32) << shift;
         if (byte & 0x80) == 0 {
             return Ok(result);
         }
         shift += 7;
-        if shift >= 35 {
-            return Err(WasmVmError::MalformedModule("uleb128 overflow"));
-        }
     }
 }
 
@@ -132,10 +132,10 @@ fn read_sleb128_i32(bytes: &[u8], pos: &mut usize) -> Result<i32, WasmVmError> {
             return Err(WasmVmError::MalformedModule("sleb128 overflow"));
         }
     }
-    if (shift < 64) && ((byte & 0x40) != 0) {
+    if (byte & 0x40) != 0 {
         result |= !0i64 << shift;
     }
-    Ok(result as i32)
+    i32::try_from(result).map_err(|_| WasmVmError::MalformedModule("sleb128 overflow"))
 }
 
 fn push_uleb128(buf: &mut Vec<u8>, mut value: u32) {
@@ -263,8 +263,8 @@ pub fn build_infinite_loop_wasm() -> Vec<u8> {
     assemble_scoring_wasm_module(&code, 256)
 }
 
-/// Validates and executes a WebAssembly binary module (`\0asm\x01\x00\x00\x00`) inside a
-/// zero-WASI deterministic fuel-metered stack-machine sandbox.
+/// Executes the demo's single-function scoring bytecode with deterministic fuel accounting.
+/// Only the three i32 parameters are supported as locals; this is not a general Wasm validator.
 /// Returns `(raw_return_i32, fuel_consumed)`.
 pub fn execute_wasm_scoring_module(
     wasm_bytes: &[u8],
@@ -276,7 +276,7 @@ pub fn execute_wasm_scoring_module(
         return Err(WasmVmError::InvalidMagicOrVersion);
     }
 
-    let max_allowed_pages = max_memory_mb * 16; // 64 KiB per Wasm page
+    let max_allowed_pages = max_memory_mb.saturating_mul(16); // 64 KiB per Wasm page
     let mut pos = 8usize;
     let mut has_evaluate_export = false;
     let mut code_slice: Option<&[u8]> = None;
@@ -285,75 +285,87 @@ pub fn execute_wasm_scoring_module(
         let sec_id = wasm_bytes[pos];
         pos += 1;
         let sec_len = read_uleb128(wasm_bytes, &mut pos)? as usize;
-        if pos + sec_len > wasm_bytes.len() {
+        if sec_len > wasm_bytes.len() - pos {
             return Err(WasmVmError::MalformedModule(
                 "section exceeds binary length",
             ));
         }
         let sec_end = pos + sec_len;
+        let section = &wasm_bytes[pos..sec_end];
 
         match sec_id {
             // INV-WASM-02: Zero ambient WASI or host imports permitted
             0x02 => return Err(WasmVmError::ForbiddenImportSection),
             // INV-WASM-03: Enforce linear memory ceiling (<= 16 MiB = 256 pages)
             0x05 => {
-                let mut mpos = pos;
-                let count = read_uleb128(wasm_bytes, &mut mpos)?;
+                let mut mpos = 0;
+                let count = read_uleb128(section, &mut mpos)?;
                 for _ in 0..count {
-                    let flags = read_uleb128(wasm_bytes, &mut mpos)?;
-                    let min_pages = read_uleb128(wasm_bytes, &mut mpos)?;
+                    let flags = read_uleb128(section, &mut mpos)?;
+                    let min_pages = read_uleb128(section, &mut mpos)?;
                     if min_pages > max_allowed_pages {
                         return Err(WasmVmError::MemoryLimitExceeded {
                             pages: min_pages,
                             max_pages: max_allowed_pages,
                         });
                     }
-                    if (flags & 0x01) != 0 {
-                        let max_pages = read_uleb128(wasm_bytes, &mut mpos)?;
-                        if max_pages > max_allowed_pages {
-                            return Err(WasmVmError::MemoryLimitExceeded {
-                                pages: max_pages,
-                                max_pages: max_allowed_pages,
-                            });
-                        }
+                    if flags != 1 {
+                        return Err(WasmVmError::MalformedModule(
+                            "expected bounded 32-bit linear memory",
+                        ));
+                    }
+                    let max_pages = read_uleb128(section, &mut mpos)?;
+                    if max_pages < min_pages {
+                        return Err(WasmVmError::MalformedModule("memory maximum below minimum"));
+                    }
+                    if max_pages > max_allowed_pages {
+                        return Err(WasmVmError::MemoryLimitExceeded {
+                            pages: max_pages,
+                            max_pages: max_allowed_pages,
+                        });
                     }
                 }
             }
             0x07 => {
-                let mut epos = pos;
-                let count = read_uleb128(wasm_bytes, &mut epos)?;
+                let mut epos = 0;
+                let count = read_uleb128(section, &mut epos)?;
                 for _ in 0..count {
-                    let name_len = read_uleb128(wasm_bytes, &mut epos)? as usize;
-                    if epos + name_len + 2 > sec_end {
+                    let name_len = read_uleb128(section, &mut epos)? as usize;
+                    if name_len >= section.len() - epos {
                         return Err(WasmVmError::MalformedModule("export entry truncated"));
                     }
-                    let name = &wasm_bytes[epos..epos + name_len];
+                    let name = &section[epos..epos + name_len];
                     epos += name_len;
-                    let kind = wasm_bytes[epos];
-                    let _idx = wasm_bytes[epos + 1];
-                    epos += 2;
+                    let kind = section[epos];
+                    epos += 1;
+                    let idx = read_uleb128(section, &mut epos)?;
                     if name == b"evaluate" && kind == 0x00 {
+                        if idx != 0 {
+                            return Err(WasmVmError::MalformedModule(
+                                "evaluate must be function 0",
+                            ));
+                        }
                         has_evaluate_export = true;
                     }
                 }
             }
             0x0a => {
-                let mut cpos = pos;
-                let count = read_uleb128(wasm_bytes, &mut cpos)?;
-                if count == 0 {
-                    return Err(WasmVmError::MalformedModule("empty code section"));
+                let mut cpos = 0;
+                if read_uleb128(section, &mut cpos)? != 1 {
+                    return Err(WasmVmError::MalformedModule("expected one function body"));
                 }
-                let body_size = read_uleb128(wasm_bytes, &mut cpos)? as usize;
-                if cpos + body_size > sec_end {
+                let body_size = read_uleb128(section, &mut cpos)? as usize;
+                if body_size > section.len() - cpos {
                     return Err(WasmVmError::MalformedModule("function body truncated"));
                 }
-                let body_end = cpos + body_size;
-                let local_decl_count = read_uleb128(wasm_bytes, &mut cpos)?;
-                for _ in 0..local_decl_count {
-                    let _n = read_uleb128(wasm_bytes, &mut cpos)?;
-                    cpos += 1;
+                let body = &section[cpos..cpos + body_size];
+                let mut body_pos = 0;
+                if read_uleb128(body, &mut body_pos)? != 0 {
+                    return Err(WasmVmError::MalformedModule(
+                        "local declarations unsupported",
+                    ));
                 }
-                code_slice = Some(&wasm_bytes[cpos..body_end]);
+                code_slice = Some(&body[body_pos..]);
             }
             _ => {}
         }
@@ -364,9 +376,12 @@ pub fn execute_wasm_scoring_module(
         return Err(WasmVmError::ExportNotFound);
     }
     let instrs = code_slice.ok_or(WasmVmError::MalformedModule("missing code section"))?;
+    if instrs.last() != Some(&0x0b) {
+        return Err(WasmVmError::MalformedModule("missing function end"));
+    }
 
     // Execute instructions with deterministic per-opcode fuel accounting
-    let mut locals = [args[0], args[1], args[2], 0, 0, 0, 0, 0];
+    let mut locals = args;
     let mut stack: Vec<i32> = Vec::with_capacity(32);
     // Control frames: `(is_loop, start_ip)`
     let mut ctrl_stack: Vec<(bool, usize)> = Vec::new();
@@ -374,12 +389,12 @@ pub fn execute_wasm_scoring_module(
     let mut fuel_used = 0u64;
 
     while ip < instrs.len() {
-        fuel_used += 1;
-        if fuel_used > fuel_budget {
+        if fuel_used == fuel_budget {
             return Err(WasmVmError::OutOfFuel {
                 consumed: fuel_budget,
             });
         }
+        fuel_used += 1;
 
         let op = instrs[ip];
         ip += 1;
@@ -464,9 +479,13 @@ pub fn execute_wasm_scoring_module(
                 }
             }
             0x0b => {
-                // end
                 if ctrl_stack.is_empty() {
-                    break;
+                    if ip != instrs.len() {
+                        return Err(WasmVmError::MalformedModule(
+                            "instructions after function end",
+                        ));
+                    }
+                    return Ok((stack.pop().ok_or(WasmVmError::StackUnderflow)?, fuel_used));
                 }
                 ctrl_stack.pop();
             }
@@ -482,23 +501,28 @@ pub fn execute_wasm_scoring_module(
                 if is_loop {
                     ip = loop_start;
                 } else {
-                    ctrl_stack.pop();
-                    break;
+                    return Err(WasmVmError::MalformedModule(
+                        "branch to non-loop label unsupported",
+                    ));
                 }
             }
-            0x0f => break, // return
+            0x0f => return Ok((stack.pop().ok_or(WasmVmError::StackUnderflow)?, fuel_used)),
             0x20 => {
                 // local.get
                 let idx = read_uleb128(instrs, &mut ip)? as usize;
-                stack.push(*locals.get(idx).unwrap_or(&0));
+                let value = locals
+                    .get(idx)
+                    .ok_or(WasmVmError::MalformedModule("undeclared local"))?;
+                stack.push(*value);
             }
             0x21 => {
                 // local.set
                 let idx = read_uleb128(instrs, &mut ip)? as usize;
                 let v = stack.pop().ok_or(WasmVmError::StackUnderflow)?;
-                if let Some(slot) = locals.get_mut(idx) {
-                    *slot = v;
-                }
+                let slot = locals
+                    .get_mut(idx)
+                    .ok_or(WasmVmError::MalformedModule("undeclared local"))?;
+                *slot = v;
             }
             0x41 => {
                 // i32.const
@@ -539,8 +563,7 @@ pub fn execute_wasm_scoring_module(
         }
     }
 
-    let result = stack.pop().unwrap_or(0);
-    Ok((result, fuel_used))
+    Err(WasmVmError::MalformedModule("missing function end"))
 }
 
 #[derive(Debug, Clone)]
@@ -899,6 +922,190 @@ mod tests {
         assert_eq!(
             execute_wasm_scoring_module(&wasm, [10, 3, 2], 7, 16),
             Err(WasmVmError::OutOfFuel { consumed: 7 })
+        );
+    }
+
+    #[test]
+    fn missing_result_is_not_treated_as_a_successful_zero() {
+        let no_result = assemble_scoring_wasm_module(&[0x01], 256); // nop
+        let zero_result = assemble_scoring_wasm_module(&[0x41, 0], 256);
+
+        assert_eq!(
+            execute_wasm_scoring_module(&no_result, [0; 3], 8, 16),
+            Err(WasmVmError::StackUnderflow)
+        );
+        assert_eq!(
+            execute_wasm_scoring_module(&zero_result, [0; 3], 8, 16),
+            Ok((0, 2))
+        );
+    }
+
+    #[test]
+    fn undeclared_local_cannot_supply_a_score() {
+        for instructions in [&[0x20, 3][..], &[0x41, 20, 0x21, 3, 0x41, 5]] {
+            let wasm = assemble_scoring_wasm_module(instructions, 256);
+            assert_eq!(
+                execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+                Err(WasmVmError::MalformedModule("undeclared local"))
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_scoring_artifact_returns_errors_instead_of_guessed_values() {
+        let mut wasm = assemble_scoring_wasm_module(&[0x41, 7], 256);
+        wasm.pop();
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule(
+                "section exceeds binary length"
+            ))
+        );
+        wasm.push(0x01); // nop in place of the function end
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule("missing function end"))
+        );
+    }
+
+    #[test]
+    fn scoring_requires_the_evaluator_export_to_reference_the_single_function() {
+        let mut wasm = assemble_scoring_wasm_module(&[0x41, 7], 256);
+        let export = wasm
+            .windows(8)
+            .position(|bytes| bytes == b"evaluate")
+            .unwrap();
+        wasm[export + 9] = 1; // Export points to a function other than function 0.
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule("evaluate must be function 0"))
+        );
+        wasm[export + 9] = 0;
+        wasm[export + 8] = 2; // Export memory 0 under the evaluator name.
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::ExportNotFound)
+        );
+        wasm[export + 8] = 0;
+        wasm[export..export + 8].copy_from_slice(b"not_eval");
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::ExportNotFound)
+        );
+    }
+
+    #[test]
+    fn scoring_memory_declarations_require_a_valid_explicit_bound() {
+        let wasm = assemble_scoring_wasm_module(&[0x41, 7], 1);
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 0),
+            Err(WasmVmError::MemoryLimitExceeded {
+                pages: 1,
+                max_pages: 0
+            })
+        );
+        let invalid_range = assemble_scoring_wasm_module(&[0x41, 7], 0);
+        assert_eq!(
+            execute_wasm_scoring_module(&invalid_range, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule("memory maximum below minimum"))
+        );
+
+        let mut unbounded = wasm;
+        let memory = unbounded
+            .windows(6)
+            .position(|bytes| bytes == [5, 4, 1, 1, 1, 1])
+            .unwrap();
+        unbounded.splice(memory..memory + 6, [5, 3, 1, 0, 1]);
+        assert_eq!(
+            execute_wasm_scoring_module(&unbounded, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule(
+                "expected bounded 32-bit linear memory"
+            ))
+        );
+    }
+
+    #[test]
+    fn leb128_immediates_do_not_silently_truncate_at_32_bits() {
+        for value in [i32::MIN, i32::MAX] {
+            let mut instructions = vec![0x41]; // i32.const
+            push_sleb128_i32(&mut instructions, value);
+            let wasm = assemble_scoring_wasm_module(&instructions, 256);
+            assert_eq!(
+                execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+                Ok((value, 2))
+            );
+        }
+        assert_eq!(
+            read_sleb128_i32(&[0x80, 0x80, 0x80, 0x80, 0x08], &mut 0),
+            Err(WasmVmError::MalformedModule("sleb128 overflow"))
+        );
+        assert_eq!(
+            read_sleb128_i32(&[0x80; 5], &mut 0),
+            Err(WasmVmError::MalformedModule("sleb128 overflow"))
+        );
+        assert_eq!(
+            read_sleb128_i32(&[0x80], &mut 0),
+            Err(WasmVmError::MalformedModule("unexpected EOF in sleb128"))
+        );
+        assert_eq!(
+            read_uleb128(&[0xff, 0xff, 0xff, 0xff, 0x0f], &mut 0),
+            Ok(u32::MAX)
+        );
+        assert_eq!(
+            read_uleb128(&[0x80, 0x80, 0x80, 0x80, 0x10], &mut 0),
+            Err(WasmVmError::MalformedModule("uleb128 overflow"))
+        );
+        assert_eq!(
+            read_uleb128(&[0x80], &mut 0),
+            Err(WasmVmError::MalformedModule("unexpected EOF in uleb128"))
+        );
+    }
+
+    #[test]
+    fn nested_conditional_executes_only_the_selected_arm() {
+        // if arg0 { if arg1 { 11 } else { 22 } } else { if arg1 { arg2 } else { 44 } }
+        let wasm = assemble_scoring_wasm_module(
+            &[
+                0x20, 0, 0x04, 0x7f, 0x20, 1, 0x04, 0x7f, 0x41, 11, 0x05, 0x41, 22, 0x0b, 0x05,
+                0x20, 1, 0x04, 0x7f, 0x20, 2, 0x05, 0x41, 44, 0x0b, 0x0b,
+            ],
+            256,
+        );
+        for (args, expected) in [
+            ([1, 1, 33], 11),
+            ([1, 0, 33], 22),
+            ([0, 1, 33], 33),
+            ([0, 0, 33], 44),
+        ] {
+            let (score, _) = execute_wasm_scoring_module(&wasm, args, 16, 16).unwrap();
+            assert_eq!(score, expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn not_taken_void_if_and_explicit_return_use_the_earned_score() {
+        // if arg0 { arg1 = 7 }; return arg1; unreachable
+        let wasm = assemble_scoring_wasm_module(
+            &[
+                0x20, 0, 0x04, 0x40, 0x41, 7, 0x21, 1, 0x0b, 0x20, 1, 0x0f, 0x00,
+            ],
+            256,
+        );
+        for (condition, score) in [(0, 3), (1, 7)] {
+            let (actual, _) = execute_wasm_scoring_module(&wasm, [condition, 3, 0], 8, 16).unwrap();
+            assert_eq!(actual, score);
+        }
+    }
+
+    #[test]
+    fn unsupported_block_branch_is_not_mistaken_for_function_return() {
+        // block { br 0 }; i32.const 7
+        let wasm = assemble_scoring_wasm_module(&[0x02, 0x40, 0x0c, 0, 0x0b, 0x41, 7], 256);
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+            Err(WasmVmError::MalformedModule(
+                "branch to non-loop label unsupported"
+            ))
         );
     }
 

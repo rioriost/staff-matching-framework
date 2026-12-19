@@ -13,7 +13,7 @@ pub const MAX_WEIGHT_BP: u32 = 3000;
 /// - `Reject` decreases weight by `stepBp` (down to `MIN_WEIGHT_BP = 500`)
 pub fn update_weight_bp(current_bp: u32, verdict: FeedbackVerdict, step_bp: u32) -> u32 {
     match verdict {
-        FeedbackVerdict::Accept => (current_bp + step_bp).min(MAX_WEIGHT_BP),
+        FeedbackVerdict::Accept => current_bp.saturating_add(step_bp).min(MAX_WEIGHT_BP),
         FeedbackVerdict::Modify => current_bp.saturating_sub(step_bp / 2).max(MIN_WEIGHT_BP),
         FeedbackVerdict::Reject => current_bp.saturating_sub(step_bp).max(MIN_WEIGHT_BP),
     }
@@ -771,6 +771,89 @@ mod tests {
         assert_eq!(result.targeted_axis_index, 2);
         assert_eq!(result.updated_weights_bp, [1590, 1500, 1320, 1500, 1500]);
         assert!(!result.sanitized_note.contains("staff@example.test"));
+    }
+
+    #[test]
+    fn strong_and_weak_axes_are_used_only_when_no_note_signal_matches() {
+        let sample = ScoreBreakdown {
+            skill_similarity: 0.5,
+            graph_credential_fit: 0.9,
+            commute_ergonomics: 0.4,
+            tariff_margin_fit: 0.2,
+            predicted_retention: 0.7,
+        };
+        for (verdict, note, expected_reason, expected_weights) in [
+            (
+                FeedbackVerdict::Accept,
+                "",
+                FeedbackReasonCode::PriorClientSuccess,
+                [1500, 1700, 1500, 1500, 1500],
+            ),
+            (
+                FeedbackVerdict::Modify,
+                "コメントなし",
+                FeedbackReasonCode::TariffGap,
+                [1500, 1500, 1500, 1400, 1500],
+            ),
+            (
+                FeedbackVerdict::Reject,
+                "社風は良好",
+                FeedbackReasonCode::CultureFitHigh,
+                [1500, 1300, 1500, 1500, 1500],
+            ),
+        ] {
+            let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+            let result = apply_operator_feedback_with_note(
+                &mut weights,
+                verdict,
+                FeedbackReasonCode::NaturalLanguageAuto,
+                note,
+                200,
+                &sample,
+            );
+            assert_eq!(result.resolved_reason_code, expected_reason);
+            assert_eq!(result.updated_weights_bp, expected_weights);
+        }
+    }
+
+    #[test]
+    fn repeated_axis_preserves_blockers_and_deduplicates_matched_terms() {
+        let analysis = analyze_natural_language_feedback(
+            "通勤は近い。通勤は負担。。駅は近い。社風について",
+            FeedbackVerdict::Accept,
+        );
+        let [culture, commute] = analysis.signals.as_slice() else {
+            panic!(
+                "expected culture and commute signals: {:?}",
+                analysis.signals
+            );
+        };
+        assert_eq!(
+            (culture.axis_index, culture.polarity),
+            (1, ClausePolarity::Positive)
+        );
+        assert_eq!(
+            (commute.axis_index, commute.polarity),
+            (2, ClausePolarity::Concern)
+        );
+        assert_eq!(commute.matched_terms, ["通勤", "近い", "駅"]);
+    }
+
+    #[test]
+    fn extreme_feedback_steps_still_respect_the_weight_limits() {
+        let step = u32::MAX;
+        assert_eq!(
+            update_weight_bp(1500, FeedbackVerdict::Accept, step),
+            MAX_WEIGHT_BP
+        );
+        assert_eq!(
+            update_weight_bp(1500, FeedbackVerdict::Modify, step),
+            MIN_WEIGHT_BP
+        );
+        assert_eq!(
+            update_weight_bp(1500, FeedbackVerdict::Reject, step),
+            MIN_WEIGHT_BP
+        );
     }
 
     mod proptests {
