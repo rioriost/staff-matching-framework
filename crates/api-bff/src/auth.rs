@@ -393,6 +393,78 @@ pub fn authenticate_request(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lean4_production_signed_scope_matches() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            signed: bool,
+            header_matches: bool,
+            query_matches: bool,
+            role_matches: bool,
+            allowed: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Oracle {
+            auth: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_str(include_str!(
+            "../../../contracts/lean-production-policy.json"
+        ))
+        .unwrap();
+        let secret = "isolated-oracle-test-principal-signing-key";
+        let token = issue_signed_principal_token(
+            secret,
+            "operator",
+            "tenant-a",
+            "shared",
+            AppRole::Operator,
+            u64::MAX,
+        );
+        let mut seen = std::collections::HashSet::new();
+        for Case {
+            signed,
+            header_matches,
+            query_matches,
+            role_matches,
+            allowed,
+        } in oracle.auth
+        {
+            assert!(seen.insert((signed, header_matches, query_matches, role_matches)));
+            let mut headers = HeaderMap::new();
+            if signed {
+                headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+            }
+            headers.insert(
+                "x-tenant-id",
+                if header_matches {
+                    "tenant-a"
+                } else {
+                    "tenant-b"
+                }
+                .parse()
+                .unwrap(),
+            );
+            headers.insert(
+                "x-operator-role",
+                if role_matches { "Operator" } else { "Viewer" }
+                    .parse()
+                    .unwrap(),
+            );
+            let query = if query_matches {
+                "tenant-a"
+            } else {
+                "tenant-b"
+            };
+            assert_eq!(
+                authenticate_request(&headers, Some(query), ExecutionMode::Production, secret)
+                    .is_ok(),
+                allowed,
+                "signed={signed}, header={header_matches}, query={query_matches}, role={role_matches}"
+            );
+        }
+        assert_eq!(seen.len(), 16);
+    }
     use axum::http::HeaderValue;
 
     #[test]

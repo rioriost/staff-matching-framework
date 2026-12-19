@@ -3,6 +3,7 @@ open Lake DSL
 
 package «staff-matching-spec» where
   version := v!"1.0.0"
+  leanOptions := #[⟨`warningAsError, true⟩]
 
 lean_lib «StaffMatchingSpec» where
   roots := #[`StaffMatchingSpec]

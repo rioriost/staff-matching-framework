@@ -103,7 +103,7 @@
         <div class="info-box success">
           <h4>Gate G0 (Contract &amp; Formal Proof Gate) 必須合格基準</h4>
           <ul>
-            <li><strong>G0-1 (Lean 4 完全証明):</strong> <code>lake build</code> が警告・エラー 0 で完了し、<code>grep -rn "sorry" spec/lean/</code> の検出件数が <strong>0件</strong> であること。</li>
+            <li><strong>G0-1 (Lean 4 証明監査):</strong> <code>verify-gate.sh G0</code> で警告・未許可の公理・未登録の公開定理・オラクル差分を拒否すること。<code>G0-proof-coverage</code> で登録済みの Rust・隔離 PostgreSQL 実装テストもすべて実行すること。</li>
             <li><strong>G0-2 (TLA+ 状態空間検証):</strong> Apalache モデル検査で状態不変条件違反・デッドロックが <strong>0件</strong> であること。</li>
             <li><strong>G0-3 (Oracle ベクタ出力):</strong> <code>lake exe oracle-gen --count 10000</code> が JSON Schema 準拠の 10,000 テストケースを 5秒以内に出力すること。</li>
             <li><strong>G0-4 (契約 Linter 完全通過):</strong> OpenAPI (<code>redocly lint</code>)、GraphQL (<code>graphql-inspector</code>)、WIT (<code>wasm-tools component wit</code>)、SQL (<code>sqlfluff</code>) の構文エラーが <strong>0件</strong> であること。</li>
@@ -360,7 +360,7 @@
         <div class="info-box success">
           <h4>Gate G6 (Production Release Sign-Off Gate) 必須合格基準</h4>
           <ul>
-            <li><strong>G6-1 (全レイヤー総合カバレッジ達成):</strong> ワークスペース全体で Rust Line Coverage <strong>&ge; 90%</strong> (Branch <strong>&ge; 85%</strong>, Security <strong>&ge; 95%</strong>)、HorizonDB <code>pgTAP</code> <strong>100% Pass</strong>、Web UI <code>Vitest</code> <strong>&ge; 85%</strong>、Lean 4 <code>sorry = 0</code> を同時に満たすこと。</li>
+            <li><strong>G6-1 (全レイヤー総合カバレッジ達成):</strong> ワークスペース全体で Rust Line Coverage <strong>&ge; 90%</strong> (Branch <strong>&ge; 85%</strong>, Security <strong>&ge; 95%</strong>)、HorizonDB <code>pgTAP</code> <strong>100% Pass</strong>、Web UI <code>Vitest</code> <strong>&ge; 85%</strong>、同じコミットの <code>G0-proof-coverage</code> 合格を同時に満たすこと。</li>
             <li><strong>G6-2 (10万人材×2万案件 大規模負荷試験):</strong> Azure Load Testing により同時 500 オペレーターが検索・評価・全体最適を実行した際、<strong>ハイブリッド検索 p95 &lt; 120ms、1万件バッチ全体最適 &lt; 1.8秒、エラー率 &lt; 0.01%</strong> を達成すること。</li>
             <li><strong>G6-3 (無停止 RLS → Stamp ライブマイグレーション実証):</strong> 負荷印加中の <code>shared_rls</code> テナントを <code>deployment_stamp</code> へ昇格させ、<strong>ダウンタイム 0秒・ロストトランザクション 0件・旧世代書き込み 100% フェンシング</strong> を実証すること。</li>
             <li><strong>G6-4 (4-Way PITR リコンシリエーション演習):</strong> Control Plane・HorizonDB・Azure Blob・Fabric OneLake の4者間で模擬障害からの PITR 復旧を実行し、<strong>RPO &lt; 5分 / RTO &lt; 30分 / 不整合レコード自動隔離 100%</strong> を達成すること。</li>
@@ -385,20 +385,8 @@ echo "=================================================================="
 echo " [A8 Gatekeeper] Executing Hard Quality Gate: ${PHASE_GATE}"
 echo "=================================================================="
 
-# 1. Layer 1: Lean 4 Formal Proof Gate (Zero `sorry` policy)
-echo "--- [Check 1/6] Lean 4 Formal Verification (sorry == 0) ---"
-pushd spec/lean >/dev/null
-lake build
-if grep -rnw "sorry" StaffMatchingCore/; then
-  echo "[GATE FAILED] Found unproven 'sorry' in Lean 4 specifications!"
-  exit 1
-fi
-lake exe oracle-gen --count 10000 --out ../../target/oracle-vectors.json
-popd >/dev/null
-
-# 2. Layer 2: Differential Conformance Test (Lean 4 Oracle &lt;-&gt; Rust &lt;-&gt; HorizonDB SQL)
-echo "--- [Check 2/6] Differential Testing (10,000 Oracle Vectors) ---"
-cargo test --test differential_oracle_conformance -- --nocapture
+# 1–2. Lean proofs &amp; mapped Rust/PostgreSQL checks (disposable TLS fixtures required)
+./scripts/gates/verify-gate.sh G0-proof-coverage
 
 # 3. Layer 3a: Rust Code Coverage Gate (cargo-llvm-cov)
 echo "--- [Check 3/6] Rust Code Coverage Thresholds ---"

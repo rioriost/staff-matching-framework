@@ -50,38 +50,12 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build Lean 4 proofs & reject sorry/custom axioms
-        working-directory: formal
+      - name: Audit Lean theorems, oracle sync and required implementation bindings
         run: |
-          lake build
-          if grep -rn "sorry" StaffMatchingSpec/ >/dev/null 2>&1; then
-            echo "::error::Found 'sorry' in Lean 4 proof files"
-            exit 1
-          fi
-          if grep -rn "axiom " StaffMatchingSpec/ >/dev/null 2>&1; then
-            echo "::error::Found custom 'axiom' declaration in Lean 4 proof files"
-            exit 1
-          fi
-          AXIOM_OUT="$(lake env lean AxiomCheck.lean)"
-          echo "$AXIOM_OUT"
-          if echo "$AXIOM_OUT" | grep -q "sorryAx"; then
-            echo "::error::Theorem depends on sorryAx!"
-            exit 1
-          fi
-      - name: Dynamically regenerate Oracle vectors & assert zero drift
-        working-directory: formal
-        shell: bash
-        run: |
-          lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -
-      - name: Generate the joint shared-RLS PII, dispatch, and feedback oracles
-        working-directory: formal
-        run: |
-          mkdir -p ../target/differential-oracles
-          lake exe oracle-gen --shared-pii > ../target/differential-oracles/shared-pii.json
-          lake exe oracle-gen --dispatch > ../target/differential-oracles/dispatch.json
-          lake exe oracle-gen --short-dispatch > ../target/differential-oracles/short-dispatch.json
-          lake exe oracle-gen --count 10000 > ../target/differential-oracles/boundary.json
-          lake exe oracle-gen --feedback-batch > ../target/differential-oracles/feedback-batch.json
+          node --test scripts/gates/test-lean-coverage.mjs
+          bash scripts/gates/verify-gate.sh G0
+      - name: Generate joint Lean oracles for the audited revision
+        run: node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: differential-oracles-${{ github.sha }}
@@ -148,54 +122,10 @@ jobs:
         with:
           name: differential-oracles-${{ github.sha }}
           path: target/differential-oracles
-      - name: Compare restricted PostgreSQL shared-RLS reveal and dispatch against Lean
-        run: |
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_pii_cases_file=target/differential-oracles/shared-pii.json -f" \
-            db/tests/pgtap/joint/pii_oracle.sql
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_dispatch_cases_file=target/differential-oracles/dispatch.json -f" \
-            db/tests/pgtap/dispatch_oracle.sql
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_short_dispatch_file=target/differential-oracles/short-dispatch.json -f" \
-            db/tests/pgtap/joint/short_dispatch_oracle.sql
-      - name: Compare isolated PostgreSQL single- and multi-axis feedback against Lean
-        run: |
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_feedback_cases_file=target/differential-oracles/boundary.json -f" \
-            db/tests/pgtap/feedback_oracle.sql
-          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_feedback_batch_file=target/differential-oracles/feedback-batch.json -f" \
-            db/tests/pgtap/joint/feedback_batch_oracle.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Compare Rust shared-RLS policy, quota, and dispatch against Lean
-        shell: bash
-        run: |
-          export STAFFMATCH_SHARED_PII_ORACLE_PATH="$PWD/target/differential-oracles/shared-pii.json"
-          test_name=tests::lean4_shared_pii_policy_and_quota_match
-          cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --list \
-            | grep -Fx "$test_name: test"
-          cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --nocapture
-          export STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/differential-oracles/dispatch.json"
-          test -s "$STAFFMATCH_DISPATCH_ORACLE_PATH"
-          test_name=tests::lean4_oracle_labor_law_vectors_match_100_percent
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --list \
-            | grep -Fx "$test_name: test"
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --nocapture
-          export STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH="$PWD/target/differential-oracles/short-dispatch.json"
-          test -s "$STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH"
-          test_name=tests::short_dispatch_requires_verified_exception
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --list \
-            | grep -Fx "$test_name: test"
-          cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --nocapture
-      - name: Compare Rust single- and multi-axis feedback against the same Lean vectors
-        run: |
-          export STAFFMATCH_FEEDBACK_ORACLE_PATH="$PWD/target/differential-oracles/boundary.json"
-          export STAFFMATCH_FEEDBACK_BATCH_ORACLE_PATH="$PWD/target/differential-oracles/feedback-batch.json"
-          test -s "$STAFFMATCH_FEEDBACK_ORACLE_PATH"
-          test -s "$STAFFMATCH_FEEDBACK_BATCH_ORACLE_PATH"
-          for test_name in tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback \
-                           tests::natural_language_feedback_extracts_multi_axis_signals_and_masks_pii; do
-            cargo test --locked -p staff-matching-feedback-learning --lib "$test_name" -- --exact --list \
-              | grep -Fx "$test_name: test"
-            cargo test --locked -p staff-matching-feedback-learning --lib "$test_name" -- --exact --nocapture
-          done
+      - name: Verify every registered Lean implementation suite against Rust and PostgreSQL
+        run: node scripts/gates/verify-lean-coverage.mjs implementation target/differential-oracles
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -250,13 +180,30 @@ jobs:
           export STAFFMATCH_TEST_DB_AI_SOURCE_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_source_grant password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_AI_STAGING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_staging_grant password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_AI_EXECUTE_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_execute_grant password=$runtime_password sslmode=require"
-          cargo test --locked -p staff-matching-api-bff production_ -- --ignored
+          node scripts/gates/verify-lean-coverage.mjs tls
+
+  release-formal-coverage:
+    name: "Release gate: Lean proof and implementation coverage"
+    runs-on: ubuntu-latest
+    needs: [lean4-formal-proofs, postgres-rls-and-pii-tests]
+    if: ${{ always() }}
+    steps:
+      - name: Require proof audit and implementation evidence on this revision
+        env:
+          PROOF_RESULT: ${{ needs.lean4-formal-proofs.result }}
+          IMPLEMENTATION_RESULT: ${{ needs.postgres-rls-and-pii-tests.result }}
+        run: |
+          if [[ "$PROOF_RESULT" != success || "$IMPLEMENTATION_RESULT" != success ]]; then
+            echo "::error::Lean proof audit ($PROOF_RESULT) and implementation coverage ($IMPLEMENTATION_RESULT) must both pass for $GITHUB_SHA"
+            exit 1
+          fi
+          echo "Lean proof audit and implementation coverage passed for $GITHUB_SHA"
 
   # ===========================================================================
-  # Stage 1 (PR Gate): UI Contract, Static Fabric Config & Invariants Registry
+  # Stage 1 (PR Gate): UI Contract & Static Fabric Config
   # ===========================================================================
   contracts-and-governance:
-    name: "G4/G5 local: Web UI Contract, Static Fabric Config & Lean Theorem Registry"
+    name: "G4/G5 local: Web UI Contract & Static Fabric Config"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -276,21 +223,6 @@ jobs:
         run: bash scripts/gates/verify-gate.sh G5-local
       - name: Check fixture-bound production smoke against loopback HTTPS
         run: python3 scripts/gates/test-production-smoke.py
-      - name: Verify Lean theorem synchronization in contracts/invariants.json
-        run: |
-          node -e '
-            const fs = require("fs");
-            const oracle = JSON.parse(fs.readFileSync("contracts/lean-oracle-vectors.json", "utf8"));
-            const inv = JSON.parse(fs.readFileSync("contracts/invariants.json", "utf8"));
-            const mappedTheorems = new Set(inv.invariants.flatMap(i => [i.lean_theorem, ...(i.sub_theorems || [])]));
-            for (const thm of oracle.theorems_verified) {
-              if (!mappedTheorems.has(thm)) {
-                console.error(`Missing Lean 4 theorem in contracts/invariants.json: ${thm}`);
-                process.exit(1);
-              }
-            }
-            console.log(`[OK] All ${oracle.theorems_verified.length} Lean 4 theorems are mapped in contracts/invariants.json`);
-          '
 
   portal-browser:
     name: "G4-2: Operator browser journeys & WCAG 2.2 AA"

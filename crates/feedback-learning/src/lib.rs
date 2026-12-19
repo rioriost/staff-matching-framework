@@ -779,6 +779,15 @@ mod tests {
         }
     }
 
+    fn generated_lean_oracle_path(variable: &str) -> Option<std::ffi::OsString> {
+        let path = std::env::var_os(variable);
+        assert!(
+            path.is_some() || std::env::var_os("STAFFMATCH_REQUIRE_LEAN_ORACLES").is_none(),
+            "required generated Lean oracle: set {variable}"
+        );
+        path
+    }
+
     #[test]
     fn lean4_normalized_feedback_vectors_match_apply_operator_feedback() {
         let oracle = load_lean_oracle();
@@ -786,7 +795,7 @@ mod tests {
         for v in oracle.normalized_learning_vectors {
             verify_normalized_feedback_case(v.case_id, v.input, v.expected);
         }
-        if let Some(path) = std::env::var_os("STAFFMATCH_FEEDBACK_ORACLE_PATH") {
+        if let Some(path) = generated_lean_oracle_path("STAFFMATCH_FEEDBACK_ORACLE_PATH") {
             let raw = fs::read_to_string(path).expect("read the generated boundary oracle");
             let oracle: BoundaryOracle = serde_json::from_str(&raw).expect("valid boundary oracle");
             assert_eq!(oracle.schema_version, 1);
@@ -1083,7 +1092,7 @@ mod tests {
         assert!(res.sanitized_note.contains("乗換2回"));
         assert!(res.extracted_tags.len() >= 3);
 
-        if let Some(path) = std::env::var_os("STAFFMATCH_FEEDBACK_BATCH_ORACLE_PATH") {
+        if let Some(path) = generated_lean_oracle_path("STAFFMATCH_FEEDBACK_BATCH_ORACLE_PATH") {
             let raw = fs::read_to_string(path).expect("read the generated batch oracle");
             let oracle: BatchOracle = serde_json::from_str(&raw).expect("valid batch oracle");
             assert_eq!(oracle.schema_version, 1);

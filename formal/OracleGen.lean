@@ -422,6 +422,26 @@ private def sharedPiiOracle : Json := Id.run do
   return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
                      ("cases", Json.arr cases)]
 
+open Lean in
+private def productionPolicyOracle : Json := Id.run do
+  let bits := [false, true]
+  let mut privileges := #[]
+  for canWrite in bits do
+    for canApprove in bits do
+      privileges := privileges.push (Json.mkObj [
+        ("can_write", toJson canWrite), ("can_approve", toJson canApprove),
+        ("allowed", toJson (productionAiPrivilegesAllowed canWrite canApprove))])
+  let mut auth := #[]
+  for signed in bits do
+    for header in bits do
+      for query in bits do
+        for role in bits do
+          auth := auth.push (Json.mkObj [
+            ("signed", toJson signed), ("header_matches", toJson header),
+            ("query_matches", toJson query), ("role_matches", toJson role),
+            ("allowed", toJson (signedScopeAllowed signed header query role))])
+  return Json.mkObj [("privileges", Json.arr privileges), ("auth", Json.arr auth)]
+
 def main (args : List String) : IO Unit := do
   match args with
   | [] => legacyMain false
@@ -430,8 +450,9 @@ def main (args : List String) : IO Unit := do
   | ["--dispatch"] => IO.println dispatchOracle
   | ["--short-dispatch"] => IO.println shortDispatchOracle.compress
   | ["--feedback-batch"] => IO.println feedbackBatchOracle.compress
+  | ["--production-policy"] => IO.println productionPolicyOracle.compress
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy]")

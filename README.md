@@ -128,7 +128,7 @@
 git clone https://github.com/rioriost/staff-matching-framework.git
 cd staff-matching-framework
 
-# Gate G0: OpenAPI 3.1 / WIT 契約 / Lean 4 定理証明 (sorry = 0) の検証
+# Gate G0: 契約ファイルの存在、Lean 4 の証明・公理・オラクル・実装対応表の検証
 ./scripts/gates/verify-gate.sh G0
 
 # DB マイグレーション・RLS・学習/Wasm・並列 MCMF・UI・Fabric のローカルチェック
@@ -138,6 +138,10 @@ cd staff-matching-framework
 ./scripts/gates/verify-gate.sh G4
 ./scripts/gates/verify-gate.sh G5-local
 ```
+
+**リリース必須チェック** `Release gate: Lean proof and implementation coverage` は、PR・`main`・`v*` タグの同一リビジョンで証明監査と実装テストの両方が成功した場合だけ通過します。[不変条件レジストリ](./contracts/invariants.json) に実装テストがない定理、未登録の公開定理、未許可の公理、オラクル差分、Rust テストの未実行、pgTAP の失敗・スキップを拒否します。対象は登録した不変条件であり、Rust/SQL 全体の形式証明、MCMF の一般最適性の証明、本番 HorizonDB の検証ではありません。
+
+ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` も用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 

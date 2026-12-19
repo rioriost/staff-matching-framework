@@ -7,49 +7,26 @@ export PATH="$HOME/.elan/bin:$PATH"
 GATE="${1:-all}"
 
 run_g0() {
-  echo "=================================================================="
-  echo "[Gate G0] Formal Lean 4 Proofs (0 sorry), Axiom Audit & Oracle Sync"
-  echo "=================================================================="
-  cd "$ROOT_DIR/formal"
-  lake build
-  if grep -rn "sorry" StaffMatchingSpec/ >/dev/null 2>&1; then
-    echo "[FAIL] Found 'sorry' in Lean 4 proof files!"
-    exit 1
-  fi
-  if grep -rn "axiom " StaffMatchingSpec/ >/dev/null 2>&1; then
-    echo "[FAIL] Found custom 'axiom' in Lean 4 proof files!"
-    exit 1
-  fi
-  AXIOM_OUT="$(lake env lean AxiomCheck.lean)"
-  echo "$AXIOM_OUT"
-  if echo "$AXIOM_OUT" | grep -q "sorryAx"; then
-    echo "[FAIL] Lean 4 theorem depends on sorryAx!"
-    exit 1
-  fi
-  if ! lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -; then
-    echo "[FAIL] Lean oracle vectors are out of sync. Regenerate with lake env lean --run OracleGen.lean." >&2
+  test -f "$ROOT_DIR/contracts/openapi.yaml" &&
+    test -f "$ROOT_DIR/contracts/plugin-abi.wit" &&
+    node "$ROOT_DIR/scripts/gates/verify-lean-coverage.mjs" audit
+}
+
+run_g0_proof_coverage() (
+  if [[ -z "${TEST_DATABASE_URL:-}" ]]; then
+    echo "[NOT VERIFIED] G0-proof-coverage requires a disposable PostgreSQL fixture and the restricted TLS test URLs." >&2
     return 1
   fi
-  cd "$ROOT_DIR"
-  test -f contracts/openapi.yaml
-  test -f contracts/plugin-abi.wit
-  test -f contracts/invariants.json
-  test -f contracts/lean-oracle-vectors.json
-  node -e '
-    const fs = require("fs");
-    const oracle = JSON.parse(fs.readFileSync("contracts/lean-oracle-vectors.json", "utf8"));
-    const inv = JSON.parse(fs.readFileSync("contracts/invariants.json", "utf8"));
-    const mappedTheorems = new Set(inv.invariants.flatMap(i => [i.lean_theorem, ...(i.sub_theorems || [])]));
-    for (const thm of oracle.theorems_verified) {
-      if (!mappedTheorems.has(thm)) {
-        console.error(`[FAIL] Missing Lean 4 theorem in contracts/invariants.json: ${thm}`);
-        process.exit(1);
-      }
-    }
-    console.log(`[OK] All ${oracle.theorems_verified.length} Lean 4 theorems are mapped in contracts/invariants.json`);
-  '
-  echo "[PASS] Gate G0 passed (Lean 4 theorems verified, 0 sorry, dynamic OracleGen sync verified)."
-}
+  local runner="$ROOT_DIR/scripts/gates/verify-lean-coverage.mjs"
+  local oracles
+  oracles="$(mktemp -d)" || return
+  trap 'rm -f "$oracles"/*.json; rmdir "$oracles"' EXIT
+  run_g0 &&
+    node "$runner" generate "$oracles" &&
+    node "$runner" implementation "$oracles" &&
+    node "$runner" tls &&
+    echo "[PASS] Registered Lean implementation coverage verified; this does not certify G6."
+)
 
 run_g0_publication_model() {
   local checker="${APALACHE_MC:-apalache-mc}"
@@ -262,6 +239,7 @@ run_production_smoke() {
 }
 
 run_g6() {
+  run_g0_proof_coverage || return 1
   echo "[NOT VERIFIED] G6 requires separate evidence for load/SLO, live Stamp migration, PITR, Azure resources and coverage." >&2
   return 1
 }
@@ -270,6 +248,7 @@ case "$GATE" in
   G0|g0) run_g0 ;;
   G0-2|g0-2) run_g0_publication_model ;;
   G0-3|g0-3) run_g0_oracle_scale ;;
+  G0-proof-coverage|g0-proof-coverage) run_g0_proof_coverage ;;
   G1|g1) run_g1 ;;
   G2|g2) run_g2 ;;
   G3|g3) run_g3 ;;
@@ -293,7 +272,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G0-3|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
     exit 1
     ;;
 esac

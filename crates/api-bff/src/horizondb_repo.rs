@@ -510,17 +510,7 @@ impl HorizonDbRepository {
                     "Production runtime must not own or have write privileges on tenant routing tables".into(),
                 ));
             }
-            if row.get::<_, bool>(6) {
-                return Err(HorizonDbError::QueryFailed(
-                    "Production runtime must not own or have write privileges on AI sources or staging tables".into(),
-                ));
-            }
-            if row.get::<_, bool>(7) {
-                return Err(HorizonDbError::QueryFailed(
-                    "Production runtime must not have execute privileges on AI staging approval"
-                        .into(),
-                ));
-            }
+            validate_production_ai_privileges(row.get(6), row.get(7))?;
         }
         Ok(())
     }
@@ -1052,10 +1042,61 @@ async fn apply_sql_directory(client: &Client, dir: &str) -> Result<(), HorizonDb
     Ok(())
 }
 
+fn validate_production_ai_privileges(
+    can_write: bool,
+    can_approve: bool,
+) -> Result<(), HorizonDbError> {
+    if can_write {
+        return Err(HorizonDbError::QueryFailed(
+            "Production runtime must not own or have write privileges on AI sources or staging tables"
+                .into(),
+        ));
+    }
+    if can_approve {
+        return Err(HorizonDbError::QueryFailed(
+            "Production runtime must not have execute privileges on AI staging approval".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lean4_production_ai_privileges_match() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            can_write: bool,
+            can_approve: bool,
+            allowed: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Oracle {
+            privileges: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_str(include_str!(
+            "../../../contracts/lean-production-policy.json"
+        ))
+        .unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for Case {
+            can_write,
+            can_approve,
+            allowed,
+        } in oracle.privileges
+        {
+            assert!(seen.insert((can_write, can_approve)));
+            assert_eq!(
+                validate_production_ai_privileges(can_write, can_approve).is_ok(),
+                allowed,
+                "can_write={can_write}, can_approve={can_approve}"
+            );
+        }
+        assert_eq!(seen.len(), 4);
+    }
 
     #[tokio::test]
     async fn production_mode_rejects_missing_db_and_disabled_tls() {

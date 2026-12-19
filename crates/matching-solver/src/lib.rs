@@ -1544,13 +1544,22 @@ mod tests {
         expected_eligible: bool,
     }
 
+    fn generated_lean_oracle_path(variable: &str) -> Option<std::ffi::OsString> {
+        let path = std::env::var_os(variable);
+        assert!(
+            path.is_some() || std::env::var_os("STAFFMATCH_REQUIRE_LEAN_ORACLES").is_none(),
+            "required generated Lean oracle: set {variable}"
+        );
+        path
+    }
+
     #[test]
     fn lean4_oracle_labor_law_vectors_match_100_percent() {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
         verify_labor_oracle(oracle_path, (92, 29));
 
-        if let Some(joint_path) = std::env::var_os("STAFFMATCH_DISPATCH_ORACLE_PATH") {
+        if let Some(joint_path) = generated_lean_oracle_path("STAFFMATCH_DISPATCH_ORACLE_PATH") {
             verify_labor_oracle(PathBuf::from(joint_path), (2592, 2592));
             println!("All 5,184 generated Lean dispatch vectors agree with Rust");
         }
@@ -1689,7 +1698,7 @@ mod tests {
             ..ordinary
         }));
 
-        if let Some(path) = std::env::var_os("STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH") {
+        if let Some(path) = generated_lean_oracle_path("STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH") {
             let raw = fs::read_to_string(path).expect("read generated short-dispatch oracle");
             let oracle: ShortDispatchOracle =
                 serde_json::from_str(&raw).expect("valid short-dispatch oracle JSON");

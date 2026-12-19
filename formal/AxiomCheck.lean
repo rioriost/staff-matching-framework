@@ -1,21 +1,23 @@
+import Lean
 import StaffMatchingSpec
 
-open StaffMatchingSpec
+open Lean Elab Command
 
-#print axioms cross_tenant_zero_leakage
-#print axioms cross_stamp_zero_leakage
-#print axioms pii_reveal_authorized
-#print axioms security_admin_cannot_reveal_pii
-#print axioms viewer_cannot_reveal_pii
-#print axioms zero_velocity_tokens_blocks_pii
-#print axioms pii_quota_allows_iff
-#print axioms labour_law_conflict_hard_constraint
-#print axioms individual_conflict_date_hard_constraint
-#print axioms minimum_wage_hard_constraint
-#print axioms short_dispatch_requires_verified_exception
-#print axioms feedback_monotone_shift_positive
-#print axioms feedback_monotone_shift_negative
-#print axioms normalized_single_axis_direction
-#print axioms normalized_single_axis_accept_can_lower_score
-#print axioms normalized_batch_guard_requires_strict_movement
-#print axioms wasm_delta_bounded_clamp
+run_cmd do
+  let allowed := [`propext, `Quot.sound, `Classical.choice]
+  let env ← getEnv
+  for (name, entry) in env.constants.toList do
+    if let some idx := env.getModuleIdxFor? name then
+      let moduleName := env.allImportedModuleNames[idx.toNat]!
+      unless (`StaffMatchingSpec).isPrefixOf moduleName do continue
+      match entry with
+      | .axiomInfo info =>
+        -- Unsafe compiler stubs cannot be used by a kernel-checked proof.
+        unless info.isUnsafe do throwError m!"Unexpected axiom: {name}"
+      | .thmInfo _ =>
+        for axiomName in ← Lean.collectAxioms name do
+          unless allowed.contains axiomName do
+            throwError m!"{name} depends on an unapproved axiom: {axiomName}"
+        if name.getPrefix == `StaffMatchingSpec then
+          liftIO (IO.println s!"THEOREM {moduleName} {name.getString!}")
+      | _ => pure ()
