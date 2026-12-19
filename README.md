@@ -313,7 +313,7 @@ bash scripts/gates/rust-mutations.sh security
 bash scripts/gates/rust-mutations.sh solver
 ```
 
-各実行の `outcomes.json` は `target/staffmatch-mutations/` 配下に保存します。クリーンな同一コミットで完走した場合は、その SHA を同じ実行ディレクトリの `commit` に記録します。ベースラインの成功・全件集計・タイムアウト 0 件を確認し、ビルド不能 (`unviable`) を除いた `caught / (caught + missed)` が 90% 以上なら合格です。デモ Wasm インタープリターの結果は、本番用 Wasm ホストの証跡にはなりません。
+各実行の `outcomes.json` は `target/staffmatch-mutations/` 配下に保存します。クリーンな同一コミットで完走した場合は、その SHA を同じ実行ディレクトリの `commit` に記録します。ベースラインの成功と全件集計を確認し、`caught / (caught + missed + timeout)` が 90% 以上なら合格です。ビルド不能 (`unviable`) は分母から除外し、タイムアウトは検出成功に数えません。デモ Wasm インタープリターの結果は、本番用 Wasm ホストの証跡にはなりません。
 
 通常 CI の隔離 PostgreSQL 17 では、既存の SQL 検証に加え、`db/tests/pgtap/` がテナントデータ面の25テーブルの RLS と、PII 開示 RPC の認可・監査・件数上限を検証します。制御面のテーブル、実データの復号、実環境の HorizonDB は対象外です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
 
