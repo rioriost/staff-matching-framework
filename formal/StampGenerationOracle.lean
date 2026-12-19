@@ -81,4 +81,33 @@ def mainCutover : IO Unit := do
       ("route_cases", toJson (routeCases state true))]]
   IO.println (toJson cases).compress
 
+def mainPublication : IO Unit := do
+  let placement : Option Placement := some ⟨1, true⟩
+  let prepared : Publication.PreparedSource := ⟨sourceId, 1, true, true⟩
+  let authority : Option Routing.Authority := some ⟨sourceId, none⟩
+  let eligible := [true, true]
+  let ready := Publication.admitsPublication true true
+  let admissions := Json.mkObj ([
+    ("ready", ready placement (some prepared) authority eligible),
+    ("unknown", ready none none authority eligible),
+    ("target", ready (some ⟨1, false⟩) (some { prepared with sourceReady := false })
+      (some ⟨targetId, some routedTenant⟩) eligible),
+    ("nonlogical", Publication.admitsPublication true false placement (some prepared) authority eligible),
+    ("identity", ready placement (some prepared) authority [true, false]),
+    ("wrong_authority", ready placement (some prepared) (some ⟨targetId, none⟩) eligible),
+    ("dedicated_authority", ready placement (some prepared) (some ⟨sourceId, some routedTenant⟩) eligible),
+    ("legacy", ready placement (some { prepared with verifyLocalCopy := false }) authority eligible),
+    ("fenced", ready (some ⟨2, false⟩) (some { prepared with sourceReady := false }) authority eligible)
+    ].map fun (name, allowed) => (name, toJson allowed))
+  let rowSelection := Json.mkObj [
+    ("planned", toJson (Publication.selectsTenantRow routedTenant routedTenant)),
+    ("neighbor", toJson (Publication.selectsTenantRow routedTenant neighborTenant))]
+  let bigintMax := 9223372036854775807
+  let sequences := Json.mkObj [
+    ("public", toJson (AuditSequence.restartValue true false 1 1 bigintMax)),
+    ("vault", toJson (AuditSequence.restartValue true true 22 4099 bigintMax)),
+    ("exhausted", toJson (AuditSequence.restartValue true true 1 bigintMax bigintMax)),
+    ("incompatible", toJson (AuditSequence.restartValue false false 1 1 bigintMax))]
+  IO.println (Json.mkObj [("admission", admissions), ("rows", rowSelection), ("sequences", sequences)]).compress
+
 end StampGenerationOracle

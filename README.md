@@ -301,9 +301,11 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `015` は入力の検証とノルムの計算を候補ペアごとではなく、求人・スタッフの有効な埋め込みごとに1度行います。コサイン類似度、順位付けの方式、適格性判定とタイムアウトは変更しません。最新の BFF の readiness は、新しいノルム計算関数の実行権限も確認します。
 
-`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では BFF の起動前に `032` までの未適用マイグレーションを適用し、`db/grants/production_runtime.sql` を再実行してください。`028` は共有 DB 内の世代フェンス、`030` は一方向の論理切替、`031` は専用 Stamp の照合、`032` は新規切替計画のデータ照合を追加します。専用 BFF の接続先と DB の専用テナントは運用者が構成します。
+`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では BFF の起動前に未適用のマイグレーションを順に適用し、`db/grants/production_runtime.sql` を再実行してください。`028` は共有 DB 内の世代フェンス、`030` は一方向の論理切替、`031` は専用 Stamp の照合、`032` は新規切替計画のデータ照合を追加します。専用 BFF の接続先と DB の専用テナントは運用者が構成します。
 
-切替では、移行元を閉じて永続化済みの受領証を取得した後、信頼された検証者が移行元の `saas_control.stamp_copy_manifest(transfer_id)` を取得します。移行先は `verify_stamp_target` と初回の `activate_stamp_target` の両方でこれを再計算し、異なれば閉鎖を続けます。対象は `public`、`saas_control`、`matching_core`、`contract_finance`、`pii_vault` の `tenant_id` を持つテーブルです。単一テナントの行を照合し、DB 固有の配置・管理台帳と監査シリアライザーのローカルトランザクション ID は除きます。照合には同じ PostgreSQL メジャー版・スキーマと、RLS で行が欠落しない検証権限が必要です。切替中の DDL と直接書き込みは止め、検証・有効化は `READ COMMITTED` で行います。`032` 適用前の既存計画は旧来の外部照合を維持します。データ移送そのもの、DB 外の Blob・鍵・キュー、無停止切替、物理分離、レプリカ昇格・PITR は別に検証が必要です。
+切替では、移行元を閉じて永続化済みの受領証を取得した後、信頼された検証者が移行元の `saas_control.stamp_copy_manifest(transfer_id)` を取得します。移行先は `verify_stamp_target` と初回の `activate_stamp_target` の両方でこれを再計算し、異なれば閉鎖を続けます。対象は `public`、`saas_control`、`matching_core`、`contract_finance`、`pii_vault` の `tenant_id` を持つテーブルです。単一テナントの行を照合し、DB 固有の配置・管理台帳と監査シリアライザーのローカルトランザクション ID は除きます。照合には同じ PostgreSQL メジャー版・スキーマと、RLS で行が欠落しない検証権限が必要です。切替中の DDL と直接書き込みは止め、検証・有効化は `READ COMMITTED` で行います。`032` 適用前の既存計画は旧来の外部照合を維持します。
+
+**PostgreSQL 17 の論理レプリケーション（隔離環境で検証）:** `033` は、新規計画に対して対象テナントだけを配信する publication を作成します。手順と前提は[品質ゲートの Stamp 移送手順](./docs/implementation-plan/03-phases-and-quality-gates.html#stamp-copy)を参照してください。移行元と移行先の両方が閉じる区間は残ります。本番の HorizonDB、DB 外の Blob・鍵・キュー、物理分離、レプリカ昇格・PITR は別に検証が必要です。
 
 `011` では、契約日数と開始日・終了日を両端込みで数えた日数の双方が31日以上でない限り、職業マスタの例外指定か、スタッフの例外要件を確認した記録が必要です。日付が逆転しているなど無効な契約期間は例外があっても除外します。既存のスタッフ例外フラグだけでは許可しません。承認済みの根拠を確認して `day_dispatch_exception_eligible` と `day_dispatch_exception_verified` を両方 `true` として登録します。DB はその根拠自体を検証しません。確認用カラムがない旧スキーマでは、本番 BFF の readiness・求人とスタッフの参照・割当は `503` を返します。
 

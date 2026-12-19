@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 173,
+  "theorems_count": 177,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -315,6 +315,32 @@
       "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router", "production::tests::lean4_dedicated_stamp_router_matches_cutover"],
       "db_target": "db/migrations/032_verify_stamp_copy.sql",
       "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql", "db/tests/stamp_cutover_cross_database.sql", "db/tests/stamp_cutover_post_restart.sql", "db/tests/stamp_cutover_api_fixture.sql"],
+      "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-STAMP-25",
+      "name": "stamp_publication_requires_a_current_source_and_selects_only_its_tenant",
+      "lean_module": "StaffMatchingSpec.StampGeneration",
+      "lean_theorem": "StampGeneration.Publication.admitted_publication_requires_prepared_shared_source",
+      "lean_definitions": ["StampGeneration.Publication.admitsPublication", "StampGeneration.Publication.selectsTenantRow"],
+      "sub_theorems": ["StampGeneration.Publication.publication_selects_exactly_planned_tenant"],
+      "proof_suites": ["stamp-replication"],
+      "requires_database_fixture": "stamp-replication",
+      "description": "A logical-WAL writer may publish the tenant tables of a current locally verified shared-source plan only with eligible replica identities. PostgreSQL 17 applies the tenant predicate to initial copy and subsequent INSERT, UPDATE, DELETE. The rehearsal checks admission, tenant selection, cleanup, and verified activation; it does not certify deployment isolation or unrestricted replication credentials.",
+      "db_target": "db/migrations/033_prepare_stamp_publication.sql",
+      "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-STAMP-26",
+      "name": "stamp_activation_preserves_audit_sequence_high_water",
+      "lean_module": "StaffMatchingSpec.StampGeneration",
+      "lean_theorem": "StampGeneration.AuditSequence.restart_value_iff",
+      "lean_definitions": ["StampGeneration.AuditSequence.restartValue"],
+      "sub_theorems": ["StampGeneration.AuditSequence.restart_value_avoids_reuse"],
+      "proof_suites": ["stamp-replication"],
+      "requires_database_fixture": "stamp-replication",
+      "description": "Locally verified Stamp activation advances compatible audit sequences beyond retained IDs without rewinding the reserved range and rejects incompatible or exhausted sequences. The PostgreSQL 17 rehearsal checks generated IDs against Lean and confirms an aborted activation leaves the staged state and sequence values unchanged.",
+      "db_target": "db/migrations/034_align_stamp_audit_sequences.sql",
       "ci_gates": ["G0", "G1"]
     },
     {
@@ -779,6 +805,10 @@
     "stamp-cutover": {
       "oracle": ["--stamp-cutover"],
       "database_fixture": "stamp-cutover"
+    },
+    "stamp-replication": {
+      "oracle": ["--stamp-publication"],
+      "database_fixture": "stamp-replication"
     },
     "stamp-routing": {
       "tls": true,

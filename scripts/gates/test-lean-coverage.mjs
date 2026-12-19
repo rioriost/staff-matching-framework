@@ -110,6 +110,15 @@ test("the Stamp cutover fixture and its generated trace cannot be omitted", () =
   assert.throws(() => validateCoverage(registry), /INV-STAMP-24: missing stamp-cutover database fixture/);
 });
 
+test("Stamp publication coverage requires a generated oracle and the real replication fixture", () => {
+  const registry = loadRegistry();
+  delete registry.proof_suites["stamp-replication"].oracle;
+  assert.throws(() => validateCoverage(registry), /stamp-replication: invalid database fixture or missing generated oracle/);
+
+  registry.proof_suites["stamp-replication"].database_fixture = "stamp-cutover";
+  assert.throws(() => validateCoverage(registry), /INV-STAMP-25: missing stamp-replication database fixture/);
+});
+
 test("a single shared TLS fixture cannot substitute for TLS across a cutover", () => {
   const registry = loadRegistry();
   delete registry.proof_suites["stamp-routing"].cutover_tls;

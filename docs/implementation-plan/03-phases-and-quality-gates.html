@@ -351,7 +351,15 @@
 
       <!-- Phase 6 -->
       <section id="phase-6" class="section-card">
-        <p><strong>判定状況: 未検証。</strong> <code>G0-proof-coverage</code> は、隔離 DB における Stamp の世代フェンス、移行先データの不一致・検証後の変更による有効化拒否、および本番 BFF の TLS ルートを検証します。運用データの移送や無停止切替、物理分離の証跡ではありません。<code>production-smoke</code> は指定した試験テナントの求人参照と割当だけを照合します。以下の負荷、データ移行、復旧、実リソース、カバレッジを、同一コミットにひも付く別の証跡で確認するまでは G6 を合格としません。</p>
+        <p><strong>判定状況: 未検証。</strong> <code>G0-proof-coverage</code> は、隔離 DB における Stamp の世代フェンス、2クラスタ間の単一テナント移送、移行先データの不一致・検証後の変更による有効化拒否、および本番 BFF の TLS ルートを検証します。運用データの移送や無停止切替、物理分離の証跡ではありません。<code>production-smoke</code> は指定した試験テナントの求人参照と割当だけを照合します。以下の負荷、データ移行、復旧、実リソース、カバレッジを、同一コミットにひも付く別の証跡で確認するまでは G6 を合格としません。</p>
+        <h3 id="stamp-copy">PostgreSQL 17: 単一テナントの Stamp 移送手順</h3>
+        <ol>
+          <li>同じスキーマを持つ別クラスタに閉鎖中の移行先を用意します。移送対象のテーブルは空にし、対象テナントの外部キー参照先、配置、両側の切替計画を構成します。移行中は DDL と直接書き込みを凍結し、移行元の通常リクエストは世代フェンス経由だけにします。</li>
+          <li>移行元の論理 WAL、WAL 保持容量と監視を構成し、DB 所有者がオートコミットで <code>psql -X -f db/grants/stamp_replication_identity.sql</code> を適用します。次に <code>saas_control.prepare_stamp_publication(transfer_id)</code> を実行し、返された publication のみを購読します。接続は運用者が構成し、サーバーを検証する TLS、ネットワーク制限、移送専用の短寿命の資格情報を使用します。publication の行フィルターは、複製ロール自体のアクセス制限ではありません。</li>
+          <li>全購読テーブルの初期同期が完了したら、<code>seal_stamp_source</code> をコミットして受領証を取得します。その後の移行元の WAL フラッシュ位置に購読スロットの <code>confirmed_flush_lsn</code> が達するまで待ち、移行元のマニフェストで <code>verify_stamp_target</code> を実行します。WAL の到達だけではデータ一致とはみなしません。</li>
+          <li>購読を削除し、スロットの解放を確認して publication と移送専用のアクセスを撤去してから、<code>activate_stamp_target</code> を実行します。<code>034</code> は初回のデータ照合付き有効化に合わせて、購読で更新されない2つの監査 ID シーケンスを既存の ID と採番位置より前に戻らない値に設定します。採番不能または設定不一致なら有効化しません。失敗時に移行元のフェンスを解除したり、元データを削除したりせず、閉鎖中の移行先の修復または再同期を行います。</li>
+        </ol>
+        <p>ローカルでは PostgreSQL 17 のサーバーツールを <code>PATH</code> に追加し、<code>(cd formal &amp;&amp; lake exe oracle-gen --stamp-publication) &gt; target/stamp-publication.json</code> の出力を <code>bash scripts/gates/verify-database-fixture.sh stamp-replication target/stamp-publication.json</code> に渡すと、合成データだけで再現できます。</p>
         <div class="section-header">
           <h2>Phase 6: 大規模負荷試験（10万人材×2万案件）・4-Way PITR 災害復旧演習・本番リリース判定</h2>
           <span class="req-tag">Wave 6 — Gate G6 (Final GA Gate)</span>

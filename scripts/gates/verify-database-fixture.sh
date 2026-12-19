@@ -2,6 +2,16 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+if [[ "${1:-}" == stamp-replication ]]; then
+  oracle="${2:?Pass the generated Stamp publication oracle}"
+  if [[ -n "${STAFFMATCH_TEST_STAMP_POSTGRES_IMAGE:-}" ]]; then
+    exec docker run --rm --network none --user postgres --entrypoint bash \
+      --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+      --mount "type=bind,src=$oracle,dst=/stamp-oracle.json,readonly" \
+      "$STAFFMATCH_TEST_STAMP_POSTGRES_IMAGE" /workspace/scripts/gates/verify-stamp-replication.sh /stamp-oracle.json
+  fi
+  exec bash scripts/gates/verify-stamp-replication.sh "$oracle"
+fi
 dsn="${TEST_DATABASE_URL:?Set TEST_DATABASE_URL to the disposable PostgreSQL fixture URI}"
 stamp_source=staffmatch_ci_stamp_source
 stamp_target=staffmatch_ci_stamp_target
@@ -68,5 +78,5 @@ case "${1:-}" in
   audit-cutover) audit_cutover ;;
   stamp-cutover) stamp_cutover "${2:-}" "${3:-}" ;;
   stamp-cleanup) stamp_cleanup ;;
-  *) echo "Usage: $0 {audit-cutover|stamp-cutover ORACLE [--with-tls]|stamp-cleanup}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {audit-cutover|stamp-cutover ORACLE [--with-tls]|stamp-replication ORACLE|stamp-cleanup}" >&2; exit 2 ;;
 esac

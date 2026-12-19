@@ -126,7 +126,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Verify every registered Lean implementation suite against Rust and PostgreSQL
         timeout-minutes: 20
-        run: node scripts/gates/verify-lean-coverage.mjs implementation target/differential-oracles
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          export STAFFMATCH_TEST_STAMP_POSTGRES_IMAGE="$(docker inspect --format '{{.Image}}' "$POSTGRES_CONTAINER")"
+          test -n "$STAFFMATCH_TEST_STAMP_POSTGRES_IMAGE"
+          node scripts/gates/verify-lean-coverage.mjs implementation target/differential-oracles
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         timeout-minutes: 15
         env:

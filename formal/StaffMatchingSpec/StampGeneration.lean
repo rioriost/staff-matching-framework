@@ -328,4 +328,75 @@ theorem dedicated_routes_require_bound_authority_and_target (dedicated : stamp �
 
 end Routing
 
+namespace Publication
+
+structure PreparedSource where
+  authority : String
+  generation : Nat
+  sourceReady : Bool
+  verifyLocalCopy : Bool
+
+/-- Identity eligibility is the PostgreSQL catalog check for each tenant relation.
+    This decision models preparation, not the operation of the publication. -/
+def admitsPublication (writer logicalWal : Bool) (placement : Option Placement)
+    (plan : Option PreparedSource) (authority : Option Routing.Authority)
+    (eligibleIdentities : List Bool) : Bool :=
+  match plan, authority with
+  | some p, some a =>
+      writer && logicalWal && admits placement p.generation && p.sourceReady && p.verifyLocalCopy &&
+        decide (a.stampId = p.authority ∧ a.dedicatedTenant = none) &&
+        !eligibleIdentities.isEmpty && eligibleIdentities.all id
+  | _, _ => false
+
+def selectsTenantRow (plannedTenant rowTenant : String) : Bool :=
+  decide (rowTenant = plannedTenant)
+
+theorem admitted_publication_requires_prepared_shared_source :
+    admitsPublication writer logicalWal placement plan authority eligibleIdentities = true ↔
+      writer = true ∧ logicalWal = true ∧
+      ∃ p a, plan = some p ∧ authority = some a ∧
+        (placement = some ⟨p.generation, true⟩ ∧ 0 < p.generation) ∧
+        p.sourceReady = true ∧ p.verifyLocalCopy = true ∧
+        a.stampId = p.authority ∧ a.dedicatedTenant = none ∧
+        eligibleIdentities ≠ [] ∧ ∀ eligible ∈ eligibleIdentities, eligible = true := by
+  cases plan <;> cases authority <;>
+    simp [admitsPublication, admitted_generation, List.all_eq_true, and_assoc]
+
+theorem publication_selects_exactly_planned_tenant :
+    selectsTenantRow plannedTenant rowTenant = true ↔ rowTenant = plannedTenant := by
+  simp [selectsTenantRow]
+
+end Publication
+
+namespace AuditSequence
+
+/-- Retained IDs below zero do not contribute to the lower bound of a positive sequence. -/
+def restartValue (compatible called : Bool) (retained lastValue limit : Nat) : Option Nat :=
+  let next := max (retained + 1) (lastValue + called.toNat)
+  if compatible && decide (next ≤ limit) then some next else none
+
+theorem restart_value_iff :
+    restartValue compatible called retained lastValue limit = some next ↔
+      compatible = true ∧ next = max (retained + 1) (lastValue + called.toNat) ∧ next ≤ limit := by
+  unfold restartValue
+  dsimp only
+  constructor
+  · intro result
+    split at result
+    · rename_i admitted
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at admitted
+      cases Option.some.inj result
+      exact ⟨admitted.1, rfl, admitted.2⟩
+    · contradiction
+  · rintro ⟨rfl, rfl, bounded⟩
+    simp [bounded]
+
+theorem restart_value_avoids_reuse
+    (accepted : restartValue compatible called retained lastValue limit = some next) :
+    retained < next ∧ lastValue + called.toNat ≤ next := by
+  obtain ⟨_, rfl, _⟩ := restart_value_iff.mp accepted
+  exact ⟨Nat.lt_of_succ_le (Nat.le_max_left ..), Nat.le_max_right ..⟩
+
+end AuditSequence
+
 end StaffMatchingSpec.StampGeneration

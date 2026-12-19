@@ -24,7 +24,9 @@ const sourceChecks = new Map([
 const databaseFixtures = new Map([
   ["audit-cutover", /^\[PASS\] 027\/029 preserve hidden FORCE RLS archives, backfill linked digests, and preserve the reveal boundary\.$/m],
   ["stamp-cutover", /^\[PASS\] Cross-database Stamp cutover drains readers and writers, checks the staged tenant snapshot at activation, and fails closed on handoff rollback\.$/m],
+  ["stamp-replication", /^\[PASS\] PG17 logical Stamp replication and audit sequence continuation match the Lean oracle\.$/m],
 ]);
+const oracleDatabaseFixtures = new Set(["stamp-cutover", "stamp-replication"]);
 
 function requireCheck(condition, message) {
   if (!condition) throw new Error(message);
@@ -95,7 +97,7 @@ export function validateCoverage(registry, audited) {
       `${name}: no Rust, PostgreSQL, or source implementation check`);
     requireCheck(suite.database_fixture === undefined ||
       (databaseFixtures.has(suite.database_fixture) && !suite.tls &&
-        (suite.database_fixture !== "stamp-cutover" || suite.oracle?.length > 0)),
+        (!oracleDatabaseFixtures.has(suite.database_fixture) || suite.oracle?.length > 0)),
     `${name}: invalid database fixture or missing generated oracle`);
     requireCheck(suite.source_check === undefined || (sourceChecks.has(suite.source_check) && !suite.tls),
       `${name}: invalid source implementation check`);
