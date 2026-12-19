@@ -1690,6 +1690,21 @@ mod tests {
         assert_eq!(candidates[0].business_type, "dispatch");
         assert_eq!(candidates[0].final_score, candidates[0].personalized_score);
         assert!(candidates[0].applied_plugins.is_empty());
+        assert!(candidates[0]
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("看護師・保健師")));
+
+        let unpinned =
+            evaluate_job_candidates(&job, &staff, &weights, &plugins, &sandbox, &[], &[]);
+        assert_eq!(
+            unpinned
+                .iter()
+                .filter(|candidate| candidate.recommended)
+                .map(|candidate| candidate.staff_id.as_str())
+                .collect::<Vec<_>>(),
+            ["preferred"]
+        );
 
         let proposals = solve_global_matching(
             "tenant",
@@ -2125,13 +2140,23 @@ mod tests {
             job_idx,
             score_bp,
         });
-        let (count, score, mut pairs) = solve_full_production_mcmf(5, &[1, 0, 1, 2], &edges);
+        let caps = [1, 0, 1, 2];
+        let (count, score, mut pairs) = solve_full_production_mcmf(5, &caps, &edges);
         pairs.sort_unstable();
         assert_eq!(
             pairs,
             [(0, 2, 100), (1, 0, 250), (3, 3, 9_000), (4, 3, 10_000)]
         );
         assert_eq!((count, score), (4, 19_350));
+
+        let mut edges = Vec::from(edges);
+        edges.push(BipartiteCandidateEdge {
+            staff_idx: 0,
+            job_idx: 1,
+            score_bp: 15_000,
+        });
+        // A second edge to the job with no slots cannot connect the components.
+        assert_eq!(decompose_bipartite_graph(5, &caps, &edges).len(), 2);
     }
 
     #[test]
@@ -2200,6 +2225,438 @@ mod tests {
                 [("job-1", "staff-249", 1.0), ("job-1", "staff-001", 0.804)]
             );
             assert_eq!(result.total_utility_score, 1.877);
+        }
+    }
+
+    #[test]
+    fn tenant_allocation_reassigns_the_pinned_worker_to_fill_both_jobs() {
+        let tenant = "tenant";
+        let (flexible, shared_job) = matching_fixture(tenant);
+        let restricted_job = JobRequisition {
+            job_id: "job-2".into(),
+            job_code: "JOB-2".into(),
+            client_id: "other-client".into(),
+            ..shared_job.clone()
+        };
+        let mut restricted = StaffProfile {
+            staff_id: "staff-2".into(),
+            staff_code: "STAFF-2".into(),
+            embedding_proj: [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0],
+            qualifications: Vec::new(),
+            ..flexible.clone()
+        };
+        restricted
+            .former_direct_employer_ids
+            .push(restricted_job.client_id.clone());
+        let pins = [(shared_job.job_id.clone(), flexible.staff_id.clone())];
+        let weights = OperatorWeights {
+            weights_bp: [3000, 500, 500, 500, 500],
+            ..OperatorWeights::default_for(tenant, "operator", "Operator", 90.0)
+        };
+
+        let jobs = [restricted_job, shared_job];
+        let staff = [restricted, flexible];
+        let plugins = ["it-cloud-cert-accelerator".into()];
+        let sandbox = WasmPluginSandbox::new();
+        let full = solve_tenant_global_matching(
+            tenant, &jobs, &staff, &weights, &plugins, &sandbox, &pins,
+        );
+        let incremental = solve_incremental_component(
+            tenant, "job-1", &jobs, &staff, &weights, &plugins, &sandbox, &pins,
+        );
+
+        for result in [full, incremental] {
+            assert_eq!(
+                result.optimality_scope,
+                OptimalityScope::AllEligibleCandidates
+            );
+            assert_eq!(result.eligible_edges_before_pruning, 3);
+            assert_eq!(result.feasible_edges, 3);
+            assert_eq!(result.solved_components, 1);
+            assert_eq!(
+                result
+                    .assignments
+                    .iter()
+                    .map(|a| (a.job_id.as_str(), a.staff_id.as_str(), a.final_score))
+                    .collect::<Vec<_>>(),
+                [("job-1", "staff-2", 0.376), ("job-2", "staff-1", 0.997)]
+            );
+            // Utility retains basis-point precision even though assignment scores are rounded.
+            assert_eq!(result.total_utility_score, 1.3724);
+        }
+    }
+
+    #[test]
+    fn incremental_allocation_solves_only_the_targets_connected_component() {
+        let tenant = "tenant";
+        let (mut east_staff, mut east_job) = matching_fixture(tenant);
+        east_job.client_id = "east-client".into();
+        let west_job = JobRequisition {
+            job_id: "job-2".into(),
+            job_code: "JOB-2".into(),
+            client_id: "west-client".into(),
+            headcount_limit: 2,
+            status: String::new(),
+            ..east_job.clone()
+        };
+        let west_staff = StaffProfile {
+            staff_id: "staff-2".into(),
+            staff_code: "STAFF-2".into(),
+            former_direct_employer_ids: vec![east_job.client_id.clone()],
+            ..east_staff.clone()
+        };
+        let second_west_staff = StaffProfile {
+            staff_id: "staff-3".into(),
+            staff_code: "STAFF-3".into(),
+            retention_rate_6m: 0.5,
+            ..west_staff.clone()
+        };
+        east_staff
+            .former_direct_employer_ids
+            .push(west_job.client_id.clone());
+        let closed_job = JobRequisition {
+            job_id: "closed".into(),
+            client_id: "other-client".into(),
+            status: "closed".into(),
+            ..east_job.clone()
+        };
+        let no_slots_job = JobRequisition {
+            job_id: "no-slots".into(),
+            headcount_limit: 0,
+            status: "open".into(),
+            ..closed_job.clone()
+        };
+        let foreign_job = JobRequisition {
+            job_id: "foreign".into(),
+            tenant_id: "other-tenant".into(),
+            ..east_job.clone()
+        };
+        let foreign_staff = StaffProfile {
+            staff_id: "foreign-staff".into(),
+            tenant_id: "other-tenant".into(),
+            ..east_staff.clone()
+        };
+        let pins = [(no_slots_job.job_id.clone(), east_staff.staff_id.clone())];
+        let jobs = [west_job, closed_job, foreign_job, no_slots_job, east_job];
+        let staff = [second_west_staff, foreign_staff, east_staff, west_staff];
+        let weights = OperatorWeights::default_for(tenant, "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+
+        let full =
+            solve_tenant_global_matching(tenant, &jobs, &staff, &weights, &[], &sandbox, &pins);
+        assert_eq!((full.total_staff, full.total_jobs), (3, 4));
+        assert_eq!(
+            (full.eligible_edges_before_pruning, full.feasible_edges),
+            (3, 3)
+        );
+        assert_eq!((full.connected_components, full.solved_components), (2, 2));
+        assert_eq!(
+            full.assignments
+                .iter()
+                .map(|a| (a.job_id.as_str(), a.staff_id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("job-1", "staff-1"),
+                ("job-2", "staff-2"),
+                ("job-2", "staff-3")
+            ]
+        );
+        assert_eq!(
+            full.assignments[1].component_id,
+            full.assignments[2].component_id
+        );
+        assert_ne!(
+            full.assignments[0].component_id,
+            full.assignments[1].component_id
+        );
+
+        for (target, expected, utility) in [
+            ("job-1", &full.assignments[..1], 0.8035),
+            ("job-2", &full.assignments[1..], 1.555),
+            ("closed", &[][..], 0.0),
+            ("no-slots", &[][..], 0.0),
+            ("foreign", &[][..], 0.0),
+            ("missing", &[][..], 0.0),
+        ] {
+            let incremental = solve_incremental_component(
+                tenant,
+                target,
+                &jobs,
+                &staff,
+                &weights,
+                &[],
+                &sandbox,
+                &pins,
+            );
+            assert_eq!(incremental.connected_components, 2, "{target}");
+            assert_eq!(
+                incremental.solved_components,
+                usize::from(!expected.is_empty()),
+                "{target}"
+            );
+            assert_eq!(incremental.assignments.len(), expected.len(), "{target}");
+            for (actual, full) in incremental.assignments.iter().zip(expected) {
+                assert_eq!(
+                    (
+                        &actual.job_id,
+                        &actual.staff_id,
+                        actual.component_id,
+                        actual.final_score
+                    ),
+                    (
+                        &full.job_id,
+                        &full.staff_id,
+                        full.component_id,
+                        full.final_score
+                    ),
+                    "{target}"
+                );
+            }
+            assert_eq!(incremental.total_utility_score, utility, "{target}");
+        }
+        assert_eq!(full.total_utility_score, 2.3585);
+    }
+
+    #[test]
+    fn feature_scores_use_vector_direction_partial_credentials_and_hourly_margin() {
+        let (mut staff, mut job) = matching_fixture("tenant");
+        staff.isco_codes.clear();
+        staff.embedding_proj = [2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        job.embedding_proj = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        job.required_qualifications = ["Azure", "Rust", "AWS", "CNC"].map(String::from).to_vec();
+        staff.prior_client_ids.push(job.client_id.clone());
+        job.hourly_pay_yen = 1_800;
+        staff.desired_hourly_yen = 1_650;
+        job.client_charge_yen = 2_400;
+
+        let features = evaluate_candidate_features(&staff, &job);
+        assert!((features.skill_similarity - 0.622_253_967).abs() < 1e-9);
+        assert!((features.graph_credential_fit - 0.3625).abs() < 1e-9);
+        assert!((features.tariff_margin_fit - 0.8035).abs() < 1e-9);
+
+        staff.embedding_proj = staff.embedding_proj.map(|x| x * 3.0);
+        job.embedding_proj = job.embedding_proj.map(|x| x * 0.5);
+        assert!(
+            (evaluate_candidate_features(&staff, &job).skill_similarity
+                - features.skill_similarity)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn commute_estimate_preserves_public_endpoints_and_a_local_transit_path() {
+        let (mut staff, mut job) = matching_fixture("tenant");
+        staff.home_area_lat = 34.700;
+        staff.home_area_lon = 135.490;
+        job.worksite.lat = 34.630;
+        job.worksite.lon = 135.575;
+        job.worksite.site_name = "Worksite".into();
+        job.worksite.walking_minutes = 7;
+        job.distance_km_by_station
+            .insert(staff.home_station_code.clone(), 17.25);
+
+        for (prefecture, home, transfer) in [
+            ("大阪府", "梅田", Some("淀屋橋・本町（経由）")),
+            ("神奈川県", "横浜", Some("品川・新橋（経由）")),
+            ("東京都", "新宿", Some("四ツ谷・大手町（経由）")),
+            ("大阪府", "Station B", None),
+        ] {
+            staff.prefecture_name = prefecture.into();
+            staff.home_station_name = home.into();
+            let commute = build_commute_route(&staff, &job);
+            assert_eq!((commute.duration_minutes, commute.distance_km), (43, 17.3));
+            let expected = if let Some(station) = transfer {
+                vec![
+                    format!("{home}駅"),
+                    station.into(),
+                    "Station B駅".into(),
+                    "Worksite".into(),
+                ]
+            } else {
+                vec![format!("{home}駅"), "Worksite".into()]
+            };
+            assert_eq!(commute.station_path, expected);
+        }
+
+        let commute = build_commute_route(&staff, &job);
+        let [home, first, second, site] = commute.public_points.as_slice() else {
+            panic!("expected a four-point route");
+        };
+        assert_eq!(*home, [34.700, 135.490]);
+        assert_eq!(*site, [34.630, 135.575]);
+        assert!((34.677..34.682).contains(&first[0]) && (135.514..135.519).contains(&first[1]));
+        assert!((34.645..34.651).contains(&second[0]) && (135.551..135.556).contains(&second[1]));
+
+        let (staff, job) = matching_fixture("tenant");
+        let fallback = build_commute_route(&staff, &job);
+        assert_eq!(
+            (fallback.duration_minutes, fallback.distance_km),
+            (31, 12.5)
+        );
+        for [lat, lon] in fallback.public_points {
+            assert!((35.6..35.8).contains(&lat) && (139.6..139.8).contains(&lon));
+        }
+    }
+
+    #[test]
+    fn ranked_proposals_keep_seed_jobs_within_the_global_limit() {
+        let tenant = "tenant";
+        let (staff_template, mut job_template) = matching_fixture(tenant);
+        job_template.expected_monthly_overtime_min = 80;
+        job_template.max_monthly_overtime_min = 120;
+        let protected_ids = ["job-3001", "job-3002", "job-3003", "job-4001"];
+        let jobs: Vec<_> = (0..16)
+            .map(|i| (format!("ordinary-{i}"), job_template.embedding_proj))
+            .chain(protected_ids.map(|id| (id.into(), [-1.0; 8])))
+            .map(|(job_id, embedding_proj)| JobRequisition {
+                job_code: job_id.clone(),
+                job_id,
+                embedding_proj,
+                ..job_template.clone()
+            })
+            .collect();
+        let staff: Vec<_> = (0..5)
+            .map(|i| StaffProfile {
+                staff_id: format!("staff-{i}"),
+                staff_code: format!("STAFF-{i}"),
+                retention_rate_6m: if i == 4 { 0.5 } else { 0.9 },
+                ..staff_template.clone()
+            })
+            .collect();
+        let weights = OperatorWeights {
+            weights_bp: [3000, 500, 500, 500, 500],
+            ..OperatorWeights::default_for(tenant, "operator", "Operator", 90.0)
+        };
+        let proposals = solve_global_matching(
+            tenant,
+            &staff,
+            &jobs,
+            &weights,
+            &["it-cloud-cert-accelerator".into()],
+            &WasmPluginSandbox::new(),
+            4,
+        );
+
+        assert_eq!(proposals.len(), 60);
+        let unique: std::collections::HashSet<_> =
+            proposals.iter().map(|p| &p.proposal_id).collect();
+        assert_eq!(unique.len(), proposals.len());
+        assert!(proposals
+            .windows(2)
+            .all(|pair| pair[0].final_score >= pair[1].final_score));
+        assert!(proposals.iter().all(|p| p.staff_id != "staff-4"));
+        for id in protected_ids {
+            assert_eq!(
+                proposals.iter().filter(|p| p.job_id == id).count(),
+                4,
+                "{id}"
+            );
+        }
+        let top = &proposals[0];
+        assert_eq!(
+            (
+                top.base_score,
+                top.personalized_score,
+                top.plugin_delta,
+                top.final_score
+            ),
+            (0.804, 0.902, 0.095, 0.997)
+        );
+        assert_eq!(top.labor_compliance.margin_ratio_pct, 25.0);
+        assert!(top
+            .labor_compliance
+            .three_six_status
+            .contains("1.3h / 上限 2.0h"));
+    }
+
+    #[test]
+    fn candidate_feedback_uses_the_latest_verdict_for_the_same_operator_and_pair() {
+        let tenant = "tenant";
+        let (staff, job) = matching_fixture(tenant);
+        let weights = OperatorWeights {
+            weights_bp: [3000, 500, 500, 500, 500],
+            ..OperatorWeights::default_for(tenant, "operator", "Operator", 90.0)
+        };
+        let sandbox = WasmPluginSandbox::new();
+        let plugins = ["it-cloud-cert-accelerator".into()];
+        let older = OperatorFeedbackEntry {
+            id: "older".into(),
+            tenant_id: tenant.into(),
+            job_id: job.job_id.clone(),
+            staff_id: staff.staff_id.clone(),
+            operator_id: weights.operator_id.clone(),
+            operator_name: weights.operator_name.clone(),
+            verdict: "REJECT".into(),
+            reason_code: String::new(),
+            note: String::new(),
+            extracted_axes: Vec::new(),
+            extracted_tags: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+
+        for (verdict, personalized, final_score) in [
+            ("ACCEPT", 0.962, 1.0),
+            ("MODIFY", 0.852, 0.947),
+            ("REJECT", 0.682, 0.777),
+        ] {
+            let history = [
+                older.clone(),
+                OperatorFeedbackEntry {
+                    id: "latest-same-operator".into(),
+                    verdict: verdict.into(),
+                    created_at: "2026-01-02T00:00:00Z".into(),
+                    ..older.clone()
+                },
+                OperatorFeedbackEntry {
+                    id: "other-operator".into(),
+                    operator_id: "another-operator".into(),
+                    verdict: "ACCEPT".into(),
+                    created_at: "2026-01-03T00:00:00Z".into(),
+                    ..older.clone()
+                },
+                OperatorFeedbackEntry {
+                    tenant_id: "foreign".into(),
+                    ..older.clone()
+                },
+                OperatorFeedbackEntry {
+                    job_id: "other-job".into(),
+                    ..older.clone()
+                },
+                OperatorFeedbackEntry {
+                    staff_id: "other-staff".into(),
+                    ..older.clone()
+                },
+            ];
+            let result = evaluate_job_candidates(
+                &job,
+                std::slice::from_ref(&staff),
+                &weights,
+                &plugins,
+                &sandbox,
+                &[],
+                &history,
+            );
+            let [candidate] = result.as_slice() else {
+                panic!("expected exactly one candidate");
+            };
+            assert_eq!(
+                candidate
+                    .feedback_history
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["other-operator", "latest-same-operator", "older"]
+            );
+            assert_eq!(
+                (
+                    candidate.base_score,
+                    candidate.personalized_score,
+                    candidate.final_score
+                ),
+                (0.804, personalized, final_score),
+                "{verdict}"
+            );
         }
     }
 
