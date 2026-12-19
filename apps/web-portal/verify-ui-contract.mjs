@@ -2006,6 +2006,30 @@ await withApi({
   assert.match(toast(), /JOB-TYO-3001.*候補人材マッチング完了/);
 });
 
+{
+  const noSlots = { ...mockJob, headcount_limit: 0 };
+  await withApi({
+    "GET /api/v1/jobs": () => reply(200, { jobs: [noSlots] }),
+    [matchingRoute(noSlots)]: jobResponse(noSlots, (data) => ({
+      ...data,
+      candidates: [],
+      summary: { total_evaluated: 0, eligible_count: 0, recommended_count: 0, ineligible_count: 0 },
+      global_mcmf_summary: { ...data.global_mcmf_summary, assigned_to_this_job: [] },
+    })),
+  }, async () => {
+    await demoToggle._on_change({ target: { checked: true } });
+    await searchJobs();
+    await jobCard(noSlots.job_id).click();
+    assert.match(html("job-list-sidebar"), /募集枠なし/);
+    assert.match(html("selected-job-detail"), /募集枠: 0名/);
+    assert.match(html("candidates-summary-bar"), /案件推奨枠 \(募集枠 0名/);
+
+    await demoToggle._on_change({ target: { checked: false } });
+    assert.match(html("job-list-sidebar"), /募集枠なし/);
+    assert.match(html("selected-job-detail"), /募集枠: 0名/);
+  });
+}
+
 // Keep candidate selection, feedback, and visible eligibility consistent through a rerank.
 {
   const extraCandidates = Array.from({ length: 19 }, (_, i) => ({

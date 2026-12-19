@@ -667,7 +667,9 @@ function renderJobSidebarList(jobs) {
       const statusBadge =
         j.status === "closed"
           ? `<span class="badge" style="background:#e2e8f0;color:#475569">募集終了</span>`
-          : `<span class="badge" style="background:#dcfce7;color:#166534">募集中 (枠${j.headcount_limit || 1}名)</span>`;
+          : j.headcount_limit === 0
+            ? `<span class="badge" style="background:#e2e8f0;color:#475569">募集枠なし</span>`
+            : `<span class="badge" style="background:#dcfce7;color:#166534">募集中 (枠${j.headcount_limit ?? 1}名)</span>`;
 
       if (!state.demoMode) {
         return `
@@ -891,7 +893,7 @@ function renderSelectedJobBanner(job) {
         <div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
             ${btBadge}
-            <span class="badge" style="background:#dcfce7;color:#166534">募集枠: ${job.headcount_limit || 1}名</span>
+            <span class="badge" style="background:#dcfce7;color:#166534">募集枠: ${job.headcount_limit ?? 1}名</span>
             <span class="badge" style="background:#f1f5f9;color:#0f172a">職種: ${job.isco_label_ja || job.occupation || job.isco_code}</span>
           </div>
           <h2 style="font-size:17px;font-weight:800;color:#0f172a">${job.job_code}: ${job.title}</h2>
@@ -928,7 +930,7 @@ function renderSelectedJobBanner(job) {
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
           <span class="badge badge-lean">選択中の求人案件</span>
           ${btBadge}
-          <span class="badge" style="background:#f1f5f9;color:#0f172a">募集枠: ${job.headcount_limit || 1}名</span>
+          <span class="badge" style="background:#f1f5f9;color:#0f172a">募集枠: ${job.headcount_limit ?? 1}名</span>
           <span class="badge" style="background:#f1f5f9;color:#0f172a">職種: ${job.isco_label_ja || job.occupation || job.isco_code}</span>
         </div>
         <h2 style="font-size:17.5px;font-weight:800;color:#0f172a">${job.job_code}: ${job.title}</h2>
@@ -971,7 +973,7 @@ function renderCandidatesSummaryBar(job, summary, globalMcmf) {
       <strong style="color:#047857">${summary.eligible_count} 名</strong>
     </div>
     <div class="kpi-box">
-      <small>${state.demoMode ? `案件推奨枠 (募集枠 ${job ? job.headcount_limit || 1 : 1}名 + ピン留め)` : "優先推奨候補"}</small>
+      <small>${state.demoMode ? `案件推奨枠 (募集枠 ${job?.headcount_limit ?? 1}名 + ピン留め)` : "優先推奨候補"}</small>
       <strong style="color:#1d4ed8">${summary.recommended_count} 名</strong>
     </div>
     <div class="kpi-box">
