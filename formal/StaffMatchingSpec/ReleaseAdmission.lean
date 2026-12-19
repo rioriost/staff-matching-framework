@@ -210,6 +210,29 @@ theorem wasm_passes_iff (o : WasmObservation) :
       1000000 ≤ o.iterations ∧ o.crashes = 0 ∧ o.leaks = 0 ∧ o.over_budget_calls = 0 := by
   simp [wasmPasses]
 
+structure WasmTimingObservation where
+  samples_count : Nat
+  observed_max_ns : Nat
+  reported_max_ns : Nat
+  observed_over_5ms : Nat
+  reported_over_5ms : Nat
+  deadline_exceeded_including_warmup : Nat
+
+/-- Compare a workload's reported summary to the verifier's measurements from raw samples. -/
+def wasmTimingPasses (o : WasmTimingObservation) : Bool :=
+  decide (10000 ≤ o.samples_count ∧ o.samples_count ≤ 1000000 ∧
+    o.reported_max_ns = o.observed_max_ns ∧ o.reported_over_5ms = o.observed_over_5ms ∧
+    o.observed_max_ns ≤ 5000000 ∧ o.observed_over_5ms = 0 ∧
+    o.deadline_exceeded_including_warmup = 0)
+
+theorem wasm_timing_passes_iff (o : WasmTimingObservation) :
+    wasmTimingPasses o = true ↔
+      10000 ≤ o.samples_count ∧ o.samples_count ≤ 1000000 ∧
+      o.reported_max_ns = o.observed_max_ns ∧ o.reported_over_5ms = o.observed_over_5ms ∧
+      o.observed_max_ns ≤ 5000000 ∧ o.observed_over_5ms = 0 ∧
+      o.deadline_exceeded_including_warmup = 0 := by
+  simp [wasmTimingPasses]
+
 structure CheckCounts where
   passed : Nat
   total : Nat

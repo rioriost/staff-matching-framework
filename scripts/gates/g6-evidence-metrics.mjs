@@ -1,4 +1,5 @@
 import { verifyRustMutationEvidence } from "./verify-rust-mutations.mjs";
+import { verifyWasmTiming } from "./verify-wasm-timing.mjs";
 
 const SOURCE = "source_sha256";
 const COVERAGE_PERCENT = {
@@ -295,10 +296,15 @@ function verifyPrerequisites(metrics, commit) {
   const wasm = record(prerequisites.wasm, `${path}.wasm`, ["linux", "macos"]);
   for (const os of ["linux", "macos"]) {
     const platformPath = `${path}.wasm.${os}`;
-    const stability = record(wasm[os], platformPath, ["iterations", "crashes", "leaks", "over_budget_calls"]);
+    const stability = record(wasm[os], platformPath, ["iterations", "crashes", "leaks", "over_budget_calls", "timing"]);
     integer(stability.iterations, `${platformPath}.iterations`, 1_000_000);
     for (const field of ["crashes", "leaks", "over_budget_calls"]) {
       exact(stability[field], `${platformPath}.${field}`, 0);
+    }
+    try {
+      verifyWasmTiming(stability.timing, commit, os);
+    } catch (error) {
+      fail(`${platformPath}.timing`, error.message);
     }
   }
   const checks = ["small_cohort_checks", "isolation_checks", "live_causal_checks"];

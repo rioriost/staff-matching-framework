@@ -333,7 +333,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence
 ```
 
-このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名済みの集計値・添付証跡のハッシュと形式を検証しますが、クラウドの測定や収集を代行せず、証跡の出所と集計の対応は署名者が確認します。通常の CI や合成テストをこの証跡の代わりにはできません。
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名付き報告書はスキーマ 3 を使用し、Linux・macOS の `hook_timing` JSON をそれぞれ同じ候補 SHA で提出します。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。添付証跡のハッシュと形式も検証しますが、クラウドの測定や収集は行わず、証跡の出所と集計の対応は署名者が確認します。通常の CI や合成テストをこの証跡の代わりにはできません。
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。
 

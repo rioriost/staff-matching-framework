@@ -52,7 +52,21 @@ check("horizondb", ({ resource_hierarchy_verified, ...fields }) => validates((m)
   if (!resource_hierarchy_verified) m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "another-cluster");
 }));
 check("wasm", (fields) => ["linux", "macos"].every((platform) =>
-  validates((m) => { m.prerequisites.wasm[platform] = fields; })));
+  validates((m) => Object.assign(m.prerequisites.wasm[platform], fields))));
+check("wasm_timing", ({
+  samples_count, observed_max_ns, reported_max_ns, observed_over_5ms, reported_over_5ms,
+  deadline_exceeded_including_warmup,
+}) => validates((m) => {
+  const samples_ns = Array(samples_count).fill(0);
+  if (observed_over_5ms > 0) {
+    samples_ns.fill(observed_max_ns, 0, observed_over_5ms);
+  } else if (samples_count > 0) {
+    samples_ns[0] = observed_max_ns;
+  }
+  m.prerequisites.wasm.linux.timing.workloads.compliance_fuel_trap = {
+    max_ns: reported_max_ns, over_5ms: reported_over_5ms, deadline_exceeded_including_warmup, samples_ns,
+  };
+}));
 check("fabric", (fields) => validates((m) => Object.assign(m.prerequisites.fabric, fields)));
 assert.equal(oracle.solver_benchmark?.commit, commit, "solver benchmark oracle candidate");
 check("solver_benchmark", ({ report }) => validates((m) => {

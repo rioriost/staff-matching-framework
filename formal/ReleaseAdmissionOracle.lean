@@ -189,6 +189,29 @@ private def wasmCases : List Json :=
     ("leaks", toJson o.leaks), ("over_budget_calls", toJson o.over_budget_calls),
     ("allowed", toJson (wasmPasses o))]
 
+private def wasmTimingCases : List Json :=
+  let pass : WasmTimingObservation := {
+    samples_count := 10000, observed_max_ns := 5000000, reported_max_ns := 5000000,
+    observed_over_5ms := 0, reported_over_5ms := 0, deadline_exceeded_including_warmup := 0
+  }
+  let overBudget := { pass with
+    observed_max_ns := 5000001, reported_max_ns := 5000001,
+    observed_over_5ms := 1, reported_over_5ms := 1 }
+  let cases := [
+    pass, { pass with samples_count := 9999 }, { pass with samples_count := 10001 },
+    { pass with samples_count := 1000000 }, { pass with samples_count := 1000001 },
+    { pass with samples_count := 0, observed_max_ns := 0, reported_max_ns := 0 },
+    { pass with observed_max_ns := 4999999, reported_max_ns := 4999999 },
+    overBudget, { pass with reported_max_ns := 4999999 }, { pass with reported_over_5ms := 1 },
+    { pass with deadline_exceeded_including_warmup := 1 },
+    { overBudget with reported_max_ns := 5000000, reported_over_5ms := 0 }]
+  cases.map fun o => Json.mkObj [
+    ("samples_count", toJson o.samples_count), ("observed_max_ns", toJson o.observed_max_ns),
+    ("reported_max_ns", toJson o.reported_max_ns), ("observed_over_5ms", toJson o.observed_over_5ms),
+    ("reported_over_5ms", toJson o.reported_over_5ms),
+    ("deadline_exceeded_including_warmup", toJson o.deadline_exceeded_including_warmup),
+    ("allowed", toJson (wasmTimingPasses o))]
+
 private def countsJson (counts : CheckCounts) : Json :=
   Json.mkObj [("passed", toJson counts.passed), ("total", toJson counts.total)]
 
@@ -217,7 +240,8 @@ def json : Json :=
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
-    ("wasm", toJson wasmCases), ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
+    ("wasm", toJson wasmCases), ("wasm_timing", toJson wasmTimingCases),
+    ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
     ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json)]
 
 def main : IO Unit :=

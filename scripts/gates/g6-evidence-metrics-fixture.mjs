@@ -1,5 +1,21 @@
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 
+function wasmObservation(commit, os) {
+  const workloads = Object.fromEntries(["score", "compliance", "fuel_trap", "compliance_fuel_trap"].map((name) => [name, {
+    max_ns: 5_000_000,
+    over_5ms: 0,
+    deadline_exceeded_including_warmup: 0,
+    samples_ns: [5_000_000, ...Array(9_999).fill(100_000)],
+  }]));
+  return {
+    iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0,
+    timing: {
+      commit, os, arch: "aarch64", logical_cpus: 4, rustc: "synthetic",
+      profile: "release", precompiled_fixture: true, limit_ns: 5_000_000, warmup_per_workload: 3, workloads,
+    },
+  };
+}
+
 // Synthetic test data only. These values do not attest to live infrastructure or any release.
 export function validMetrics(commit) {
   const scope = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-synthetic/providers/Microsoft.HorizonDb";
@@ -109,8 +125,8 @@ export function validMetrics(commit) {
         solver: syntheticMutationEvidence("staff-matching-solver", commit),
       },
       wasm: {
-        linux: { iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0 },
-        macos: { iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0 },
+        linux: wasmObservation(commit, "linux"),
+        macos: wasmObservation(commit, "macos"),
       },
       fabric: {
         partitions_total: 3,

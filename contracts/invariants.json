@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 209,
+  "theorems_count": 210,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -441,11 +441,11 @@
       "name": "release_prerequisites_require_complete_wasm_and_fabric_observations",
       "lean_module": "StaffMatchingSpec.ReleaseAdmission",
       "lean_theorem": "ReleaseAdmission.wasm_passes_iff",
-      "lean_definitions": ["ReleaseAdmission.wasmPasses", "ReleaseAdmission.fabricPasses"],
-      "sub_theorems": ["ReleaseAdmission.fabric_passes_iff"],
+      "lean_definitions": ["ReleaseAdmission.wasmPasses", "ReleaseAdmission.wasmTimingPasses", "ReleaseAdmission.fabricPasses"],
+      "sub_theorems": ["ReleaseAdmission.wasm_timing_passes_iff", "ReleaseAdmission.fabric_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "The evidence policy enforces the Wasm stability threshold per required platform and a complete, clean Fabric inventory and acceptance suite. These accept observations; they do not assert deployed behavior.",
+      "description": "Require Wasm stability and matching raw timing summaries on each platform, with nonvacuous workload samples, no deadline interruptions, and a worst observed call at most 5 ms. Also require a complete, clean Fabric inventory and acceptance suite. These accept observations, not deployed behavior.",
       "ci_gates": ["G0", "G6"]
     },
     {
