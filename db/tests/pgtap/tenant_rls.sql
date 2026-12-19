@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(428);
+SELECT plan(431);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -156,6 +156,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, matching_co
 GRANT SELECT ON saas_control.tenant_user_roles TO staffmatch_pgtap_rls;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, pii_vault TO staffmatch_pgtap_rls;
 GRANT SELECT ON rls_tests TO staffmatch_pgtap_rls;
+GRANT EXECUTE ON FUNCTION matching_core.approve_ai_staging(
+    text, uuid, uuid, bigint, jsonb, double precision[], double precision, text
+) TO staffmatch_pgtap_rls;
 
 CREATE FUNCTION pg_temp.affected_rows(statement text, tenant uuid DEFAULT NULL, row_id uuid DEFAULT NULL)
 RETURNS bigint LANGUAGE plpgsql AS $$
@@ -185,6 +188,20 @@ SET LOCAL app.current_tenant_id = :'tenant_a';
 SELECT results_eq(format('SELECT tenant_id FROM %s', relation), ARRAY[:'tenant_a'::uuid],
                   relation || ': tenant A sees its own row and no others')
 FROM rls_tests ORDER BY sequence;
+SELECT throws_ok(
+    format('SELECT matching_core.approve_ai_staging(''staff'', %L, %L, 1, ''{}''::jsonb,
+               ARRAY[1.0]::double precision[], 0.95, ''human_approved'')', :'tenant_b', :'tenant_b'),
+    'P0002', NULL, 'Staging approval cannot see or update another tenant through the function'
+);
+SELECT lives_ok(
+    format('SELECT matching_core.approve_ai_staging(''staff'', %L, %L, 1, ''{}''::jsonb,
+               ARRAY[1.0]::double precision[], 0.95, ''human_approved'')', :'tenant_a', :'tenant_a'),
+    'A restricted reviewer can approve an exact artifact in its own tenant'
+);
+SELECT results_eq(
+    'SELECT tenant_id FROM matching_core.v_published_staff_ai',
+    ARRAY[:'tenant_a'::uuid], 'Only the approved own-tenant artifact is visible'
+);
 SELECT is(pg_temp.affected_rows(format('UPDATE %s SET tenant_id = tenant_id WHERE tenant_id = $1', relation), :'tenant_a'),
           1::bigint, relation || ': tenant A can update its own row')
 FROM rls_tests ORDER BY sequence;

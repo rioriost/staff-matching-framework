@@ -168,7 +168,13 @@ DECLARE
     similarity DOUBLE PRECISION;
     job_revision BIGINT;
     staff_revision BIGINT;
+    revised_job_json JSONB;
 BEGIN
+    IF has_function_privilege('staffmatch_pool_verifier',
+        'matching_core.approve_ai_staging(text,uuid,uuid,bigint,jsonb,double precision[],double precision,text)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Staging approval must not be available through PUBLIC';
+    END IF;
+
     DELETE FROM matching_core.job_order_ai_staging
      WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1
      RETURNING * INTO STRICT job_ai;
@@ -227,8 +233,9 @@ BEGIN
         RAISE EXCEPTION 'An unchanged AI payload lost its approval';
     END IF;
 
+    revised_job_json := job_ai.extracted_json || '{"inferred_skills":["revised fixture"]}'::jsonb;
     UPDATE matching_core.job_order_ai_staging
-       SET extracted_json = extracted_json || '{"inferred_skills":["revised fixture"]}'::jsonb,
+       SET extracted_json = revised_job_json,
            schema_valid = true, confidence_score = 0.95, gate_status = 'auto_approved'
      WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
     UPDATE matching_core.staff_ai_staging
@@ -239,6 +246,21 @@ BEGIN
         OR EXISTS (SELECT 1 FROM matching_core.v_published_staff_ai WHERE tenant_id = tenant AND staff_id = target_staff) THEN
         RAISE EXCEPTION 'An edited AI payload remained published without a separate review';
     END IF;
+
+    BEGIN
+        PERFORM matching_core.approve_ai_staging(
+            'job_order', tenant, target_order, 1, job_ai.extracted_json, job_ai.embedding_vec, 0.95, 'auto_approved');
+        RAISE EXCEPTION 'Approval based on stale job JSON was accepted';
+    EXCEPTION WHEN no_data_found THEN
+        NULL;
+    END;
+    BEGIN
+        PERFORM matching_core.approve_ai_staging(
+            'staff', tenant, target_staff, 1, staff_ai.extracted_json, staff_ai.embedding_vec, 0.95, 'human_approved');
+        RAISE EXCEPTION 'Approval based on a stale staff embedding was accepted';
+    EXCEPTION WHEN no_data_found THEN
+        NULL;
+    END;
 
     UPDATE matching_core.job_order_ai_staging SET gate_status = 'auto_approved'
      WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
@@ -254,6 +276,22 @@ BEGIN
      RETURNING gate_status INTO STRICT stage;
     IF stage <> 'quarantined' THEN
         RAISE EXCEPTION 'An edit cleared quarantine without a review';
+    END IF;
+
+    BEGIN
+        PERFORM matching_core.approve_ai_staging(
+            'staff', tenant, target_staff, 1, staff_ai.extracted_json, ARRAY[0.0, 1.0], 0.95, 'auto_approved');
+        RAISE EXCEPTION 'An automatic review cleared quarantine';
+    EXCEPTION WHEN no_data_found THEN
+        NULL;
+    END;
+    PERFORM matching_core.approve_ai_staging(
+        'job_order', tenant, target_order, 1, revised_job_json, job_ai.embedding_vec, 0.95, 'auto_approved');
+    PERFORM matching_core.approve_ai_staging(
+        'staff', tenant, target_staff, 1, staff_ai.extracted_json, ARRAY[0.0, 1.0], 0.95, 'human_approved');
+    IF NOT EXISTS (SELECT 1 FROM matching_core.v_published_job_order_ai WHERE tenant_id = tenant AND order_id = target_order)
+        OR NOT EXISTS (SELECT 1 FROM matching_core.v_published_staff_ai WHERE tenant_id = tenant AND staff_id = target_staff) THEN
+        RAISE EXCEPTION 'An exact, permitted review did not publish its artifact';
     END IF;
 
     FOR test_case IN
@@ -385,6 +423,16 @@ BEGIN
     IF similarity IS DISTINCT FROM 0.5::float8 THEN
         RAISE EXCEPTION 'Scoring must ignore the old embeddings, got %', similarity;
     END IF;
+
+    BEGIN
+        PERFORM matching_core.approve_ai_staging(
+            'job_order', s.tenant_id, s.order_id, s.source_revision, s.extracted_json, s.embedding_vec, 0.95, 'human_approved')
+          FROM matching_core.job_order_ai_staging s
+         WHERE s.tenant_id = tenant AND s.order_id = target_order AND s.source_revision = 1;
+        RAISE EXCEPTION 'An exact review for an earlier source revision was accepted';
+    EXCEPTION WHEN no_data_found THEN
+        NULL;
+    END;
 
     BEGIN
         UPDATE matching_core.job_orders SET revision = job_ai.source_revision
