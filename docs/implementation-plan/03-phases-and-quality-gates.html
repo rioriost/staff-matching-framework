@@ -207,7 +207,7 @@
 
       <!-- Phase 3 -->
       <section id="phase-3" class="section-card">
-        <p><strong>実装上の判定範囲:</strong> Nightly の JSON 証跡は、合成入力の単体カーネルと候補が重なるデモ経路を、複数回計測した比較用データです。G3-4 は対象の 8 vCPU ワーカーで生成した同一コミットの証跡を <code>scripts/gates/verify-gate.sh G3-4 &lt;benchmark.json&gt;</code> に渡し、全候補での最適解と生サンプルから再計算した p95 を確認します。</p>
+        <p><strong>実装上の判定範囲:</strong> Nightly の JSON 証跡は、合成入力の単体カーネルと候補が重なるデモ経路を、複数回計測した比較用データです。G3-4 は対象の 8 vCPU ワーカーで <code>scripts/gates/collect-g3-4.sh &lt;完全なコミットSHA&gt;</code> を実行します。クリーンな同一コミットで全候補の最適解と生サンプルから再計算した p95 を検証し、合格時のみ SHA 付きの証跡を保存します。</p>
         <div class="section-header">
           <h2>Phase 3: Rust 大規模並列マッチングソルバ・オペレーター評価学習・Wasm プラグイン基盤</h2>
           <span class="req-tag amber">Wave 3 — Gate G3</span>

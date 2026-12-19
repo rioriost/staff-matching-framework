@@ -281,13 +281,11 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。
 
-G3-4 は、対象の単一 8 vCPU ワーカーで同じコミットをクリーンに checkout してから判定します。判定コマンドは、信頼できる計測データの生サンプルから p95 を再計算し、全候補を使った最適解が得られ、かつ p95 が 1.8 秒**未満**の場合のみ成功します。JSON だけで実行場所の真正性を検証するものではありません。
+G3-4 は、対象の単一 8 vCPU ワーカーで、審査対象コミットをクリーンに checkout してから採取します。`collect-g3-4.sh` は完全な SHA と checkout の一致を確認し、`verify-gate.sh G3-4` で全候補を使った最適解と、生サンプルから再計算した p95 が 1.8 秒**未満**であることを検証します。合格時だけ `target/g3-4/<SHA>.json` を新規作成し、既存の証跡は上書きしません。JSON だけで実行場所の真正性を検証するものではありません。
 
 ```bash
-BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RAYON_NUM_THREADS=8 \
-  cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30 \
-  > allocation-benchmark.json
-./scripts/gates/verify-gate.sh G3-4 allocation-benchmark.json
+# RELEASE_SHA は審査対象コミットの完全な SHA
+./scripts/gates/collect-g3-4.sh "${RELEASE_SHA:?Set RELEASE_SHA}"
 ```
 
 Wasm ホストの実時間は、クリーンな checkout で下記のコマンドから採取できます。コンパイル後の採点・コンプライアンス判定・燃料枯渇を各1万回測り、全サンプルを JSON に保存します。各呼び出しは新しい Store の作成から結果の返却までを含み、1件でも 5 ms を超過すれば終了コードが非ゼロになります。この計測は合成コンポーネントに限り、ファジングやメモリリークの検査を代替しません。
