@@ -1,0 +1,15 @@
+[package]
+name = "staff-matching-wasm-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true
+wasmtime = { version = "48.0.12", default-features = false, features = ["component-model", "cranelift", "runtime"] }
+
+[dev-dependencies]
+wat = "1"

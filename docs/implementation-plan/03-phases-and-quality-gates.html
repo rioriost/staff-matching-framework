@@ -253,6 +253,7 @@
             <li><strong>G3-4 (ソルバ単体スケールベンチマーク):</strong> 候補者 10,000名 × 求人案件 1,000件の全体最適割当が、単一 Worker ノード（8 vCPU）上で <strong>p95 &lt; 1.8秒</strong> 以内に完了すること。</li>
           </ul>
           <p><strong>G3-1 の検証範囲:</strong> Rust は現在の労務オラクル144件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/dispatch_oracle.sql</code> は、そのうち SQL が扱う有期雇用72件で実際の求人・候補の絞り込みを照合します。無期雇用や学習更新の SQL 照合、および5,000ベクタの基準は未達です。</p>
+          <p><strong>Wasm ホストの実装範囲:</strong> <code>crates/wasm-plugin-host</code> は既存の WIT 契約で採点とコンプライアンスの両方を実行する独立ホストです。本番の求人・候補の判定やプラグイン公開には接続しておらず、燃料上限の適用は 5 ms の実時間保証ではありません。</p>
         </div>
       </section>
 

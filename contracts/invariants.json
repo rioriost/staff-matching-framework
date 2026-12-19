@@ -114,7 +114,10 @@
         "crates/wasm-plugins::tests::real_wasm_binary_execution_and_sandbox_security_invariants",
         "crates/wasm-plugins::tests::proptests::prop_wasm_delta_clamp_bounded_and_idempotent",
         "crates/wasm-plugins::tests::proptests::prop_wasm_conditional_module_roundtrips_sleb128_and_clamps",
-        "crates/wasm-plugins::tests::proptests::prop_arbitrary_wasm_bytes_never_panic_and_respect_fuel_bound"
+        "crates/wasm-plugins::tests::proptests::prop_arbitrary_wasm_bytes_never_panic_and_respect_fuel_bound",
+        "crates/wasm-plugin-host::component_hooks::calls_real_component_hooks_and_lifts_results",
+        "crates/wasm-plugin-host::component_hooks::rejects_even_an_unused_declared_import",
+        "crates/wasm-plugin-host::component_hooks::enforces_the_linear_memory_limit"
       ],
       "db_target": "db/migrations/004_plugin_and_audit.sql::tenant_wasm_plugins",
       "sql_tests": [],

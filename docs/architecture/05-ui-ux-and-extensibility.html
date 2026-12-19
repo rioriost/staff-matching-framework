@@ -576,7 +576,7 @@
           <span class="req-tag purple">Requirement 07 — Safe Multi-Tenant Extensibility</span>
         </div>
         <p>
-          マルチテナントSaaSにおいて「A社だけ夜勤シフト間隔の独自制約を入れたい」「B社だけ自社のスキルグレード換算式を使いたい」という要望に、コアコードの分岐（<code>if tenant_id == ...</code>）で対応すると保守不能になります。本フレームワークでは <strong>Wasmtime Component Model (WIT)</strong> を採用し、テナント別の拡張ロジックを完全隔離されたサンドボックス内でミリ秒実行します。
+          マルチテナントSaaSにおいて「A社だけ夜勤シフト間隔の独自制約を入れたい」「B社だけ自社のスキルグレード換算式を使いたい」という要望に、コアコードの分岐（<code>if tenant_id == ...</code>）で対応すると保守不能になります。本フレームワークでは <strong>Wasmtime Component Model (WIT)</strong> を採用します。以下は設計例です。現在の実装契約は <a href="../../contracts/plugin-abi.wit">plugin-abi.wit</a>、実行基盤は <a href="../../crates/wasm-plugin-host/src/lib.rs">独立した Component Model ホスト</a>です。本番 BFF への接続と実時間の性能検証は未実施です。
         </p>
 
         <pre><code>// wit/staffing-extension.wit : テナント別プラグインの型安全インターフェース定義 (WebAssembly Interface Types)
@@ -622,7 +622,7 @@ pub fn execute_tenant_plugin_safely(
     staff_ctx: &amp;StaffContext,
     job_ctx: &amp;JobOrderContext,
 ) -&gt; anyhow::Result&lt;PluginEvaluation&gt; {
-    // 1. メモリ上限 (16MB) と CPU Fuel 上限 (500,000 命令 ≒ 約2ms) を強制し、無限ループや暴走を100%遮断
+    // 1. メモリ上限 (16 MiB) と Fuel 上限 (500,000) を適用。Fuel は実時間の保証ではない
     let limits = StoreLimitsBuilder::new()
         .memory_size(16 * 1024 * 1024)
         .instances(1)

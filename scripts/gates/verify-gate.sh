@@ -125,7 +125,7 @@ run_g3() {
   echo "[Gate G3 local checks] MCMF correctness, Learning & Wasm Clamp"
   echo "=================================================================="
   cd "$ROOT_DIR"
-  cargo test -p staff-matching-solver -p staff-matching-feedback-learning -p staff-matching-wasm-plugins -- --nocapture
+  cargo test -p staff-matching-solver -p staff-matching-feedback-learning -p staff-matching-wasm-plugins -p staff-matching-wasm-plugin-host -- --nocapture
   echo "[PASS] Local G3 checks only; use G3-4 <benchmark.json> for target-worker evidence."
 }
 

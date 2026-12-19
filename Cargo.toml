@@ -6,6 +6,7 @@ members = [
   "crates/matching-solver",
   "crates/feedback-learning",
   "crates/wasm-plugins",
+  "crates/wasm-plugin-host",
   "crates/api-bff",
 ]
 

@@ -110,7 +110,7 @@
 | :--- | :--- | :--- |
 | **Azure CLI (`az`)** | `2.67.0+` + `horizondb` 拡張 | Azure リソース操作および Azure HorizonDB クラスタ管理 (`az extension add --name horizondb`) |
 | **Azure Developer CLI (`azd`)** | `1.11.0+` | `azure.yaml` と Bicep によるプラットフォーム一括プロビジョニング・デプロイ |
-| **Rust Toolchain (`cargo`)** | `1.83+` (Edition 2021) | バックエンド BFF・並列 MCMF ソルバ・Wasm ホストのビルドとテスト |
+| **Rust Toolchain (`cargo`)** | `1.95+` (Edition 2021) | ワークスペース全体（BFF・並列 MCMF ソルバ・Wasm ホスト）のビルドとテスト |
 | **Lean 4 (`elan` / `lake`)** | `v4.15.0` | 形式仕様の定理証明検証および Differential Testing オラクル生成 |
 | **Node.js** | `v20+` | Web UI コントラクト検証および Fabric ガバナンス検証スクリプト実行 |
 | **Docker** *(または ACR Build)* | `24.0+` | コンテナイメージのビルド（ローカル Docker 不要の `az acr build` も利用可能） |
@@ -349,8 +349,9 @@ Lean 4 の PII オラクルは Rust で480件すべてを検証し、そのう�
 ### Step 8: テナント別カスタマイズ（Wasm プラグイン）と UI の差し替え
 
 - **Wasm プラグインによるスコアリング拡張**:
-  - [`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) は将来のコンポーネント連携用インターフェースです。現時点では、テナントによる外部 `.wasm` コンポーネントの登録・実行には対応していません。
-  - 現実装（[`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs)）は組み込みモジュールのデモ専用で、WASI 0.2 Component Model ランタイムや本番の外部プラグイン実行基盤ではありません。スコア補正幅を `[-1500bp, +1500bp]` に制限します。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
+  - [`crates/wasm-plugin-host`](./crates/wasm-plugin-host/src/lib.rs) は、[`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の採点・コンプライアンス関数を呼び出す独立した Wasmtime ホストです。信頼済みメタデータの SHA-256 と一致する自己完結型コンポーネントのみ受け付けます。WASI を含むホストインポートは許可しません。呼び出しごとに燃料 500,000、線形メモリ 16 MiB、入出力サイズに上限を適用し、採点補正を `[-0.15, +0.15]` に制限します。Rust 1.95 以上で `cargo test --locked -p staff-matching-wasm-plugin-host` を実行できます。
+  - コンポーネントのコンパイルは採点処理から分離しています。本番 BFF には接続しておらず、テナントによる登録・実行、5 ms 以下の保証、G3-3 のファジング基準は未検証です。
+  - BFF の [`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs) は引き続き組み込みモジュールのデモ専用です。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
   - `POST /api/v1/plugins/simulate` の `raw_delta_bp` は結果がない場合（未登録または実行中断）に `null` です。実際の `0 bp` 出力や、実行中断時に適用される `0 bp` の補正とは区別します。
 - **Headless API によるフロントエンドの差し替え**:
   - [`contracts/openapi.yaml`](./contracts/openapi.yaml) に全エンドポイント仕様が定義されています。標準同梱の Web アプリ（[`apps/web-portal/dist/`](./apps/web-portal/dist/)）をそのまま利用することも、タブレット専用 UI やモバイルアプリを別フロントエンドとして接続することも可能です。
