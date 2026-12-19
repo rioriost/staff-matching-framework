@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`025`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -163,7 +163,7 @@ Stamp 切替では、隔離 PostgreSQL の 2 DB で Lean の 8 状態と各状�
 
 採点は、デモの Rust と本番用 PostgreSQL で異なる特徴量・合成式をそれぞれ照合します。移行 026 は負の移動時間・乗換回数・徒歩時間を拒否し、通勤時間の合算を上限確認の前に桁あふれさせません。既存行が新しい制約を満たさない場合、元データを修正してから移行を再実行します。
 
-ローカルでは、通常 CI と同じ使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[CI と同じ TLS 用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`STAFFMATCH_TEST_STAMP_RUNTIME_URL` は同サーバーの制限付き `staffmatch_runtime` ロールの TLS URI です。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。`G6` はこのチェックを先に必須実行しますが、実環境の証跡がそろうまでは合格しません。
+ローカルでは、使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[CI と同じ TLS 用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`STAFFMATCH_TEST_STAMP_RUNTIME_URL` は同サーバーの制限付き `staffmatch_runtime` ロールの TLS URI です。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。論理移送の照合は別々の隔離クラスタを起動するため、ローカルでは PostgreSQL 17 の `initdb`、`pg_ctl`、`psql` を `PATH` に追加します。`G6` はこのチェックを先に必須実行しますが、実環境の証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 
@@ -306,6 +306,8 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 切替では、移行元を閉じて永続化済みの受領証を取得した後、信頼された検証者が移行元の `saas_control.stamp_copy_manifest(transfer_id)` を取得します。移行先は `verify_stamp_target` と初回の `activate_stamp_target` の両方でこれを再計算し、異なれば閉鎖を続けます。対象は `public`、`saas_control`、`matching_core`、`contract_finance`、`pii_vault` の `tenant_id` を持つテーブルです。単一テナントの行を照合し、DB 固有の配置・管理台帳と監査シリアライザーのローカルトランザクション ID は除きます。照合には同じ PostgreSQL メジャー版・スキーマと、RLS で行が欠落しない検証権限が必要です。切替中の DDL と直接書き込みは止め、検証・有効化は `READ COMMITTED` で行います。`032` 適用前の既存計画は旧来の外部照合を維持します。
 
 **PostgreSQL 17 の論理レプリケーション（隔離環境で検証）:** `033` は、新規計画に対して対象テナントだけを配信する publication を作成します。手順と前提は[品質ゲートの Stamp 移送手順](./docs/implementation-plan/03-phases-and-quality-gates.html#stamp-copy)を参照してください。移行元と移行先の両方が閉じる区間は残ります。本番の HorizonDB、DB 外の Blob・鍵・キュー、物理分離、レプリカ昇格・PITR は別に検証が必要です。
+
+**PITR 後の契約照合:** 復元済み DB の署名済み契約文書を、同じテナント・復元作業・配置世代にひも付く Blob と OneLake のインベントリと照合し、不整合を隔離します。[入力形式と運用上の前提](./docs/architecture/06-data-models-and-master-data.html#pitr-and-operations)を参照してください。実環境でのインベントリ取得・復元演習や RPO/RTO の測定は、この DB 処理とは別に必要です。
 
 `011` では、契約日数と開始日・終了日を両端込みで数えた日数の双方が31日以上でない限り、職業マスタの例外指定か、スタッフの例外要件を確認した記録が必要です。日付が逆転しているなど無効な契約期間は例外があっても除外します。既存のスタッフ例外フラグだけでは許可しません。承認済みの根拠を確認して `day_dispatch_exception_eligible` と `day_dispatch_exception_verified` を両方 `true` として登録します。DB はその根拠自体を検証しません。確認用カラムがない旧スキーマでは、本番 BFF の readiness・求人とスタッフの参照・割当は `503` を返します。
 

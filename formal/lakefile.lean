@@ -11,7 +11,7 @@ lean_lib «StaffMatchingSpec» where
 lean_lib «ProofOracles» where
   roots := #[`PiiAuthorizationOracle, `FeedbackNoteOracle, `WasmAdmissionOracle, `GovernanceTagOracle,
     `AnalyticsCohortOracle, `AuditChainOracle, `MatchingFeatureScoreOracle, `StampGenerationOracle,
-    `AllocationCertificateOracle]
+    `AllocationCertificateOracle, `RecoveryReconciliationOracle]
 
 @[default_target]
 lean_exe «oracle-gen» where

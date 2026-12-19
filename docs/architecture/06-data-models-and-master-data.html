@@ -383,6 +383,9 @@ CREATE TABLE contract_finance.ap_payroll_obligations (
         <p>
           <code>rioriost/edi-sample</code> の運用設計を継承し、HorizonDB の Point-in-Time Recovery (PITR) 実行時には、単一DBのロールバックだけで終わらせず、<strong>① Control Plane (`tenant_placements`)、② HorizonDB (`matching_core` / `contract_finance` / `pg_durable`)、③ Azure Blob Storage (`signed_document_blob_uri`)、④ Microsoft Fabric OneLake Mirror</strong> の4者間でリコンシリエーションジョブを走らせます。万一 PITR 境界の前後で契約書PDFとDB行にズレが生じた場合は、自動的に <code>reconciliation_quarantine</code> キューへ隔離し、オペレーターおよびテナント管理者に再確認を促す安全設計とします。
         </p>
+        <p><strong>署名済み契約文書の復元照合:</strong> 復元先への業務書き込みを止めた状態で、信頼された運用者が Control Plane のテナントと配置世代を確認し、同じ復元作業に対応する Blob と OneLake の完全なインベントリを取得します。片方の取得に失敗した場合、空のインベントリで代用してはいけません。アプリケーションのロールでは実行しません。</p>
+        <p>契約に保存する <code>signed_document_sha256</code> は、署名済み文書のバイト列の SHA-256（32 バイト）です。参照には資格情報を含まない不変の URI を使用します。インベントリには <code>tenant_id</code>、<code>recovery_id</code>、<code>placement_generation</code>、<code>complete: true</code> と <code>documents</code> を含めます。各要素は <code>contract_id</code> と <code>fingerprint</code> のみです。<code>fingerprint</code> は <code>SHA256(SHA256(UTF-8 の署名済み文書参照 URI) || SHA256(文書のバイト列))</code> の小文字16進表記で、内部の2つのダイジェストは生の32バイトです。URI、文書本体、資格情報はインベントリや隔離記録に含めません。</p>
+        <p>信頼された DB 運用者が復元先の <code>contract_finance.reconcile_recovered_contract_documents(tenant_id, recovery_id, placement_generation, blob_inventory, onelake_inventory)</code> を <code>READ COMMITTED</code> で実行します。署名済み文書を参照する旧契約にダイジェストがない場合も、整合済みとはみなさず隔離します。戻り値はその復元作業の保留件数です。同じ照合結果を再送しても隔離行を重複作成せず、インベントリが変わった場合は新しい <code>recovery_id</code> が必要です。この処理は契約データの修復、復元先の開放、外部インベントリの真正性や RPO/RTO を保証するものではありません。</p>
       </section>
 
       <!-- 7. Bicep + azd and Azure Deployment Stacks for Dynamic Tenant Lifecycle -->
