@@ -1483,11 +1483,13 @@ pub fn benchmark_parallel_mcmf(staff_count: usize, job_count: usize) -> GlobalMc
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use std::collections::HashSet;
     use std::fs;
     use std::path::PathBuf;
 
     #[derive(Debug, Deserialize)]
     struct LeanOracleFile {
+        labor_vectors_count: usize,
         labor_vectors: Vec<LeanLaborVector>,
     }
 
@@ -1511,8 +1513,38 @@ mod tests {
         let raw = fs::read_to_string(&oracle_path).expect("lean-oracle-vectors.json must exist");
         let oracle: LeanOracleFile = serde_json::from_str(&raw).expect("valid JSON");
 
-        assert_eq!(oracle.labor_vectors.len(), 144);
-        for v in oracle.labor_vectors.iter() {
+        assert_eq!(oracle.labor_vectors.len(), oracle.labor_vectors_count);
+        let fixed_term = oracle
+            .labor_vectors
+            .iter()
+            .filter(|v| !v.is_indefinite)
+            .count();
+        assert_eq!(
+            (fixed_term, oracle.labor_vectors_count - fixed_term),
+            (92, 29)
+        );
+
+        let mut case_ids = HashSet::new();
+        let mut inputs = HashSet::new();
+        for v in &oracle.labor_vectors {
+            assert!(
+                case_ids.insert(v.case_id),
+                "Duplicate labor vector ID: {}",
+                v.case_id
+            );
+            assert!(
+                inputs.insert((
+                    v.dispatch_end_day,
+                    v.org_conflict_day,
+                    v.ind_conflict_day,
+                    v.is_indefinite,
+                    v.offered_wage,
+                    v.min_wage,
+                    v.rest_hours,
+                )),
+                "Duplicate labor vector input: {:?}",
+                v
+            );
             let inp = DispatchComplianceInput {
                 dispatch_end_day: v.dispatch_end_day,
                 org_unit_conflict_day: v.org_conflict_day,

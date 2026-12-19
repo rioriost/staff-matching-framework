@@ -113,7 +113,7 @@ run_g1() {
 
 run_g2() {
   echo "=================================================================="
-  echo "[Gate G2 local checks] Rust Lint/Format, Security Guard, 480 PII Vectors & Proptest"
+  echo "[Gate G2 local checks] Rust Lint/Format, Security Guard, Lean PII Oracle & Proptest"
   echo "=================================================================="
   cd "$ROOT_DIR"
   cargo fmt --all -- --check

@@ -16,6 +16,55 @@ def modeToString : IsolationMode → String
 def boolJson (b : Bool) : String :=
   if b then "true" else "false"
 
+private def laborMinWage : Nat := 1163
+
+private def laborCase (endDay orgDay indDay : Nat) (wage : Nat := laborMinWage)
+    (rest : Nat := 11) (indef : Bool := false) : DispatchComplianceInput := {
+  dispatchEndDay := endDay
+  orgUnitConflictDay := orgDay
+  individualConflictDay := indDay
+  isIndefiniteEmployment := indef
+  offeredWageYen := wage
+  regionalMinWageYen := laborMinWage
+  restHoursBeforeShift := rest
+}
+
+private def neighboringDays (day : Nat) : List Nat := [day + 1, day, day - 1]
+
+private def laborBoundaryCases (endDay : Nat) (indDays : List Nat) (indef : Bool := false) :
+    List DispatchComplianceInput :=
+  (neighboringDays endDay).flatMap fun orgDay =>
+    indDays.flatMap fun indDay =>
+      [laborMinWage - 1, laborMinWage, laborMinWage + 1].flatMap fun wage =>
+        [10, 11, 12].map fun rest => laborCase endDay orgDay indDay wage rest indef
+
+private def laborCalendarCases (endDay : Nat) : List DispatchComplianceInput := [
+  laborCase endDay (endDay + 1) (endDay + 1),
+  laborCase endDay endDay (endDay + 1),
+  laborCase endDay (endDay + 1) endDay
+]
+
+private def laborCases : List DispatchComplianceInput :=
+  let endDay := 1094
+  laborBoundaryCases endDay (neighboringDays endDay) ++
+  -- With the SQL start of 2027-12-02, these end on New Year's Day (31 days) and leap day.
+  laborCalendarCases 30 ++ laborCalendarCases 89 ++
+  [
+    laborCase 365 1095 1095 1450 14,
+    laborCase 365 1095 1095 1120 14,
+    laborCase 365 1095 1095 1450 9,
+    laborCase 1200 1095 1201 1450 14,
+    laborCase 1200 1201 1095 1450 14
+  ] ++
+  -- Exercise the remaining gates after the individual cutoff, then add before/equal controls.
+  laborBoundaryCases endDay [endDay - 1] true ++ [
+    laborCase endDay (endDay + 1) (endDay + 1) (indef := true),
+    laborCase endDay (endDay + 1) endDay (indef := true)
+  ]
+
+private def laborRow (caseId : Nat) (inp : DispatchComplianceInput) : String :=
+  s!"    \{\"case_id\": {caseId}, \"dispatch_end_day\": {inp.dispatchEndDay}, \"org_conflict_day\": {inp.orgUnitConflictDay}, \"ind_conflict_day\": {inp.individualConflictDay}, \"is_indefinite\": {boolJson inp.isIndefiniteEmployment}, \"offered_wage\": {inp.offeredWageYen}, \"min_wage\": {inp.regionalMinWageYen}, \"rest_hours\": {inp.restHoursBeforeShift}, \"expected_feasible\": {boolJson (isLegallyFeasibleEdge inp)}}"
+
 private def verdictToString : FeedbackVerdict → String
   | .accept => "ACCEPT"
   | .modify => "MODIFY"
@@ -102,27 +151,7 @@ def main (args : List String) : IO Unit := do
                 piiRows := row :: piiRows
                 caseId := caseId + 1
 
-  let mut laborRows : List String := []
-  let mut lCaseId : Nat := 0
-  for endDay in [365, 1095, 1096, 1200] do
-    for orgDay in [1095, 1200] do
-      for indDay in [1095] do
-        for indef in [true, false] do
-          for wage in [1120, 1163, 1450] do
-            for rest in [9, 11, 14] do
-              let inp : DispatchComplianceInput := {
-                dispatchEndDay := endDay,
-                orgUnitConflictDay := orgDay,
-                individualConflictDay := indDay,
-                isIndefiniteEmployment := indef,
-                offeredWageYen := wage,
-                regionalMinWageYen := 1163,
-                restHoursBeforeShift := rest
-              }
-              let ok := isLegallyFeasibleEdge inp
-              let row := s!"    \{\"case_id\": {lCaseId}, \"dispatch_end_day\": {endDay}, \"org_conflict_day\": {orgDay}, \"ind_conflict_day\": {indDay}, \"is_indefinite\": {boolJson indef}, \"offered_wage\": {wage}, \"min_wage\": 1163, \"rest_hours\": {rest}, \"expected_feasible\": {boolJson ok}}"
-              laborRows := row :: laborRows
-              lCaseId := lCaseId + 1
+  let lCaseId := laborCases.length
 
   let mut learnRows : List String := []
   for w in [1000, 2500, 4000] do
@@ -143,7 +172,7 @@ def main (args : List String) : IO Unit := do
     wasmRows := row :: wasmRows
 
   let piiJoined := String.intercalate ",\n" piiRows.reverse
-  let laborJoined := String.intercalate ",\n" laborRows.reverse
+  let laborJoined := String.intercalate ",\n" (laborCases.enum.map (fun (caseId, inp) => laborRow caseId inp))
   let learnJoined := String.intercalate ",\n" learnRows.reverse
   let normalizedJoined := String.intercalate ",\n" (normalizedFeedbackCases.enum.map
     (fun (caseId, axis, verdict, step, weights, features) =>
