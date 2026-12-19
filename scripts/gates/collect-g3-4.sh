@@ -39,7 +39,7 @@ CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." \
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 export GIT_NO_REPLACE_OBJECTS=1
 
-for tool in git cargo rustc jq getconf; do
+for tool in git cargo rustc node getconf; do
   command -v "$tool" >/dev/null || preflight_fail "Required tool not found: $tool."
 done
 

@@ -163,7 +163,7 @@ Stamp 切替では、隔離 PostgreSQL の 2 DB で Lean の 8 状態と各状�
 
 採点は、デモの Rust と本番用 PostgreSQL で異なる特徴量・合成式をそれぞれ照合します。移行 026 は負の移動時間・乗換回数・徒歩時間を拒否し、通勤時間の合算を上限確認の前に桁あふれさせません。既存行が新しい制約を満たさない場合、元データを修正してから移行を再実行します。
 
-ローカルでは、使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[CI と同じ TLS 用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`STAFFMATCH_TEST_STAMP_RUNTIME_URL` は同サーバーの制限付き `staffmatch_runtime` ロールの TLS URI です。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。論理移送の照合は別々の隔離クラスタを起動するため、ローカルでは PostgreSQL 17 の `initdb`、`pg_ctl`、`psql` を `PATH` に追加します。`G6` はこのチェックを先に必須実行しますが、実環境の証跡がそろうまでは合格しません。
+ローカルでは、使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[CI と同じ TLS 用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`STAFFMATCH_TEST_STAMP_RUNTIME_URL` は同サーバーの制限付き `staffmatch_runtime` ロールの TLS URI です。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。論理移送の照合は別々の隔離クラスタを起動するため、ローカルでは PostgreSQL 17 の `initdb`、`pg_ctl`、`psql` を `PATH` に追加します。`G6` は同じ候補でこのチェックを実行し、実環境の署名済み証跡もそろわなければ合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 
@@ -325,6 +325,15 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 # BFF_SMOKE_TOKEN は署名済みの短命な試験用トークンをシークレット経由で設定
 ./scripts/gates/verify-gate.sh production-smoke
 ```
+
+最終リリース判定は、候補コミットをクリーンに checkout した隔離環境で実行します。`STAFFMATCH_G6_TRUST_POLICY` には、リリース管理者が checkout の外に配置した信頼ポリシーを指定します。署名者の公開鍵・対象リポジトリ・環境・成果物の SHA-256 を、証跡の提出者ではなく管理側で固定します。[証跡の形式と署名前の確認事項](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-evidence)を参照してください。
+
+```bash
+STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
+  ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence
+```
+
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名済みの集計値・添付証跡のハッシュと形式を検証しますが、クラウドの測定や収集を代行せず、証跡の出所と集計の対応は署名者が確認します。通常の CI や合成テストをこの証跡の代わりにはできません。
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。
 

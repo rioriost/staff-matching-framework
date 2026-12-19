@@ -10,6 +10,7 @@ import MatchingFeatureScoreOracle
 import StampGenerationOracle
 import AllocationCertificateOracle
 import RecoveryReconciliationOracle
+import ReleaseAdmissionOracle
 
 open StaffMatchingSpec
 
@@ -748,6 +749,7 @@ def main (args : List String) : IO Unit := do
   | ["--stamp-publication"] => StampGenerationOracle.mainPublication
   | ["--allocation-certificate"] => IO.println AllocationCertificateOracle.data.compress
   | ["--recovery-reconciliation"] => RecoveryReconciliationOracle.main
+  | ["--release-admission"] => ReleaseAdmissionOracle.main
   | ["--production-policy"] => IO.println productionPolicyOracle.compress
   | ["--runtime-membership"] => IO.println runtimeMembershipOracle.compress
   | ["--token-claims"] => IO.println tokenClaimsOracle.compress
@@ -763,4 +765,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --publication-history | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --publication-history | --ai-review | --allocation | --demo-placement]")

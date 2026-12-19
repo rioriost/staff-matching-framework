@@ -20,6 +20,12 @@ const sourceChecks = new Map([
     usesOracle: true,
     evidence: /^\[OK\] Analytics cohort source conformance: [1-9]\d* Lean oracle cases against model\.bim\.$/m,
   }],
+  ["release-admission", {
+    args: ["scripts/gates/verify-g6-oracle.mjs"],
+    selfTests: ["--test", "scripts/gates/verify-g6-evidence.test.mjs", "scripts/gates/g6-evidence-metrics.test.mjs"],
+    usesOracle: true,
+    evidence: /^\[OK\] G6 evidence conformance: [1-9]\d* Lean oracle cases against the release verifier\.$/m,
+  }],
 ]);
 const databaseFixtures = new Map([
   ["audit-cutover", /^\[PASS\] 027\/029 preserve hidden FORCE RLS archives, backfill linked digests, and preserve the reveal boundary\.$/m],

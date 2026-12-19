@@ -1,0 +1,119 @@
+// Synthetic test data only. These values do not attest to live infrastructure or any release.
+export function validMetrics(commit) {
+  const scope = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-synthetic/providers/Microsoft.HorizonDb";
+  const cluster = `${scope}/clusters/synthetic-cluster`;
+  const pool = `${cluster}/pools/synthetic-pool`;
+  const coverage = (covered) => ({ covered, total: 100 });
+  const complete = () => ({ passed: 1, total: 1 });
+  return {
+    coverage: {
+      source_sha256: "a".repeat(64),
+      rust_lines: coverage(90),
+      rust_branches: coverage(85),
+      security_lines: coverage(95),
+      security_branches: coverage(90),
+      solver_lines: coverage(92),
+      solver_branches: coverage(88),
+      wasm_lines: coverage(90),
+      api_lines: coverage(88),
+      api_branches: coverage(82),
+      portal_lines: coverage(85),
+      portal_branches: coverage(80),
+      postgres_assertions: coverage(100),
+    },
+    load: {
+      source_sha256: "b".repeat(64),
+      tool: "Azure Load Testing",
+      staff: 100_000,
+      jobs: 20_000,
+      concurrent_operators: 500,
+      batch_items: 10_000,
+      requests: 10_001,
+      errors: 1,
+      search_samples_us: [200_000, ...Array(475).fill(119_999), ...Array(24).fill(200_000)],
+      batch_samples_us: Array(30).fill(1_799_999),
+    },
+    stamp: {
+      source_sha256: "c".repeat(64),
+      source_mode: "shared_rls",
+      target_mode: "deployment_stamp",
+      physical_isolation_verified: true,
+      requests: 200,
+      downtime_ms: 0,
+      lost_transactions: 0,
+      old_generation_writes: 20,
+      fenced_writes: 20,
+    },
+    pitr: {
+      source_sha256: "d".repeat(64),
+      systems: ["onelake", "horizondb", "blob", "control_plane"],
+      incident_ms: 1_800_000_000_000,
+      restore_point_ms: 1_799_999_700_001,
+      resumed_ms: 1_800_001_799_999,
+      expected_discrepancies: 2,
+      quarantined_discrepancies: 2,
+      unexpected_quarantines: 0,
+    },
+    horizondb: {
+      source_sha256: "e".repeat(64),
+      resources: {
+        cluster,
+        pool,
+        parameter_group: `${scope}/parameterGroups/synthetic-cluster-pg17`,
+        password_method: `${cluster}/authentications/passwordMethod`,
+        firewall_rule: `${pool}/firewallRules/synthetic-rule`,
+      },
+      cluster_state: "Ready",
+      pool_state: "Ready",
+      parameters_sync_status: "InSync",
+      preloaded_libraries: ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"],
+      schemas: ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"],
+      all_candidate_mcmf_verified: true,
+      three_party_ledger_verified: true,
+      production_smoke_verified: true,
+    },
+    prerequisites: {
+      source_sha256: "f".repeat(64),
+      solver_benchmark: {
+        commit,
+        rustc: "synthetic",
+        profile: "release",
+        logical_cpus: 8,
+        rayon_threads: 8,
+        database: false,
+        plugins: false,
+        staff: 10_000,
+        jobs: 1_000,
+        workloads: {
+          connected_exact_kernel: {
+            samples_us: [2_000_000, ...Array(29).fill(1_799_999)],
+            p50_us: 1_799_999,
+            p95_us: 1_799_999,
+            p99_us: 2_000_000,
+            outcome: {
+              components: 1,
+              eligible_edges: 25_000,
+              retained_edges: 25_000,
+              assigned_pairs: 2_000,
+              total_utility_bp: 19_999_000,
+              expected_utility_bp: 19_999_000,
+              optimality_scope: "all_eligible_candidates",
+            },
+          },
+        },
+      },
+      wasm: {
+        linux: { iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0 },
+        macos: { iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0 },
+      },
+      fabric: {
+        partitions_total: 3,
+        partitions_scanned: 3,
+        pii_findings: 0,
+        small_cohort_checks: complete(),
+        isolation_checks: complete(),
+        live_causal_checks: complete(),
+      },
+    },
+  };
+}

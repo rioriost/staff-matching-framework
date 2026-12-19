@@ -13,3 +13,5 @@ import StaffMatchingSpec.MatchingFeatureScore
 import StaffMatchingSpec.StampGeneration
 import StaffMatchingSpec.AllocationCertificate
 import StaffMatchingSpec.RecoveryReconciliation
+import StaffMatchingSpec.ReleaseAdmission
+import StaffMatchingSpec.SolverBenchmarkPolicy

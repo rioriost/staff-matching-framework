@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 189,
+  "theorems_count": 206,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -363,6 +363,102 @@
       "db_target": "db/migrations/035_reconcile_recovered_contract_documents.sql",
       "sql_tests": ["db/tests/pgtap/joint/recovery_reconciliation.sql"],
       "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-RELEASE-28",
+      "name": "release_requires_fresh_bound_evidence_and_same_candidate_proof",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.admission_iff",
+      "lean_definitions": ["ReleaseAdmission.admits", "ReleaseAdmission.windowPasses"],
+      "sub_theorems": ["ReleaseAdmission.rejects_iff_any_missing", "ReleaseAdmission.window_passes_iff"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "Lean proves the exact conjunction of candidate identity, signature, coverage, freshness and all report outcomes. The G6 implementation checks this policy against the oracle and tests real signature and subject binding with synthetic evidence.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-29",
+      "name": "release_coverage_thresholds_require_exact_nonvacuous_ratios",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.coverage_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.coveragePasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "G6 compares each required coverage ratio exactly, with a positive denominator and no impossible numerator. Oracle cases exercise the actual verifier at every distinct metric boundary.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-30",
+      "name": "release_load_meets_scale_latency_and_error_thresholds",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.load_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.loadPasses", "ReleaseAdmission.loadWorkloadPasses"],
+      "sub_theorems": ["ReleaseAdmission.load_workload_passes_iff"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "Lean models the production load observation thresholds, requiring the documented scale, nonempty sample sets and strict latency and error ceilings. A native test checks extraction of the nearest-rank search statistic and the worst batch latency from samples.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-31",
+      "name": "release_stamp_evidence_requires_exercised_fencing_without_outage_or_loss",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.stamp_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.stampPasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The evidence policy requires the correct placement transition, physical isolation, exercised work and old-generation writes, no outage or loss, and complete fencing. It does not establish these physical facts.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-32",
+      "name": "release_pitr_evidence_requires_all_systems_and_complete_timely_quarantine",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.pitr_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.pitrPasses", "ReleaseAdmission.pitrSystemsPasses", "ReleaseAdmission.drillInWindow"],
+      "sub_theorems": ["ReleaseAdmission.pitr_systems_passes_iff", "ReleaseAdmission.drill_in_window_iff"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The report must cover exactly four restore systems, meet strict RPO and RTO, and quarantine every injected discrepancy without false positives.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-33",
+      "name": "release_horizondb_evidence_requires_ready_resources_and_live_features",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.horizondb_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.horizonDbPasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "Lean models the required resource-alignment verdicts, lifecycle states, libraries, schemas and live functional observations. Native tests exercise parsing and alignment of actual ARM ID shapes.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-34",
+      "name": "release_prerequisites_require_complete_wasm_and_fabric_observations",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.wasm_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.wasmPasses", "ReleaseAdmission.fabricPasses"],
+      "sub_theorems": ["ReleaseAdmission.fabric_passes_iff"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The evidence policy enforces the Wasm stability threshold per required platform and a complete, clean Fabric inventory and acceptance suite. These accept observations; they do not assert deployed behavior.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-35",
+      "name": "solver_benchmark_evidence_requires_unpruned_known_optimum_and_strict_p95",
+      "lean_module": "StaffMatchingSpec.SolverBenchmarkPolicy",
+      "lean_theorem": "SolverBenchmarkPolicy.benchmark_passes_iff",
+      "lean_definitions": ["SolverBenchmarkPolicy.benchmarkPasses", "SolverBenchmarkPolicy.nearestRank95", "SolverBenchmarkPolicy.observedP95"],
+      "sub_theorems": ["SolverBenchmarkPolicy.nearest_rank_in_bounds", "SolverBenchmarkPolicy.observed_p95_mem", "SolverBenchmarkPolicy.observed_p95_positive"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The G3-4 observation policy requires the exact candidate and workload, a connected unpruned optimum and a valid nearest-rank p95 strictly below the scale target. G6 binds the same verifier to Lean cases; hardware provenance is separately attested.",
+      "ci_gates": ["G0", "G3", "G6"]
     },
     {
       "id": "INV-AUDIT-21",
@@ -834,6 +930,10 @@
     "recovery-reconciliation": {
       "oracle": ["--recovery-reconciliation"],
       "postgres": {"file": "db/tests/pgtap/joint/recovery_reconciliation.sql", "variable": "recovery_reconciliation_file", "assertions": 23}
+    },
+    "release-admission": {
+      "oracle": ["--release-admission"],
+      "source_check": "release-admission"
     },
     "stamp-routing": {
       "tls": true,

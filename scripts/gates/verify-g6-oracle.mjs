@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
+import { validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { drillInWindow, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
+
+const oracle = JSON.parse(readFileSync(0, "utf8"));
+const commit = "1".repeat(40);
+let count = 0;
+
+function check(group, allowed, cases = oracle[group]) {
+  assert.ok(Array.isArray(cases) && cases.some((c) => c.allowed === true) && cases.some((c) => c.allowed === false),
+    `${group}: expected accepting and rejecting Lean cases`);
+  for (const [index, { allowed: expected, ...input }] of cases.entries()) {
+    assert.equal(typeof expected, "boolean");
+    assert.equal(allowed(input), expected, `${group} Lean case ${index}`);
+    count++;
+  }
+}
+
+function validates(edit) {
+  const metrics = validMetrics(commit);
+  edit(metrics);
+  try {
+    verifyG6Metrics(metrics, commit);
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^G6 metrics\./);
+    return false;
+  }
+}
+
+check("admission", releaseAdmitted);
+check("window", windowAllowed);
+check("coverage", ({ metric, covered, total }) => validates((m) => {
+  m.coverage[metric] = { covered, total };
+}));
+check("load", loadSloAllowed);
+check("load_workload", ({ search_samples, batch_samples, ...fields }) => validates((m) => {
+  Object.assign(m.load, fields, {
+    search_samples_us: Array(search_samples).fill(119_999),
+    batch_samples_us: Array(batch_samples).fill(1_799_999),
+  });
+}));
+check("stamp", (fields) => validates((m) => Object.assign(m.stamp, fields)));
+check("pitr", pitrAllowed);
+check("pitr_window", drillInWindow);
+check("pitr_systems", ({ systems }) => validates((m) => { m.pitr.systems = systems; }));
+check("horizondb", ({ resource_hierarchy_verified, ...fields }) => validates((m) => {
+  Object.assign(m.horizondb, fields);
+  if (!resource_hierarchy_verified) m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "another-cluster");
+}));
+check("wasm", (fields) => ["linux", "macos"].every((platform) =>
+  validates((m) => { m.prerequisites.wasm[platform] = fields; })));
+check("fabric", (fields) => validates((m) => Object.assign(m.prerequisites.fabric, fields)));
+assert.equal(oracle.solver_benchmark?.commit, commit, "solver benchmark oracle candidate");
+check("solver_benchmark", ({ report }) => validates((m) => {
+  m.prerequisites.solver_benchmark = report;
+}), oracle.solver_benchmark.cases);
+
+console.log(`[OK] G6 evidence conformance: ${count} Lean oracle cases against the release verifier.`);

@@ -1,0 +1,239 @@
+import Std
+
+namespace StaffMatchingSpec.ReleaseAdmission
+
+structure Evidence where
+  signature_valid : Bool
+  subject_matches : Bool
+  fresh : Bool
+  proof_passed : Bool
+  coverage : Bool
+  load : Bool
+  stamp : Bool
+  pitr : Bool
+  horizondb : Bool
+  prerequisites : Bool
+
+/-- The verifier supplies observations: a valid signature, an exact checkout/repository/
+    artifact/environment match, a fresh signed measurement window, required proof and
+    implementation coverage, and each report's verdict. This policy only combines them. -/
+def admits (e : Evidence) : Bool :=
+  e.signature_valid && e.subject_matches && e.fresh && e.proof_passed &&
+    e.coverage && e.load && e.stamp && e.pitr && e.horizondb && e.prerequisites
+
+theorem admission_iff (e : Evidence) :
+    admits e = true ↔
+      e.signature_valid = true ∧ e.subject_matches = true ∧ e.fresh = true ∧
+      e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.stamp = true ∧
+      e.pitr = true ∧ e.horizondb = true ∧ e.prerequisites = true := by
+  simp [admits, Bool.and_eq_true, and_assoc]
+
+theorem rejects_iff_any_missing (e : Evidence) :
+    admits e = false ↔
+      e.signature_valid = false ∨ e.subject_matches = false ∨ e.fresh = false ∨
+      e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.stamp = false ∨
+      e.pitr = false ∨ e.horizondb = false ∨ e.prerequisites = false := by
+  simp only [admits, Bool.and_eq_false_iff, or_assoc]
+
+structure LoadObservation where
+  search_p95_us : Nat
+  batch_max_us : Nat
+  requests : Nat
+  errors : Nat
+
+/-- Search uses p95 and batch uses the worst sample; compare the strict 0.01% error-rate target exactly. -/
+def loadPasses (o : LoadObservation) : Bool :=
+  decide (0 < o.search_p95_us ∧ o.search_p95_us < 120000 ∧
+    0 < o.batch_max_us ∧ o.batch_max_us < 1800000 ∧
+    0 < o.requests ∧ o.errors ≤ o.requests ∧ o.errors * 10000 < o.requests)
+
+theorem load_passes_iff (o : LoadObservation) :
+    loadPasses o = true ↔
+      0 < o.search_p95_us ∧ o.search_p95_us < 120000 ∧
+      0 < o.batch_max_us ∧ o.batch_max_us < 1800000 ∧
+      0 < o.requests ∧ o.errors ≤ o.requests ∧ o.errors * 10000 < o.requests := by
+  simp [loadPasses]
+
+structure PitrObservation where
+  restore_point_ms : Nat
+  incident_ms : Nat
+  resumed_ms : Nat
+  expected_discrepancies : Nat
+  quarantined_discrepancies : Nat
+  unexpected_quarantines : Nat
+
+/-- Check reported drill observations, not the provenance or completeness of the inventory. -/
+def pitrPasses (o : PitrObservation) : Bool :=
+  decide (o.restore_point_ms ≤ o.incident_ms ∧ o.incident_ms ≤ o.resumed_ms ∧
+    o.incident_ms - o.restore_point_ms < 300000 ∧ o.resumed_ms - o.incident_ms < 1800000 ∧
+    0 < o.expected_discrepancies ∧ o.quarantined_discrepancies = o.expected_discrepancies ∧
+    o.unexpected_quarantines = 0)
+
+theorem pitr_passes_iff (o : PitrObservation) :
+    pitrPasses o = true ↔
+      o.restore_point_ms ≤ o.incident_ms ∧ o.incident_ms ≤ o.resumed_ms ∧
+      o.incident_ms - o.restore_point_ms < 300000 ∧ o.resumed_ms - o.incident_ms < 1800000 ∧
+      0 < o.expected_discrepancies ∧ o.quarantined_discrepancies = o.expected_discrepancies ∧
+      o.unexpected_quarantines = 0 := by
+  simp [pitrPasses]
+
+structure CoverageRatio where
+  covered : Nat
+  total : Nat
+  minimum_percent : Nat
+
+/-- Compare a reported fraction to its threshold without rounding. -/
+def coveragePasses (o : CoverageRatio) : Bool :=
+  decide (0 < o.total ∧ o.covered ≤ o.total ∧ o.covered * 100 ≥ o.total * o.minimum_percent)
+
+theorem coverage_passes_iff (o : CoverageRatio) :
+    coveragePasses o = true ↔
+      0 < o.total ∧ o.covered ≤ o.total ∧ o.covered * 100 ≥ o.total * o.minimum_percent := by
+  simp [coveragePasses]
+
+structure StampObservation where
+  source_mode : String
+  target_mode : String
+  physical_isolation_verified : Bool
+  requests : Nat
+  downtime_ms : Nat
+  lost_transactions : Nat
+  old_generation_writes : Nat
+  fenced_writes : Nat
+
+/-- Treat the physical isolation verdict as an observation, not a claim about the infrastructure. -/
+def stampPasses (o : StampObservation) : Bool :=
+  decide (o.source_mode = "shared_rls" ∧ o.target_mode = "deployment_stamp" ∧
+    o.physical_isolation_verified = true ∧ 0 < o.requests ∧ o.downtime_ms = 0 ∧
+    o.lost_transactions = 0 ∧ 0 < o.old_generation_writes ∧
+    o.fenced_writes = o.old_generation_writes)
+
+theorem stamp_passes_iff (o : StampObservation) :
+    stampPasses o = true ↔
+      o.source_mode = "shared_rls" ∧ o.target_mode = "deployment_stamp" ∧
+      o.physical_isolation_verified = true ∧ 0 < o.requests ∧ o.downtime_ms = 0 ∧
+      o.lost_transactions = 0 ∧ 0 < o.old_generation_writes ∧
+      o.fenced_writes = o.old_generation_writes := by
+  simp [stampPasses]
+
+structure WindowObservation where
+  start_ms : Nat
+  end_ms : Nat
+  now_ms : Nat
+
+/-- Check the whole decoded measurement window; parsing and signature verification are separate. -/
+def windowPasses (o : WindowObservation) : Bool :=
+  decide (o.start_ms ≤ o.end_ms ∧ o.end_ms ≤ o.now_ms ∧ o.now_ms - o.start_ms ≤ 604800000)
+
+theorem window_passes_iff (o : WindowObservation) :
+    windowPasses o = true ↔
+      o.start_ms ≤ o.end_ms ∧ o.end_ms ≤ o.now_ms ∧ o.now_ms - o.start_ms ≤ 604800000 := by
+  simp [windowPasses]
+
+def drillInWindow (startMs incidentMs resumedMs endMs : Nat) : Bool :=
+  decide (startMs ≤ incidentMs ∧ incidentMs ≤ resumedMs ∧ resumedMs ≤ endMs)
+
+theorem drill_in_window_iff (startMs incidentMs resumedMs endMs : Nat) :
+    drillInWindow startMs incidentMs resumedMs endMs = true ↔
+      startMs ≤ incidentMs ∧ incidentMs ≤ resumedMs ∧ resumedMs ≤ endMs := by
+  simp [drillInWindow]
+
+structure LoadWorkloadObservation where
+  tool : String
+  staff : Nat
+  jobs : Nat
+  concurrent_operators : Nat
+  batch_items : Nat
+  search_samples : Nat
+  batch_samples : Nat
+
+def loadWorkloadPasses (o : LoadWorkloadObservation) : Bool :=
+  decide (o.tool = "Azure Load Testing" ∧ 100000 ≤ o.staff ∧ 20000 ≤ o.jobs ∧
+    500 ≤ o.concurrent_operators ∧ 10000 ≤ o.batch_items ∧
+    500 ≤ o.search_samples ∧ 30 ≤ o.batch_samples)
+
+theorem load_workload_passes_iff (o : LoadWorkloadObservation) :
+    loadWorkloadPasses o = true ↔
+      o.tool = "Azure Load Testing" ∧ 100000 ≤ o.staff ∧ 20000 ≤ o.jobs ∧
+      500 ≤ o.concurrent_operators ∧ 10000 ≤ o.batch_items ∧
+      500 ≤ o.search_samples ∧ 30 ≤ o.batch_samples := by
+  simp [loadWorkloadPasses]
+
+/-- A permutation permits any report order but no missing, extra, or repeated system. -/
+def pitrSystemsPasses (systems : List String) : Bool :=
+  decide (systems.Perm ["control_plane", "horizondb", "blob", "onelake"])
+
+theorem pitr_systems_passes_iff (systems : List String) :
+    pitrSystemsPasses systems = true ↔
+      systems.Perm ["control_plane", "horizondb", "blob", "onelake"] := by
+  simp [pitrSystemsPasses]
+
+structure HorizonDbObservation where
+  cluster_state : String
+  pool_state : String
+  parameters_sync_status : String
+  preloaded_libraries : List String
+  schemas : List String
+  all_candidate_mcmf_verified : Bool
+  three_party_ledger_verified : Bool
+  production_smoke_verified : Bool
+  resource_hierarchy_verified : Bool
+
+/-- The ARM parser and resource hierarchy checks supply `resource_hierarchy_verified`. -/
+def horizonDbPasses (o : HorizonDbObservation) : Bool :=
+  decide (o.cluster_state = "Ready" ∧ o.pool_state = "Ready" ∧ o.parameters_sync_status = "InSync" ∧
+    o.preloaded_libraries.Perm ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"] ∧
+    o.schemas.Perm ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"] ∧
+    o.all_candidate_mcmf_verified = true ∧ o.three_party_ledger_verified = true ∧
+    o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true)
+
+theorem horizondb_passes_iff (o : HorizonDbObservation) :
+    horizonDbPasses o = true ↔
+      o.cluster_state = "Ready" ∧ o.pool_state = "Ready" ∧ o.parameters_sync_status = "InSync" ∧
+      o.preloaded_libraries.Perm ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"] ∧
+      o.schemas.Perm ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"] ∧
+      o.all_candidate_mcmf_verified = true ∧ o.three_party_ledger_verified = true ∧
+      o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true := by
+  simp [horizonDbPasses]
+
+structure WasmObservation where
+  iterations : Nat
+  crashes : Nat
+  leaks : Nat
+  over_budget_calls : Nat
+
+def wasmPasses (o : WasmObservation) : Bool :=
+  decide (1000000 ≤ o.iterations ∧ o.crashes = 0 ∧ o.leaks = 0 ∧ o.over_budget_calls = 0)
+
+theorem wasm_passes_iff (o : WasmObservation) :
+    wasmPasses o = true ↔
+      1000000 ≤ o.iterations ∧ o.crashes = 0 ∧ o.leaks = 0 ∧ o.over_budget_calls = 0 := by
+  simp [wasmPasses]
+
+structure CheckCounts where
+  passed : Nat
+  total : Nat
+
+structure FabricObservation where
+  partitions_total : Nat
+  partitions_scanned : Nat
+  pii_findings : Nat
+  small_cohort_checks : CheckCounts
+  isolation_checks : CheckCounts
+  live_causal_checks : CheckCounts
+
+def fabricPasses (o : FabricObservation) : Bool :=
+  decide (0 < o.partitions_total ∧ o.partitions_scanned = o.partitions_total ∧ o.pii_findings = 0 ∧
+    0 < o.small_cohort_checks.total ∧ o.small_cohort_checks.passed = o.small_cohort_checks.total ∧
+    0 < o.isolation_checks.total ∧ o.isolation_checks.passed = o.isolation_checks.total ∧
+    0 < o.live_causal_checks.total ∧ o.live_causal_checks.passed = o.live_causal_checks.total)
+
+theorem fabric_passes_iff (o : FabricObservation) :
+    fabricPasses o = true ↔
+      0 < o.partitions_total ∧ o.partitions_scanned = o.partitions_total ∧ o.pii_findings = 0 ∧
+      0 < o.small_cohort_checks.total ∧ o.small_cohort_checks.passed = o.small_cohort_checks.total ∧
+      0 < o.isolation_checks.total ∧ o.isolation_checks.passed = o.isolation_checks.total ∧
+      0 < o.live_causal_checks.total ∧ o.live_causal_checks.passed = o.live_causal_checks.total := by
+  simp [fabricPasses]
+
+end StaffMatchingSpec.ReleaseAdmission

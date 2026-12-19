@@ -126,28 +126,9 @@ run_g3_scale() {
     return 1
   fi
 
-  local commit p95
+  local commit
   commit="$(git -C "$ROOT_DIR" rev-parse HEAD)"
-  p95="$(jq -ers --arg commit "$commit" '
-    if length != 1 then error("G3-4 requires exactly one benchmark report") else .[0] end
-    | if .commit != $commit then error("G3-4 benchmark commit does not match HEAD")
-      elif .logical_cpus != 8 or .rayon_threads != 8 then error("G3-4 requires an 8 vCPU worker and 8 Rayon threads")
-      elif .profile != "release" or .database != false or .plugins != false
-        or .staff != 10000 or .jobs != 1000 then error("G3-4 requires the release solver-only scale workload")
-      else .workloads.connected_exact_kernel end
-    | if (.outcome | .components == 1 and .eligible_edges == 25000 and .retained_edges == .eligible_edges
-        and .assigned_pairs == 2000 and .total_utility_bp == 19999000 and .expected_utility_bp == .total_utility_bp
-        and .optimality_scope == "all_eligible_candidates") | not
-      then error("G3-4 requires the unpruned connected workload with the exact optimum") else . end
-    | if (.samples_us | type != "array" or length < 30
-        or any(.[]; type != "number" or (isfinite | not) or . <= 0 or . != floor))
-      then error("G3-4 requires at least 30 positive integer samples in microseconds") else . end
-    | (.samples_us | sort | .[((length * 95 / 100) | ceil) - 1]) as $p95
-    | if .p95_us != $p95 then error("G3-4 reported p95 disagrees with raw samples")
-      elif $p95 >= 1800000 then error("G3-4 p95 \($p95) us must be less than 1800000 us")
-      else $p95 end
-  ' "$artifact")"
-  echo "[PASS] G3-4 benchmark evidence for $commit: p95 ${p95} us, 8 logical CPUs reported."
+  node "$ROOT_DIR/scripts/gates/verify-g3-4.mjs" "$artifact" "$commit"
 }
 
 run_g4() {
@@ -231,10 +212,7 @@ run_production_smoke() {
 }
 
 run_g6() {
-  run_g0_proof_coverage || return 1
-  node "$ROOT_DIR/scripts/gates/verify-lean-coverage.mjs" scope --require-full || return 1
-  echo "[NOT VERIFIED] G6 requires separate evidence for load/SLO, live Stamp migration, PITR, Azure resources and coverage." >&2
-  return 1
+  node "$ROOT_DIR/scripts/gates/verify-g6-evidence.mjs" "$@"
 }
 
 case "$GATE" in
@@ -250,7 +228,7 @@ case "$GATE" in
   G4-2|g4-2) run_g4_browser ;;
   G5|g5) run_g5 ;;
   G5-local|g5-local) run_g5_local ;;
-  G6|g6) run_g6 ;;
+  G6|g6) run_g6 "${@:2}" ;;
   production-smoke) run_production_smoke ;;
   all|ALL)
     run_g0
@@ -265,7 +243,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR]|production-smoke|all}"
     exit 1
     ;;
 esac

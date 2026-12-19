@@ -1,0 +1,225 @@
+import Lean.Data.Json
+import StaffMatchingSpec.ReleaseAdmission
+import SolverBenchmarkPolicyOracle
+
+namespace ReleaseAdmissionOracle
+
+open Lean StaffMatchingSpec.ReleaseAdmission
+
+private def admissionCases : List Json :=
+  let pass : Evidence := {
+    signature_valid := true, subject_matches := true, fresh := true, proof_passed := true,
+    coverage := true, load := true, stamp := true, pitr := true, horizondb := true,
+    prerequisites := true
+  }
+  let cases := [
+    pass, { pass with signature_valid := false }, { pass with subject_matches := false },
+    { pass with fresh := false }, { pass with proof_passed := false },
+    { pass with coverage := false }, { pass with load := false }, { pass with stamp := false },
+    { pass with pitr := false }, { pass with horizondb := false }, { pass with prerequisites := false }]
+  cases.map fun e => Json.mkObj [
+    ("signature_valid", toJson e.signature_valid), ("subject_matches", toJson e.subject_matches),
+    ("fresh", toJson e.fresh), ("proof_passed", toJson e.proof_passed),
+    ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
+    ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),
+    ("allowed", toJson (admits e))]
+
+private def loadCases : List Json :=
+  let pass : LoadObservation := {
+    search_p95_us := 100000, batch_max_us := 1500000, requests := 20000, errors := 1
+  }
+  let cases := [pass] ++
+    ([0, 1, 119999, 120000, 120001].map fun n => { pass with search_p95_us := n }) ++
+    ([0, 1, 1799999, 1800000, 1800001].map fun n => { pass with batch_max_us := n }) ++
+    ([9999, 10000, 10001].map fun n => { pass with requests := n }) ++ [
+      { pass with requests := 0, errors := 0 },
+      { pass with requests := 1, errors := 0 },
+      { pass with requests := 1, errors := 1 },
+      { pass with requests := 1, errors := 2 }]
+  cases.map fun o => Json.mkObj [
+    ("search_p95_us", toJson o.search_p95_us), ("batch_max_us", toJson o.batch_max_us),
+    ("requests", toJson o.requests), ("errors", toJson o.errors),
+    ("allowed", toJson (loadPasses o))]
+
+private def pitrCases : List Json :=
+  let pass : PitrObservation := {
+    restore_point_ms := 1000000, incident_ms := 1100000, resumed_ms := 2000000,
+    expected_discrepancies := 2, quarantined_discrepancies := 2, unexpected_quarantines := 0
+  }
+  let cases := [pass] ++
+    ([1099999, 1100000, 1100001].map fun n => { pass with restore_point_ms := n }) ++
+    ([1099999, 1100000, 1100001].map fun n => { pass with resumed_ms := n }) ++
+    ([299999, 300000, 300001].map fun n => { pass with restore_point_ms := pass.incident_ms - n }) ++
+    ([1799999, 1800000, 1800001].map fun n => { pass with resumed_ms := pass.incident_ms + n }) ++ [
+      { pass with expected_discrepancies := 0, quarantined_discrepancies := 0 },
+      { pass with expected_discrepancies := 1, quarantined_discrepancies := 1 },
+      { pass with quarantined_discrepancies := 1 },
+      { pass with quarantined_discrepancies := 3 },
+      { pass with unexpected_quarantines := 1 }]
+  cases.map fun o => Json.mkObj [
+    ("restore_point_ms", toJson o.restore_point_ms), ("incident_ms", toJson o.incident_ms),
+    ("resumed_ms", toJson o.resumed_ms), ("expected_discrepancies", toJson o.expected_discrepancies),
+    ("quarantined_discrepancies", toJson o.quarantined_discrepancies),
+    ("unexpected_quarantines", toJson o.unexpected_quarantines), ("allowed", toJson (pitrPasses o))]
+
+private def coverageCases : List Json :=
+  let metrics : List (String × Nat) := [
+    ("rust_lines", 90), ("rust_branches", 85), ("security_lines", 95), ("security_branches", 90),
+    ("solver_lines", 92), ("solver_branches", 88), ("wasm_lines", 90),
+    ("api_lines", 88), ("api_branches", 82), ("portal_lines", 85), ("portal_branches", 80),
+    ("postgres_assertions", 100)]
+  metrics.flatMap fun (metric, minimum) =>
+    -- The fraction just half a percentage point below would pass if rounded up.
+    let ratios := [(minimum, 100), (minimum - 1, 100), (0, 100),
+      (0, 0), (101, 100), (2 * minimum - 1, 200)]
+    ratios.map fun (covered, total) =>
+      let o : CoverageRatio := ⟨covered, total, minimum⟩
+      Json.mkObj [("metric", toJson metric), ("covered", toJson o.covered),
+        ("total", toJson o.total), ("minimum_percent", toJson o.minimum_percent),
+        ("allowed", toJson (coveragePasses o))]
+
+private def stampCases : List Json :=
+  let pass : StampObservation := {
+    source_mode := "shared_rls", target_mode := "deployment_stamp",
+    physical_isolation_verified := true, requests := 100, downtime_ms := 0, lost_transactions := 0,
+    old_generation_writes := 2, fenced_writes := 2
+  }
+  let cases := [
+    pass, { pass with requests := 1, old_generation_writes := 1, fenced_writes := 1 },
+    { pass with source_mode := "deployment_stamp" }, { pass with target_mode := "shared_rls" },
+    { pass with physical_isolation_verified := false }, { pass with requests := 0 },
+    { pass with downtime_ms := 1 }, { pass with lost_transactions := 1 },
+    { pass with old_generation_writes := 0, fenced_writes := 0 },
+    { pass with fenced_writes := 1 }, { pass with fenced_writes := 3 }]
+  cases.map fun o => Json.mkObj [
+    ("source_mode", toJson o.source_mode), ("target_mode", toJson o.target_mode),
+    ("physical_isolation_verified", toJson o.physical_isolation_verified),
+    ("requests", toJson o.requests), ("downtime_ms", toJson o.downtime_ms),
+    ("lost_transactions", toJson o.lost_transactions),
+    ("old_generation_writes", toJson o.old_generation_writes), ("fenced_writes", toJson o.fenced_writes),
+    ("allowed", toJson (stampPasses o))]
+
+private def windowCases : List Json :=
+  let pass : WindowObservation := ⟨1000000, 1000010, 1000020⟩
+  let cases := [
+    pass, ⟨0, 0, 0⟩,
+    { pass with end_ms := pass.start_ms }, { pass with end_ms := pass.now_ms },
+    { pass with start_ms := pass.end_ms + 1 }, { pass with end_ms := pass.now_ms + 1 },
+    { pass with start_ms := pass.now_ms + 1, end_ms := pass.now_ms + 1 }] ++
+    ([604799999, 604800000, 604800001].map fun age =>
+      let now := pass.start_ms + age
+      { pass with end_ms := now, now_ms := now })
+  cases.map fun o => Json.mkObj [
+    ("start_ms", toJson o.start_ms), ("end_ms", toJson o.end_ms), ("now_ms", toJson o.now_ms),
+    ("allowed", toJson (windowPasses o))]
+
+private def drillCases : List Json :=
+  let windows : List (Nat × Nat × Nat × Nat) :=
+    [(10, 10, 20, 20), (10, 11, 19, 20), (10, 9, 20, 20), (10, 10, 21, 20), (10, 19, 18, 20)]
+  windows.map fun (startMs, incidentMs, resumedMs, endMs) => Json.mkObj [
+    ("start_ms", toJson startMs), ("incident_ms", toJson incidentMs), ("resumed_ms", toJson resumedMs),
+    ("end_ms", toJson endMs), ("allowed", toJson (drillInWindow startMs incidentMs resumedMs endMs))]
+
+private def loadWorkloadCases : List Json :=
+  let pass : LoadWorkloadObservation := {
+    tool := "Azure Load Testing", staff := 100000, jobs := 20000, concurrent_operators := 500,
+    batch_items := 10000, search_samples := 500, batch_samples := 30
+  }
+  let cases := [
+    pass,
+    { pass with
+      staff := 100001, jobs := 20001, concurrent_operators := 501,
+      batch_items := 10001, search_samples := 501, batch_samples := 31 },
+    { pass with tool := "other" }, { pass with staff := 99999 }, { pass with jobs := 19999 },
+    { pass with concurrent_operators := 499 }, { pass with batch_items := 9999 },
+    { pass with search_samples := 499 }, { pass with batch_samples := 29 }]
+  cases.map fun o => Json.mkObj [
+    ("tool", toJson o.tool), ("staff", toJson o.staff), ("jobs", toJson o.jobs),
+    ("concurrent_operators", toJson o.concurrent_operators), ("batch_items", toJson o.batch_items),
+    ("search_samples", toJson o.search_samples), ("batch_samples", toJson o.batch_samples),
+    ("allowed", toJson (loadWorkloadPasses o))]
+
+private def pitrSystemsCases : List Json :=
+  let pass := ["control_plane", "horizondb", "blob", "onelake"]
+  let cases := [pass, pass.reverse, pass.drop 1, "unexpected" :: pass, "horizondb" :: pass.drop 1] ++
+    pass.map (fun missing => pass.map (fun name => if name = missing then "unexpected" else name))
+  cases.map fun systems => Json.mkObj [
+    ("systems", toJson systems), ("allowed", toJson (pitrSystemsPasses systems))]
+
+private def horizonDbCases : List Json :=
+  let pass : HorizonDbObservation := {
+    cluster_state := "Ready", pool_state := "Ready", parameters_sync_status := "InSync",
+    preloaded_libraries := ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"],
+    schemas := ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"],
+    all_candidate_mcmf_verified := true, three_party_ledger_verified := true,
+    production_smoke_verified := true, resource_hierarchy_verified := true
+  }
+  let cases := [
+    pass,
+    { pass with
+      preloaded_libraries := pass.preloaded_libraries.reverse, schemas := pass.schemas.reverse },
+    { pass with cluster_state := "Provisioning" }, { pass with pool_state := "Updating" },
+    { pass with parameters_sync_status := "OutOfSync" },
+    { pass with preloaded_libraries := pass.preloaded_libraries.drop 1 },
+    { pass with preloaded_libraries := "unexpected" :: pass.preloaded_libraries },
+    { pass with preloaded_libraries := "pg_search" :: pass.preloaded_libraries.drop 1 },
+    { pass with schemas := pass.schemas.drop 1 },
+    { pass with schemas := "unexpected" :: pass.schemas },
+    { pass with schemas := "industry_master" :: pass.schemas.drop 1 },
+    { pass with all_candidate_mcmf_verified := false }, { pass with three_party_ledger_verified := false },
+    { pass with production_smoke_verified := false }, { pass with resource_hierarchy_verified := false }]
+  cases.map fun o => Json.mkObj [
+    ("cluster_state", toJson o.cluster_state), ("pool_state", toJson o.pool_state),
+    ("parameters_sync_status", toJson o.parameters_sync_status),
+    ("preloaded_libraries", toJson o.preloaded_libraries), ("schemas", toJson o.schemas),
+    ("all_candidate_mcmf_verified", toJson o.all_candidate_mcmf_verified),
+    ("three_party_ledger_verified", toJson o.three_party_ledger_verified),
+    ("production_smoke_verified", toJson o.production_smoke_verified),
+    ("resource_hierarchy_verified", toJson o.resource_hierarchy_verified),
+    ("allowed", toJson (horizonDbPasses o))]
+
+private def wasmCases : List Json :=
+  let pass : WasmObservation := ⟨1000000, 0, 0, 0⟩
+  let cases := [
+    pass, { pass with iterations := 1000001 }, { pass with iterations := 999999 },
+    { pass with crashes := 1 }, { pass with leaks := 1 }, { pass with over_budget_calls := 1 }]
+  cases.map fun o => Json.mkObj [
+    ("iterations", toJson o.iterations), ("crashes", toJson o.crashes),
+    ("leaks", toJson o.leaks), ("over_budget_calls", toJson o.over_budget_calls),
+    ("allowed", toJson (wasmPasses o))]
+
+private def countsJson (counts : CheckCounts) : Json :=
+  Json.mkObj [("passed", toJson counts.passed), ("total", toJson counts.total)]
+
+private def fabricCases : List Json :=
+  let pass : FabricObservation := {
+    partitions_total := 2, partitions_scanned := 2, pii_findings := 0,
+    small_cohort_checks := ⟨1, 1⟩, isolation_checks := ⟨2, 2⟩, live_causal_checks := ⟨3, 3⟩
+  }
+  let failures (total : Nat) : List CheckCounts := [⟨0, 0⟩, ⟨total - 1, total⟩, ⟨total + 1, total⟩]
+  let cases := [
+    pass, { pass with partitions_total := 1, partitions_scanned := 1 },
+    { pass with partitions_total := 0, partitions_scanned := 0 },
+    { pass with partitions_scanned := 1 }, { pass with partitions_scanned := 3 },
+    { pass with pii_findings := 1 }] ++
+    ((failures pass.small_cohort_checks.total).map fun c => { pass with small_cohort_checks := c }) ++
+    ((failures pass.isolation_checks.total).map fun c => { pass with isolation_checks := c }) ++
+    ((failures pass.live_causal_checks.total).map fun c => { pass with live_causal_checks := c })
+  cases.map fun o => Json.mkObj [
+    ("partitions_total", toJson o.partitions_total), ("partitions_scanned", toJson o.partitions_scanned),
+    ("pii_findings", toJson o.pii_findings), ("small_cohort_checks", countsJson o.small_cohort_checks),
+    ("isolation_checks", countsJson o.isolation_checks), ("live_causal_checks", countsJson o.live_causal_checks),
+    ("allowed", toJson (fabricPasses o))]
+
+def json : Json :=
+  Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
+    ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
+    ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
+    ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
+    ("wasm", toJson wasmCases), ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
+    ("solver_benchmark", SolverBenchmarkPolicyOracle.json)]
+
+def main : IO Unit :=
+  IO.println json.compress
+
+end ReleaseAdmissionOracle
