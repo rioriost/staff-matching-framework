@@ -10,8 +10,8 @@ case "$#:${1:-}" in
     ;;
 esac
 
-if ! command -v jq >/dev/null; then
-  echo "[FAIL] Rust mutation checks require jq." >&2
+if ! command -v node >/dev/null; then
+  echo "[FAIL] Rust mutation checks require Node.js." >&2
   exit 1
 fi
 if ! version="$(cargo mutants --version)" || [ "$version" != "cargo-mutants 27.1.0" ]; then
@@ -43,20 +43,4 @@ else
   echo "[INFO] Worktree was not stable and clean; report is not commit evidence."
 fi
 
-jq -er --arg package "$package" '
-  (reduce .outcomes[1:][] as $outcome ({}; .[$outcome.summary] += 1)) as $counts
-  | if .outcomes[0].scenario != "Baseline" or .outcomes[0].summary != "Success" then
-      error("missing successful unmutated baseline")
-    elif .total_mutants <= 0 or (.outcomes | length) != (.total_mutants + 1)
-      or .total_mutants != (.caught + .missed + .timeout + .unviable)
-      or [.caught, .missed, .timeout, .unviable] !=
-        [($counts.CaughtMutant // 0), ($counts.MissedMutant // 0), ($counts.Timeout // 0), ($counts.Unviable // 0)]
-      or any(.outcomes[1:][]; .scenario.Mutant.package != $package) then
-      error("incomplete or inconsistent mutation results")
-    else . end
-  | (.caught + .missed + .timeout) as $viable
-  | "\($package): \(.caught)/\($viable) caught, \(.missed) missed, \(.timeout) timed out, \(.unviable) unviable",
-    (if $viable == 0 then error("no viable mutations")
-     elif .caught * 100 < 90 * $viable then error("mutation score is below 90%")
-     else "[PASS] Rust mutation score is at least 90%" end)
-' "$report"
+node scripts/gates/verify-rust-mutations.mjs "$report" "$package" "$commit" "$commit"

@@ -80,7 +80,7 @@ function verifyReports(payload, signature, policy, { commit, sourceDigests, now 
   requireCheck(exactKeys(evidence, [
     "schema_version", "purpose", "repository", "commit", "artifact_sha256", "environment",
     "observed_from", "observed_until", "source_runs", "metrics",
-  ]) && evidence.schema_version === 1 && evidence.purpose === purpose,
+  ]) && evidence.schema_version === 2 && evidence.purpose === purpose,
   "G6 evidence has the wrong schema version or purpose");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
     evidence.environment === policy.environment && evidence.artifact_sha256 === policy.artifact_sha256;

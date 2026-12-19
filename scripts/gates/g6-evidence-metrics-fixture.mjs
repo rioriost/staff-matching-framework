@@ -1,3 +1,5 @@
+import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
+
 // Synthetic test data only. These values do not attest to live infrastructure or any release.
 export function validMetrics(commit) {
   const scope = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-synthetic/providers/Microsoft.HorizonDb";
@@ -101,6 +103,10 @@ export function validMetrics(commit) {
             },
           },
         },
+      },
+      mutations: {
+        security: syntheticMutationEvidence("staff-matching-security-guard", commit),
+        solver: syntheticMutationEvidence("staff-matching-solver", commit),
       },
       wasm: {
         linux: { iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0 },

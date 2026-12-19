@@ -1,3 +1,5 @@
+import { verifyRustMutationEvidence } from "./verify-rust-mutations.mjs";
+
 const SOURCE = "source_sha256";
 const COVERAGE_PERCENT = {
   rust_lines: 90,
@@ -277,9 +279,19 @@ export function verifySolverBenchmark(report, commit) {
 }
 
 function verifyPrerequisites(metrics, commit) {
-  const prerequisites = section(metrics, "prerequisites", ["solver_benchmark", "wasm", "fabric"]);
+  const prerequisites = section(metrics, "prerequisites", ["solver_benchmark", "mutations", "wasm", "fabric"]);
   const path = "metrics.prerequisites";
   verifySolverBenchmark(prerequisites.solver_benchmark, commit);
+  const mutations = record(prerequisites.mutations, `${path}.mutations`, ["security", "solver"]);
+  for (const [name, packageName] of [
+    ["security", "staff-matching-security-guard"], ["solver", "staff-matching-solver"],
+  ]) {
+    try {
+      verifyRustMutationEvidence(mutations[name], packageName, commit);
+    } catch (error) {
+      fail(`${path}.mutations.${name}`, error.message);
+    }
+  }
   const wasm = record(prerequisites.wasm, `${path}.wasm`, ["linux", "macos"]);
   for (const os of ["linux", "macos"]) {
     const platformPath = `${path}.wasm.${os}`;

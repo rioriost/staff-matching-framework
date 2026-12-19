@@ -15,3 +15,4 @@ import StaffMatchingSpec.AllocationCertificate
 import StaffMatchingSpec.RecoveryReconciliation
 import StaffMatchingSpec.ReleaseAdmission
 import StaffMatchingSpec.SolverBenchmarkPolicy
+import StaffMatchingSpec.MutationGate

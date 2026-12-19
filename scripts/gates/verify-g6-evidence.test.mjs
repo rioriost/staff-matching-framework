@@ -21,7 +21,7 @@ function fixture() {
   const incident = Date.parse("2026-01-07T00:00:00Z");
   Object.assign(metrics.pitr, { restore_point_ms: incident - 1000, incident_ms: incident, resumed_ms: incident + 5000 });
   return {
-    schema_version: 1, purpose: "staffmatch-g6-ga-release",
+    schema_version: 2, purpose: "staffmatch-g6-ga-release",
     repository: policy.repository, commit, environment: policy.environment, artifact_sha256: policy.artifact_sha256,
     observed_from: "2026-01-01T00:00:00Z", observed_until: "2026-01-07T23:59:59Z",
     source_runs: Object.fromEntries(Object.keys(metrics).map((section) => [section, `synthetic/${section}`])),
@@ -66,6 +66,7 @@ test("binds the signature to exact candidate identity, purpose and source runs",
     assert.throws(() => verifySigned({ ...report, [field]: wrong }), /does not match/, field);
   }
   assert.throws(() => verifySigned({ ...report, purpose: "demo" }), /version or purpose/);
+  assert.throws(() => verifySigned({ ...report, schema_version: 1 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });

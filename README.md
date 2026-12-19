@@ -380,14 +380,14 @@ Rust カバレッジを判定するには、`rustup toolchain install nightly-20
 
 TLS 統合テストも計測するには `db/tests/production_api_fixture.sql` で最新と 010 までの隔離 DB を用意し、[CI の接続先変数](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成します。`bash scripts/gates/verify-database-fixture.sh stamp-cutover target/differential-oracles/stamp-cutover.json --with-tls` で作成した移行元・移行先の制限付き接続先を `STAFFMATCH_TEST_STAMP_SOURCE_URL` と `STAFFMATCH_TEST_STAMP_TARGET_URL` に設定します。`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH`、`STAFFMATCH_STAMP_GENERATION_ORACLE_PATH`、`STAFFMATCH_STAMP_ROUTING_ORACLE_PATH`、`STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH` に対応する JSON を指定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。共有 RLS の PII 照合は `STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合のみ含まれます。この計測に本番 DB は使用しません。
 
-G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
+G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と Node.js を用意して判定します。
 
 ```bash
 bash scripts/gates/rust-mutations.sh security
 bash scripts/gates/rust-mutations.sh solver
 ```
 
-各実行の `outcomes.json` は `target/staffmatch-mutations/` 配下に保存します。クリーンな同一コミットで完走した場合は、その SHA を同じ実行ディレクトリの `commit` に記録します。ベースラインの成功と全件集計を確認し、`caught / (caught + missed + timeout)` が 90% 以上なら合格です。ビルド不能 (`unviable`) は分母から除外し、タイムアウトは検出成功に数えません。デモ Wasm インタープリターの結果は、本番用 Wasm ホストの証跡にはなりません。
+各実行の `outcomes.json` は `target/staffmatch-mutations/` 配下に保存します。クリーンな同一コミットで完走した場合は、その SHA を同じ実行ディレクトリの `commit` に記録します。ベースラインの成功、変異の重複がないこと、全件の結果と集計の一致を確認し、`caught / (caught + missed + timeout)` が丸めなしで 90% 以上なら合格です。ビルド不能 (`unviable`) は分母から除外し、タイムアウトは検出成功に数えません。G6 は両パッケージの同一候補の結果を必須にします。デモ Wasm インタープリターの結果は、本番用 Wasm ホストの証跡にはなりません。
 
 通常 CI の隔離 PostgreSQL 17 では、`db/tests/pgtap/` がテナントデータ面の26テーブルの RLS と、PII 開示 RPC の認可・監査・件数上限を検証します。開示には、共有 RLS テナントの有効な支店所属と提案に加え、対象・用途を限定した同意（オペレーター）または承認 ID と本人が一致する JIT 承認（支店長・コンプライアンス担当）が必要です。件数上限は `READ COMMITTED` で同一テナント・担当者の開示を直列化して判定します。
 

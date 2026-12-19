@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 206,
+  "theorems_count": 209,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -459,6 +459,21 @@
       "requires_source_check": "release-admission",
       "description": "The G3-4 observation policy requires the exact candidate and workload, a connected unpruned optimum and a valid nearest-rank p95 strictly below the scale target. G6 binds the same verifier to Lean cases; hardware provenance is separately attested.",
       "ci_gates": ["G0", "G3", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-36",
+      "name": "mutation_gate_requires_complete_same_candidate_evidence_and_ninety_percent_caught",
+      "lean_module": "StaffMatchingSpec.MutationGate",
+      "lean_theorem": "MutationGate.mutation_passes_iff",
+      "lean_definitions": ["MutationGate.mutationPasses", "MutationGate.viableMutants"],
+      "sub_theorems": [
+        "MutationGate.additional_timeouts_cannot_turn_failure_into_pass",
+        "MutationGate.unviable_does_not_change_mutation_gate"
+      ],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "G2-3 and G3-2 require a successful baseline, consistent distinct outcomes on the candidate, and at least 90% of viable mutants caught, with timeouts counted as not caught. Each required G6 package exercises the raw report acceptance policy against the oracle.",
+      "ci_gates": ["G0", "G2", "G3", "G6"]
     },
     {
       "id": "INV-AUDIT-21",

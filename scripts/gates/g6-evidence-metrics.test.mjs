@@ -103,6 +103,12 @@ test("G3-4 rejects stale SHA, a pruned workload, and incorrect or boundary p95",
   assert.throws(() => verifySolverBenchmark(report, commit), /p95 must be less than 1800000/);
 });
 
+test("G6 requires correctly scoped mutation reports for both packages", () => {
+  rejects((m) => { delete m.prerequisites.mutations.security; }, /mutations\.security/);
+  rejects((m) => { m.prerequisites.mutations.solver = m.prerequisites.mutations.security; }, /mutations\.solver/);
+  rejects((m) => { m.prerequisites.mutations.security.commit = "2".repeat(40); }, /mutations\.security/);
+});
+
 test("Wasm and Fabric prerequisites cannot pass with incomplete observations", () => {
   rejects((m) => { delete m.prerequisites.wasm.macos; }, /wasm\.macos/);
   rejects((m) => { m.prerequisites.wasm.linux.iterations -= 1; }, /linux\.iterations/);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
 
 const oracle = JSON.parse(readFileSync(0, "utf8"));
@@ -57,5 +58,20 @@ assert.equal(oracle.solver_benchmark?.commit, commit, "solver benchmark oracle c
 check("solver_benchmark", ({ report }) => validates((m) => {
   m.prerequisites.solver_benchmark = report;
 }), oracle.solver_benchmark.cases);
+for (const [name, packageName] of [
+  ["security", "staff-matching-security-guard"], ["solver", "staff-matching-solver"],
+]) {
+  check(`mutations.${name}`, ({
+    commit_matches, baseline_success, inventory_consistent, unique_mutants, caught, missed, timeout, unviable,
+  }) => validates((metrics) => {
+    const evidence = syntheticMutationEvidence(packageName, commit_matches ? commit : "2".repeat(40),
+      { caught, missed, timeout, unviable });
+    const report = evidence.outcomes;
+    if (!baseline_success) report.outcomes[0].summary = "Failure";
+    if (!inventory_consistent) report.caught++;
+    if (!unique_mutants) report.outcomes[2].scenario = report.outcomes[1].scenario;
+    metrics.prerequisites.mutations[name] = evidence;
+  }), oracle.mutations);
+}
 
 console.log(`[OK] G6 evidence conformance: ${count} Lean oracle cases against the release verifier.`);

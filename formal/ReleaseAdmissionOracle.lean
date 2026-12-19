@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MutationGateOracle
 import StaffMatchingSpec.ReleaseAdmission
 import SolverBenchmarkPolicyOracle
 
@@ -217,7 +218,7 @@ def json : Json :=
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
     ("wasm", toJson wasmCases), ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
-    ("solver_benchmark", SolverBenchmarkPolicyOracle.json)]
+    ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json)]
 
 def main : IO Unit :=
   IO.println json.compress
