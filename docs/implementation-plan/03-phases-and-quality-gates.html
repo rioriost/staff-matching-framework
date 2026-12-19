@@ -203,7 +203,7 @@
             <li><strong>G2-3 (セキュリティクレート高カバレッジ &amp; 変異テスト):</strong> <code>crates/security-guard</code> の <code>cargo-llvm-cov</code> が <strong>Line &ge; 95%, Branch &ge; 90%</strong>、かつ <code>cargo-mutants</code> の Mutation Score が <strong>&ge; 90%</strong> であること。</li>
             <li><strong>G2-4 (動的テナント追加・削除 E2E):</strong> <code>shared_rls</code> テナントと <code>deployment_stamp</code> テナントを各2社プロビジョニングし、分離動作確認後に削除して Azure 上の孤児リソースが <strong>0件</strong> であることを確認。</li>
           </ul>
-          <p><strong>G2-1 の検証範囲:</strong> Rust は PII ポリシー1,920件と開示上限72件を Lean オラクルと照合します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、共有 RLS の640件と開示上限72件を制限ロールで実行します。後者は承認済み3ロールについて、15分の履歴0・7・13・14・15・16件と24時間の履歴58〜61件を独立に組み合わせ、残数または <code>SQLSTATE 54000</code> と監査行の有無を検証します。24時間を過ぎた履歴は枠に加算されません。Stamp に切り替えると共有用の開示関数は拒否しますが、これは専用 Stamp の1,280件の SQL 照合を代替しません。5,000ベクタの基準も未達で、本番 PII 開示の検証ではありません。</p>
+          <p><strong>G2-1 の検証範囲:</strong> <code>lake exe oracle-gen --shared-pii</code> が生成する共有 RLS 5,440件を、Rust と隔離 PostgreSQL 17 の制限ロールで共通に照合します。2テナントの両方向、5ロール、同意・JIT、15分の履歴0〜16件と24時間の境界を組み合わせ、行の可視性、開示可否、15分の残数、監査行を検証します。既存の開示上限72件と Stamp に対する共有 RPC の拒否テストも継続します。5,000件を超えるのは共有 RLS の照合に限り、専用 Stamp、本番 PII 開示、実環境の HorizonDB の合格を示すものではありません。</p>
         </div>
       </section>
 

@@ -388,6 +388,29 @@ mod tests {
         expected_remaining_15m_quota: Option<u32>,
     }
 
+    #[derive(Debug, Deserialize)]
+    struct SharedPiiOracle {
+        schema_version: u32,
+        case_count: usize,
+        cases: Vec<SharedPiiVector>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct SharedPiiVector {
+        case_id: usize,
+        principal_tenant: u32,
+        resource_tenant: u32,
+        role: String,
+        consent: bool,
+        jit_ticket: bool,
+        used_15m: u32,
+        used_24h: u32,
+        expected_isolation_ok: bool,
+        // A denial must be explicit JSON null, not a missing expectation.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        expected_remaining_15m_quota: Option<u32>,
+    }
+
     fn load_lean_pii_oracle() -> LeanOracleFile {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
@@ -517,6 +540,74 @@ mod tests {
                 v.case_id
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires STAFFMATCH_SHARED_PII_ORACLE_PATH pointing to Lean --shared-pii output"]
+    fn lean4_shared_pii_policy_and_quota_match() {
+        let path = std::env::var_os("STAFFMATCH_SHARED_PII_ORACLE_PATH")
+            .expect("set STAFFMATCH_SHARED_PII_ORACLE_PATH to the generated oracle");
+        let raw = fs::read_to_string(path).expect("read generated shared PII oracle");
+        let oracle: SharedPiiOracle = serde_json::from_str(&raw).expect("valid shared PII oracle");
+        assert_eq!(oracle.schema_version, 1);
+        assert_eq!(oracle.cases.len(), oracle.case_count);
+        assert_eq!(oracle.case_count, 5_440);
+
+        let mode = IsolationMode::SharedPoolRls;
+        let mut inputs = HashSet::new();
+        for (index, v) in oracle.cases.iter().enumerate() {
+            let id = v.case_id;
+            assert_eq!(id, index + 1);
+            let role = AppRole::from_lean_str(&v.role).expect("valid shared PII role");
+            assert!(matches!(v.principal_tenant, 1 | 2), "case {id}");
+            assert!(matches!(v.resource_tenant, 1 | 2), "case {id}");
+            assert!(v.used_15m <= 16, "case {id}");
+            assert!([v.used_15m, 59, 60, 61].contains(&v.used_24h), "case {id}");
+            assert!(
+                inputs.insert((
+                    v.principal_tenant,
+                    v.resource_tenant,
+                    role.to_lean_str(),
+                    v.consent,
+                    v.jit_ticket,
+                    v.used_15m,
+                    v.used_24h,
+                )),
+                "duplicate shared PII input in case {id}"
+            );
+
+            let ctx = LeanPrincipalContext {
+                tenant_id: v.principal_tenant,
+                stamp_id: 10,
+                role,
+                has_candidate_consent: v.consent,
+                has_valid_jit_ticket: v.jit_ticket,
+                remaining_velocity_tokens: 15_u32.saturating_sub(v.used_15m),
+            };
+            let res = LeanStaffResource {
+                resource_tenant_id: v.resource_tenant,
+                resource_stamp_id: 10,
+                staff_id: 5001,
+            };
+            assert_eq!(
+                check_tenant_isolation_lean(mode, &ctx, &res),
+                v.expected_isolation_ok,
+                "shared isolation case {id}"
+            );
+            let remaining = if can_reveal_pii_lean(mode, &ctx, &res) {
+                pii_reveal_quota_after(v.used_15m, v.used_24h)
+            } else {
+                None
+            };
+            assert_eq!(
+                remaining, v.expected_remaining_15m_quota,
+                "shared PII reveal and quota case {id}"
+            );
+        }
+        println!(
+            "Verified {} shared PII cases against Lean",
+            oracle.case_count
+        );
     }
 
     fn operator_contact_context() -> AccessContext {

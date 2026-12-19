@@ -73,6 +73,17 @@ jobs:
         shell: bash
         run: |
           lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -
+      - name: Generate the joint shared-RLS PII oracle
+        working-directory: formal
+        run: |
+          mkdir -p ../target/shared-pii-oracle
+          lake exe oracle-gen --shared-pii > ../target/shared-pii-oracle/oracle.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shared-pii-oracle-${{ github.sha }}
+          path: target/shared-pii-oracle/oracle.json
+          if-no-files-found: error
+          overwrite: true
 
   # ===========================================================================
   # Stage 1 (PR Gate): Empirical PostgreSQL 17 RLS, Pool & PII Vault Tests
@@ -80,6 +91,7 @@ jobs:
   postgres-rls-and-pii-tests:
     name: "G1: PostgreSQL 17 Empirical FORCE RLS, Pool & PII Vault Tests"
     runs-on: ubuntu-latest
+    needs: lean4-formal-proofs
     services:
       postgres:
         image: postgres:17
@@ -126,8 +138,24 @@ jobs:
           prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -f" db/tests/pgtap/*.sql
       - name: Verify PII quota serialization across independent database sessions
         run: psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pii_reveal_concurrency.sql
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shared-pii-oracle-${{ github.sha }}
+          path: target/shared-pii-oracle
+      - name: Compare the restricted PostgreSQL shared-RLS reveal against Lean
+        run: |
+          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_pii_cases_file=target/shared-pii-oracle/oracle.json -f" \
+            db/tests/pgtap/joint/pii_oracle.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Compare the Rust shared-RLS policy and quota against Lean
+        shell: bash
+        run: |
+          export STAFFMATCH_SHARED_PII_ORACLE_PATH="$PWD/target/shared-pii-oracle/oracle.json"
+          test_name=tests::lean4_shared_pii_policy_and_quota_match
+          cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --list \
+            | grep -Fx "$test_name: test"
+          cargo test --locked -p staff-matching-security-guard --lib "$test_name" -- --ignored --exact --nocapture
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

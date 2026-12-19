@@ -317,12 +317,38 @@ def run (count : Nat) : IO Unit := do
 
 end BoundaryOracle
 
+open Lean in
+private def sharedPiiOracle : Json := Id.run do
+  let mut cases := #[]
+  let mode := IsolationMode.SharedPoolRls
+  for principalTenant in [1, 2] do
+    for resourceTenant in [1, 2] do
+      let resource : StaffResource := ⟨resourceTenant, 10, 5001⟩
+      for role in [TenantRole.Operator, .BranchManager, .ComplianceOfficer, .SecurityAdmin, .Viewer] do
+        for consent in [false, true] do
+          for jit in [false, true] do
+            for used15m in [:17] do
+              for used24h in [used15m, 59, 60, 61] do
+                let ctx : PrincipalContext := ⟨principalTenant, 10, role, consent, jit, 15 - used15m⟩
+                let remaining := if canRevealPii mode ctx resource then
+                  piiRevealQuotaAfter used15m used24h else none
+                cases := cases.push (Json.mkObj [
+                  ("case_id", toJson (cases.size + 1)),
+                  ("principal_tenant", toJson principalTenant), ("resource_tenant", toJson resourceTenant),
+                  ("role", toJson (roleToString role)), ("consent", toJson consent), ("jit_ticket", toJson jit),
+                  ("used_15m", toJson used15m), ("used_24h", toJson used24h),
+                  ("expected_isolation_ok", toJson (checkTenantIsolation mode ctx resource)),
+                  ("expected_remaining_15m_quota", toJson remaining)])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
 def main (args : List String) : IO Unit := do
   match args with
   | [] => legacyMain false
   | ["--stdout"] => legacyMain true
+  | ["--shared-pii"] => IO.println sharedPiiOracle.compress
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii]")

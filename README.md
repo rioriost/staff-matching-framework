@@ -347,7 +347,21 @@ bash scripts/gates/rust-mutations.sh solver
 
 `db/tests/pii_reveal_concurrency.sql` は残り1件に対する二つの開示要求を実際の別セッションで競合させます。後続の要求が先行トランザクションを待ち、先行がコミットすれば拒否され、ロールバックすれば成功することを、監査行の件数と合わせて確認します。`dblink` とコミット済みの合成データを使用するため、通常 CI と同様に使い捨ての PostgreSQL に限って実行します。
 
-Rust は Lean 4 の PII ポリシー1,920件と、15分・24時間の両枠を扱う開示上限72件を照合します。隔離 PostgreSQL 17 の制限ロールでは、共有 RLS の640件で行可視性と開示可否を確認し、開示上限72件では、承認済みの3ロールについて15分枠と24時間枠の境界、開示後の15分残数、上限到達時の SQLSTATE `54000`、監査行の有無を確認します。Stamp に切り替えた場合に、共有 RLS 用の開示関数が監査行を作らず拒否することも検証します。専用 Stamp での1,280件の SQL 照合と G2-1 の5,000ベクタ基準は未達で、本番開示も無効のままです。
+通常 CI は `lake exe oracle-gen --shared-pii` で生成する共有 RLS 専用の5,440件を、同じデータで Rust と隔離 PostgreSQL 17 の制限ロールに照合します。2テナントの両方向、5ロール、同意と JIT の有無、15分・24時間の履歴件数を組み合わせ、行の可視性、開示可否、開示後の15分残数、監査行を検証します。既存の単独オラクルと、共有用の開示関数が Stamp で監査行を作らず拒否する検証も維持します。
+
+共有 RLS のローカル照合は G2-1 の件数を満たしますが、実環境の HorizonDB と専用 Stamp の SQL 照合は未検証です。本番開示も無効のままです。
+
+ローカルで再現する場合は、マイグレーション・シード・pgTAP を適用した使い捨て PostgreSQL 17 を `PGHOST`、`PGUSER`、`PGDATABASE` などで指定して実行します。
+
+```bash
+mkdir -p target
+(cd formal && lake exe oracle-gen --shared-pii) > target/shared-pii-oracle.json
+STAFFMATCH_SHARED_PII_ORACLE_PATH="$PWD/target/shared-pii-oracle.json" \
+  cargo test --locked -p staff-matching-security-guard --lib \
+  tests::lean4_shared_pii_policy_and_quota_match -- --ignored --exact --nocapture
+prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_pii_cases_file=target/shared-pii-oracle.json -f' \
+  db/tests/pgtap/joint/pii_oracle.sql
+```
 
 派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。Rust と隔離 PostgreSQL 17 の制限ロールは、有期92件と無期29件の計121件を照合します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。記録の自動登録・移行は行わず、G3-1 全体の合格を示すものではありません。
 
