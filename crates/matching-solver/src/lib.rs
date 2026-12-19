@@ -2835,6 +2835,58 @@ mod tests {
     }
 
     #[test]
+    fn certified_component_partition_rejects_independent_metadata_errors() {
+        const STAFF_COUNT: usize = 2;
+        const JOB_CAPS: [usize; 2] = [1, 2];
+        let scores = [100, 200];
+        let required = HashMap::from([((0, 0), scores[0]), ((1, 1), scores[1])]);
+        let components = [0, 1].map(|id| ConnectedSubproblem {
+            component_id: id,
+            global_staff_indices: vec![id],
+            global_job_indices: vec![id],
+            local_job_caps: vec![JOB_CAPS[id]],
+            local_edges: vec![(0, 0, -scores[id])],
+        });
+        assert_eq!(
+            verify_component_partition(STAFF_COUNT, &JOB_CAPS, required.clone(), &components),
+            Ok(())
+        );
+
+        // Keep every required edge intact so edge validation cannot mask metadata errors.
+        let cases: [(&str, fn(&mut ConnectedSubproblem)); 8] = [
+            ("nonconsecutive component ID", |sub| sub.component_id = 2),
+            ("missing local capacity", |sub| sub.local_job_caps.clear()),
+            ("extra local capacity", |sub| sub.local_job_caps.push(1)),
+            ("out-of-range global staff", |sub| {
+                sub.global_staff_indices.push(STAFF_COUNT);
+            }),
+            ("repeated global staff", |sub| {
+                sub.global_staff_indices.push(0);
+            }),
+            ("out-of-range global job", |sub| {
+                sub.global_job_indices.push(JOB_CAPS.len());
+                sub.local_job_caps.push(JOB_CAPS[0]);
+            }),
+            ("repeated global job", |sub| {
+                sub.global_job_indices.push(0);
+                sub.local_job_caps.push(JOB_CAPS[0]);
+            }),
+            ("mismatched local capacity", |sub| {
+                sub.local_job_caps[0] = JOB_CAPS[0];
+            }),
+        ];
+        for (case, mutate) in cases {
+            let mut components = components.clone();
+            mutate(&mut components[1]);
+            assert_eq!(
+                verify_component_partition(STAFF_COUNT, &JOB_CAPS, required.clone(), &components),
+                Err(AllocationError::InvalidComponent),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn certified_component_partition_rejects_missing_or_aliased_edges() {
         let edges = [
             BipartiteCandidateEdge {

@@ -372,6 +372,15 @@ mod tests {
         }
     }
 
+    fn example_certificate() -> Certificate {
+        Certificate {
+            value: 2,
+            flow: vec![1, 1, 0, 1, 1, 0, 1, 1],
+            source_side: vec![true, false, false, false, false, false],
+            potential: vec![0, 500, 0, 11_000, 11_300, 11_300],
+        }
+    }
+
     #[test]
     fn certificate_rejects_feasible_nonoptimal_and_mismatched_original_arcs() {
         let mut input = example();
@@ -428,6 +437,118 @@ mod tests {
         assert_eq!(
             try_solve_via_min_cost_max_flow(&input),
             Err(ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn certificate_rejects_extra_entries_in_each_witness_vector() {
+        let input = example();
+        let graph = ComponentGraph::new(&input).unwrap();
+        let mut witness = example_certificate();
+
+        witness.flow.push(0);
+        assert_eq!(graph.certify(&witness), Err(InvalidCertificate), "flow");
+        witness.flow.pop();
+
+        witness.source_side.push(false);
+        assert_eq!(graph.certify(&witness), Err(InvalidCertificate), "cut");
+        witness.source_side.pop();
+
+        witness.potential.push(0);
+        assert_eq!(
+            graph.certify(&witness),
+            Err(InvalidCertificate),
+            "potential"
+        );
+    }
+
+    #[test]
+    fn certificate_requires_cut_terminals_and_saturated_outgoing_arcs() {
+        let input = example();
+        let graph = ComponentGraph::new(&input).unwrap();
+        let mut witness = example_certificate();
+
+        witness.source_side[0] = false;
+        assert_eq!(
+            graph.certify(&witness),
+            Err(InvalidCertificate),
+            "no source"
+        );
+
+        witness.source_side[0] = true;
+        witness.source_side[1] = true;
+        assert_eq!(
+            graph.certify(&witness),
+            Err(InvalidCertificate),
+            "unused candidate crosses the cut"
+        );
+
+        witness.source_side.fill(true);
+        witness.source_side[graph.sink] = false;
+        assert_eq!(
+            graph.certify(&witness),
+            Ok((vec![(17, 8, 9200), (3, 81, 9000)], 18_200))
+        );
+        witness.source_side[graph.sink] = true;
+        assert_eq!(
+            graph.certify(&witness),
+            Err(InvalidCertificate),
+            "sink included"
+        );
+    }
+
+    #[test]
+    fn certificate_rejects_nonconservation_with_matching_terminal_balances() {
+        let input = example();
+        let graph = ComponentGraph::new(&input).unwrap();
+        let mut witness = example_certificate();
+
+        // Send staff 0 to job 0 instead of job 1 without changing the jobs' outflow.
+        witness.flow[2] = 1;
+        witness.flow[3] = 0;
+        assert_eq!(graph.certify(&witness), Err(InvalidCertificate));
+    }
+
+    #[test]
+    fn certificate_requires_nonnegative_residual_cost_in_both_directions() {
+        let input = example();
+        let graph = ComponentGraph::new(&input).unwrap();
+        assert_eq!(
+            graph.certify(&example_certificate()),
+            Ok((vec![(17, 8, 9200), (3, 81, 9000)], 18_200))
+        );
+
+        for (job, delta, direction) in [(0, 1, "forward"), (1, -1, "reverse")] {
+            let mut witness = example_certificate();
+            witness.potential[graph.job_offset + job] += delta;
+            assert_eq!(
+                graph.certify(&witness),
+                Err(InvalidCertificate),
+                "{direction}"
+            );
+        }
+    }
+
+    #[test]
+    fn certificate_ignores_reduced_cost_on_zero_capacity_arc() {
+        let input = ConnectedSubproblem {
+            component_id: 0,
+            global_staff_indices: vec![17],
+            global_job_indices: vec![81, 8],
+            local_job_caps: vec![1, 0],
+            local_edges: vec![(0, 0, -19_999), (0, 1, -20_000)],
+        };
+        let graph = ComponentGraph::new(&input).unwrap();
+        let witness = Certificate {
+            value: 1,
+            flow: vec![1, 1, 0, 1, 0],
+            source_side: vec![true, false, false, false, false],
+            // Only the disabled job-to-sink arc would overflow.
+            potential: vec![0, 0, 1, i128::MIN + 1, 2],
+        };
+        assert_eq!(
+            graph.certify(&witness),
+            Ok((vec![(17, 81, 19_999)], 19_999))
         );
     }
 
