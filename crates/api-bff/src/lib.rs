@@ -2236,6 +2236,7 @@ mod tests {
     #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
     async fn production_reads_and_allocates_via_tls_and_rls() {
         const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
+        const ALLOWED_STAFF: &str = "aaaaaaaa-0001-0001-0001-000000000001";
         const PROHIBITED_JOB: &str = "cccccccc-0001-0001-0001-000000000003";
         let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
         let token = production_fixture_token(FIXTURE_OPERATOR);
@@ -2258,10 +2259,28 @@ mod tests {
         let status = ready.status();
         let body = to_bytes(ready.into_body(), 65536).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        let allowed = send(&format!("/api/v1/jobs/{ALLOWED_JOB}"), None)
+        let ready: RepositoryReadiness = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ready.execution_mode, ExecutionMode::Production);
+        assert!(ready.ready && ready.db_connected && ready.schemas_verified);
+        assert!(!ready.demo_fallback_active);
+
+        let fixture_job = format!("/api/v1/jobs/{ALLOWED_JOB}?tenant_id={FIXTURE_TENANT}");
+        let unauthenticated = app
+            .clone()
+            .oneshot(
+                Request::get(fixture_job.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let allowed = send(&fixture_job, None).await.unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
+        let body = to_bytes(allowed.into_body(), 65536).await.unwrap();
+        let allowed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(allowed["job"]["tenant_id"], FIXTURE_TENANT);
+        assert_eq!(allowed["job"]["job_id"], ALLOWED_JOB);
         let denied = send("/api/v1/jobs/cccccccc-0001-0001-0001-000000000002", None)
             .await
             .unwrap();
@@ -2291,6 +2310,30 @@ mod tests {
         let assignments = result["result"]["assignments"].as_array().unwrap();
         assert_eq!(assignments.len(), 1);
         assert_eq!(assignments[0]["job_id"], ALLOWED_JOB);
+
+        let delta = send(
+            "/api/v1/matching/global-mcmf",
+            Some(&format!(
+                r#"{{"tenant_id":"{FIXTURE_TENANT}","delta_job_id":"{ALLOWED_JOB}"}}"#
+            )),
+        )
+        .await
+        .unwrap();
+        let status = delta.status();
+        let body = to_bytes(delta.into_body(), 65536).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let delta: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(delta["tenant_id"], FIXTURE_TENANT);
+        assert_eq!(delta["result"]["tenant_id"], FIXTURE_TENANT);
+        assert_eq!(
+            delta["result"]["optimality_scope"],
+            "all_eligible_candidates"
+        );
+        assert_eq!(
+            delta["result"]["assignments"].as_array().unwrap(),
+            assignments
+        );
+        assert_eq!(delta["result"]["assignments"][0]["staff_id"], ALLOWED_STAFF);
 
         let delta = send(
             "/api/v1/matching/global-mcmf",
