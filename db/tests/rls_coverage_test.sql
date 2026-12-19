@@ -140,6 +140,9 @@ WITH updated AS (
     RETURNING 1
 )
 SELECT pg_temp.is((SELECT count(*) FROM updated), 1::bigint, 'Tenant B can update its order fixture');
+DELETE FROM matching_core.match_proposals
+ WHERE tenant_id = '22222222-2222-2222-2222-222222222222'
+   AND order_id = '30000000-0000-0000-0000-000000003001';
 WITH deleted AS (
     DELETE FROM matching_core.job_orders
      WHERE tenant_id = '22222222-2222-2222-2222-222222222222' AND order_id = '30000000-0000-0000-0000-000000003001'

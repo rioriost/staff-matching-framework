@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`018`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`019`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -232,7 +232,7 @@ export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
 export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜018)
+# 1. DDL マイグレーション (001〜019)
 for f in db/migrations/*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
@@ -386,6 +386,8 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_short_dispatch_file=target/
 学習更新は、単一軸の12件と G0-3 の7,979件に加え、肯定と懸念が混在する複数軸の6,480件を通常 CI で Lean・Rust・隔離 PostgreSQL 17 の制限ロールに照合します。重みの上下限、奇数ステップの切り捨て、副次軸の最低ステップ、同点・逆方向を含め、提案と適用後の重み・正規化スコアを区別して確認します。
 
 デモでは、その候補と求人のスコアが承認で上がる、要調整・見送りで下がる場合だけ、全軸の変更案をまとめて適用します。逆方向や同点なら重みを据え置き、所見とペア別の補正は反映します。`018` の SQL 関数は主軸と抽出済みの評価信号を受け取る計算のみで、自由記述の解析・保存は行わず、本番ロールにも実行権限を付与しません。本番での学習更新、別の候補や求人の順位、全評価での厳密なスコア変化は検証範囲外です。G3-1 全体の合格ではありません。
+
+移行 `019` は、保存済み提案の求人・スタッフが同じテナントに実在することを外部キーで保証します。既存の不整合は移行時にエラーになり、自動で修正・削除しません。参照中の求人・スタッフの個別削除は拒否され、テナント全体の削除は従来どおり提案にも連鎖します。支店の権限判定や本番での評価保存・重み更新は追加しません。
 
 ```bash
 mkdir -p target

@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(412);
+SELECT plan(418);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -219,9 +219,38 @@ SELECT is_empty('SELECT 1 FROM public.staff_pii_vault', 'Viewer cannot read lega
 SELECT is_empty('SELECT 1 FROM pii_vault.staff_pii_identities', 'Viewer cannot read PII identities');
 
 SET LOCAL app."current_role" = 'Operator';
+SELECT throws_ok(
+    format('INSERT INTO matching_core.match_proposals (tenant_id, order_id, staff_id, base_score_bp, final_score_bp)
+            VALUES (%L, %L, %L, 8000, 8500)', :'tenant_a', refs.order_id, refs.staff_id),
+    '23503', NULL, refs.description
+)
+FROM (VALUES
+    (:'tenant_b', :'tenant_a', 'An own-tenant proposal cannot reference another tenant''s order'),
+    (:'tenant_a', :'tenant_b', 'An own-tenant proposal cannot reference another tenant''s staff')
+) AS refs(order_id, staff_id, description);
+SELECT throws_ok(
+    format('UPDATE matching_core.match_proposals SET staff_id = %L WHERE tenant_id = %L', :'tenant_b', :'tenant_a'),
+    '23503', NULL, 'A proposal update cannot move its staff reference outside the tenant'
+);
+SELECT throws_ok(
+    format('DELETE FROM matching_core.job_orders WHERE tenant_id = %L AND order_id = %L', :'tenant_a', :'tenant_a'),
+    '23503', NULL, 'Removing a referenced order cannot orphan or silently delete a proposal'
+);
+SELECT throws_ok(
+    format('DELETE FROM matching_core.staff_profiles WHERE tenant_id = %L AND staff_id = %L', :'tenant_a', :'tenant_a'),
+    '23503', NULL, 'Removing a referenced staff profile cannot orphan or silently delete a proposal'
+);
+
 SELECT is(pg_temp.affected_rows(format('DELETE FROM %s WHERE tenant_id = $1', relation), :'tenant_a'),
           1::bigint, relation || ': tenant A can delete its own row')
 FROM rls_tests ORDER BY sequence DESC;
+
+RESET ROLE;
+DELETE FROM saas_control.tenants WHERE tenant_id = :'tenant_b';
+SELECT is_empty(
+    format('SELECT 1 FROM matching_core.match_proposals WHERE tenant_id = %L', :'tenant_b'),
+    'Tenant deletion still cascades to its proposals'
+);
 
 SELECT * FROM finish();
 ROLLBACK;
