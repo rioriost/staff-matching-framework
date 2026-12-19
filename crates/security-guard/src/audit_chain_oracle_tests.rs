@@ -19,6 +19,8 @@ struct AppendStep {
     sequence: u64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     previous_source: Option<usize>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    previous_hash_source: Option<usize>,
     snapshots: Vec<Snapshot>,
 }
 
@@ -110,7 +112,7 @@ fn lean4_audit_chain_matches_demo_ledger() {
     let oracle: Oracle =
         serde_json::from_slice(&fs::read(path).expect("read generated Lean audit oracle"))
             .expect("valid typed Lean audit oracle");
-    assert_eq!(oracle.schema_version, 1);
+    assert_eq!(oracle.schema_version, 2);
     assert_eq!(oracle.case_count, 70);
     assert_eq!(
         oracle.case_count,
@@ -142,9 +144,10 @@ fn lean4_audit_chain_matches_demo_ledger() {
         );
         assert_eq!(record.tenant_id, step.tenant, "append {source}");
         assert_eq!(record.seq, step.sequence, "append {source}");
+        assert_eq!(step.previous_hash_source, step.previous_source);
         assert_eq!(
             record.prev_hash,
-            reference_hash(&oracle.genesis, &appended, step.previous_source),
+            reference_hash(&oracle.genesis, &appended, step.previous_hash_source),
             "append {source}"
         );
         assert!(

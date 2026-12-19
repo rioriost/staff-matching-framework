@@ -98,7 +98,7 @@ private def verificationCases (ledger : Ledger Nat) : List Json := Id.run do
 def json : Json :=
   let (steps, ledger) := appendSteps
   let cases := verificationCases ledger
-  Json.mkObj [("schema_version", toJson (1 : Nat)), ("genesis", toJson genesis),
+  Json.mkObj [("schema_version", toJson (2 : Nat)), ("genesis", toJson genesis),
     ("case_count", toJson (steps.length + cases.length)), ("append_steps", toJson steps),
     ("verification_cases", toJson cases)]
 

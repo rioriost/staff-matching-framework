@@ -12,7 +12,7 @@ SELECT plan(46);
 
 CREATE TEMP TABLE audit_manifest AS SELECT :'audit_chain_oracle'::jsonb AS doc;
 \unset audit_chain_oracle
-SELECT ok(doc -> 'schema_version' = '1'::jsonb
+SELECT ok(doc -> 'schema_version' = '2'::jsonb
           AND jsonb_array_length(doc -> 'append_steps') = 6
           AND NOT EXISTS (
               SELECT 1 FROM jsonb_array_elements(doc -> 'append_steps') AS append(step)
