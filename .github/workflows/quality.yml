@@ -50,7 +50,7 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Audit Lean theorems, oracle sync and required implementation bindings
+      - name: Require proofs for every Lean model definition and check oracle sync
         run: |
           node --test scripts/gates/test-lean-coverage.mjs
           bash scripts/gates/verify-gate.sh G0
@@ -125,8 +125,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify every registered Lean implementation suite against Rust and PostgreSQL
+        timeout-minutes: 20
         run: node scripts/gates/verify-lean-coverage.mjs implementation target/differential-oracles
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
+        timeout-minutes: 15
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -188,6 +190,7 @@ jobs:
     needs: [lean4-formal-proofs, postgres-rls-and-pii-tests]
     if: ${{ always() }}
     steps:
+      - uses: actions/checkout@v4
       - name: Require proof audit and implementation evidence on this revision
         env:
           PROOF_RESULT: ${{ needs.lean4-formal-proofs.result }}
@@ -198,6 +201,13 @@ jobs:
             exit 1
           fi
           echo "Lean proof audit and implementation coverage passed for $GITHUB_SHA"
+      - name: Report Lean-eligible scope and require full coverage for release tags
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            node scripts/gates/verify-lean-coverage.mjs scope --require-full
+          else
+            node scripts/gates/verify-lean-coverage.mjs scope
+          fi
 
   # ===========================================================================
   # Stage 1 (PR Gate): UI Contract & Static Fabric Config

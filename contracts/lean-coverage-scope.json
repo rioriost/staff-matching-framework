@@ -1,0 +1,33 @@
+{
+  "policies": [
+    { "id": "tenant-scope", "behavior": "Tenant identity and logical Stamp identity must match", "sources": ["crates/security-guard/src/lib.rs", "db/tests/rls_coverage_test.sql"], "invariant": "INV-TENANT-01" },
+    { "id": "stamp-generation", "behavior": "A stale routing generation must not read or write after a Stamp cutover", "sources": ["docs/architecture/02-tenancy-security-and-lean4.html"], "invariant": null },
+    { "id": "runtime-membership", "behavior": "Production admits only active matching tenant memberships, shared-RLS placement and authorized branches", "sources": ["crates/api-bff/src/production.rs"], "invariant": null },
+    { "id": "signed-principal-scope", "behavior": "Only a verified production principal with matching request scope is accepted", "sources": ["crates/api-bff/src/auth.rs"], "invariant": "INV-AUTH-07" },
+    { "id": "token-claim-policy", "behavior": "Required, canonical and applicable claims and token lifetimes are enforced after signature verification", "sources": ["crates/api-bff/src/auth.rs"], "invariant": null },
+    { "id": "pii-disclosure-and-quota", "behavior": "The modeled role, consent or JIT decision and rolling quota boundaries control unmasking", "sources": ["crates/security-guard/src/lib.rs", "db/migrations/012_pii_reveal_authorizations.sql"], "invariant": "INV-PII-02" },
+    { "id": "pii-purpose-and-proposal-binding", "behavior": "Production unmasking binds actor, target, branch, approved purpose and proposal", "sources": ["db/migrations/012_pii_reveal_authorizations.sql"], "invariant": null },
+    { "id": "demo-pii-classes", "behavior": "Demo access follows the actual class, role, JIT and velocity decision table", "sources": ["crates/security-guard/src/lib.rs"], "invariant": null },
+    { "id": "audit-chain-structure", "behavior": "Recorded disclosure entries preserve sequence and predecessor linkage", "sources": ["crates/security-guard/src/lib.rs", "db/migrations/012_pii_reveal_authorizations.sql"], "invariant": null },
+    { "id": "dispatch-dates-wage-and-rest", "behavior": "Conflict dates, minimum wage, rest time and short-term exemption rules gate dispatch edges", "sources": ["crates/matching-solver/src/lib.rs", "db/migrations/010_dispatch_occupation_gate.sql"], "invariant": "INV-LABOR-03" },
+    { "id": "demo-agreement-limits", "behavior": "Demo placement combines agreement hour and day limits, dispatch permission, tenure and former-employer exclusion", "sources": ["crates/matching-solver/src/lib.rs"], "invariant": "INV-LABOR-10" },
+    { "id": "remaining-candidate-eligibility", "behavior": "Job state, slots, regional wage availability and qualification checks gate the actual candidate", "sources": ["crates/matching-solver/src/lib.rs", "db/migrations/010_dispatch_occupation_gate.sql"], "invariant": null },
+    { "id": "matching-feature-score", "behavior": "Feature normalization, aggregation and boundary handling obey the matching score contract", "sources": ["crates/matching-solver/src/lib.rs"], "invariant": null },
+    { "id": "feedback-weight-application", "behavior": "Weight proposals respect bounds and only commit on strict normalized movement in the verdict direction", "sources": ["crates/feedback-learning/src/lib.rs", "db/migrations/018_feedback_batch.sql"], "invariant": "INV-LEARN-04" },
+    { "id": "feedback-note-resolution", "behavior": "Note masking and deterministic intent resolution produce the allowed structured signals", "sources": ["crates/feedback-learning/src/lib.rs"], "invariant": null },
+    { "id": "wasm-score-clamp", "behavior": "Clamp preserves in-range scores and saturates at the correct signed boundary", "sources": ["crates/wasm-plugins/src/lib.rs"], "invariant": "INV-WASM-05" },
+    { "id": "wasm-host-admission", "behavior": "Admission and failure policies reject forbidden imports and enforce declared resource and output limits", "sources": ["crates/wasm-plugin-host/src/lib.rs", "contracts/plugin-abi.wit"], "invariant": null },
+    { "id": "allocation-constraints-and-reference", "behavior": "No double booking or excess headcount, with exact cardinality and utility against the bounded reference", "sources": ["crates/matching-solver/src/lib.rs"], "invariant": "INV-SOLVER-06" },
+    { "id": "allocation-kernel-correctness", "behavior": "The production residual-graph algorithm realizes the lexicographic optimum for its general supported input domain", "sources": ["crates/matching-solver/src/lib.rs"], "invariant": null },
+    { "id": "ai-runtime-grants", "behavior": "The production runtime cannot write AI sources or staging or call approval", "sources": ["crates/api-bff/src/horizondb_repo.rs", "db/grants/production_runtime.sql"], "invariant": "INV-AI-08" },
+    { "id": "ai-review-snapshot", "behavior": "Only an eligible current exact review can mark and publish an artifact", "sources": ["db/migrations/025_serialize_ai_review_with_source.sql", "db/migrations/009_ai_publication_gate.sql"], "invariant": "INV-AI-09" },
+    { "id": "durable-publication-transitions", "behavior": "Staging, approval, publication and source edits preserve revision and visibility invariants across transitions", "sources": ["spec/tla/DurableMatchingWorkflow.tla"], "invariant": null },
+    { "id": "tenant-governance-tag-policy", "behavior": "Required governance tags cannot be omitted or changed by tenant provisioning", "sources": ["crates/domain/src/lib.rs", "infra/main.bicep"], "invariant": null },
+    { "id": "analytics-small-cohort-policy", "behavior": "A small or out-of-scope cohort must not disclose protected aggregate details", "sources": ["fabric/copilot-iq/copilot-grounding.json", "docs/implementation-plan/03-phases-and-quality-gates.html"], "invariant": null }
+  ],
+  "outside_lean_scope": [
+    { "area": "External execution", "reason": "Actual PostgreSQL and Wasmtime engine behavior, cryptographic primitives, OS scheduling, networking and TLS require implementation and environment checks; their project-specific decision rules remain in scope." },
+    { "area": "Cloud operation", "reason": "Physical Stamp isolation, live migrations, PITR, deployed Fabric/HorizonDB, performance, fuzzing and memory leak results require empirical evidence independent of proofs of their logical policies." },
+    { "area": "Presentation and plumbing", "reason": "Rendering, accessibility, transport, serialization and infrastructure wiring are tested in their native environments; any access, scoring or state decisions they implement stay in scope." }
+  ]
+}

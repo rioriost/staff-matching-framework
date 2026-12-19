@@ -1,17 +1,64 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { requirePostgresPlan, requireRustPasses, validateCoverage } from "./verify-lean-coverage.mjs";
+import { fileURLToPath } from "node:url";
+import { measureScope, readAudit, requireFullScope, requirePostgresPlan, requireRustPasses, validateCoverage } from "./verify-lean-coverage.mjs";
 
 const loadRegistry = () => JSON.parse(readFileSync(new URL("../../contracts/invariants.json", import.meta.url)));
+const loadScope = () => JSON.parse(readFileSync(new URL("../../contracts/lean-coverage-scope.json", import.meta.url)));
+const auditFor = (registry) => ({
+  theorems: new Map(registry.invariants.flatMap((entry) =>
+    [entry.lean_theorem, ...entry.sub_theorems].map((theorem) => [theorem, {
+      module: entry.lean_module, uses: new Set(entry.lean_definitions),
+    }]))),
+  definitions: new Map(registry.invariants.flatMap((entry) =>
+    entry.lean_definitions.map((definition) => [definition, entry.lean_module]))),
+});
 
 test("a kernel theorem missing from the registry fails coverage", () => {
   const registry = loadRegistry();
-  const audited = new Map(registry.invariants.flatMap((entry) =>
-    [entry.lean_theorem, ...entry.sub_theorems].map((theorem) => [theorem, entry.lean_module])));
+  const audited = auditFor(registry);
   validateCoverage(registry, audited);
-  audited.set("unmapped_release_theorem", "StaffMatchingSpec.TenancyAndPii");
+  audited.theorems.set("unmapped_release_theorem", { module: "StaffMatchingSpec.TenancyAndPii", uses: new Set() });
   assert.throws(() => validateCoverage(registry, audited), /Unmapped Lean theorem/);
+});
+
+test("new policies fail unless registered with a proposition about the policy in that invariant", () => {
+  const registry = loadRegistry();
+  const audited = auditFor(registry);
+  const invariant = registry.invariants[0];
+  audited.definitions.set("newPolicy", invariant.lean_module);
+  assert.throws(() => validateCoverage(registry, audited), /Unmapped Lean policy definition.*newPolicy/);
+  invariant.lean_definitions.push("newPolicy");
+  audited.theorems.get(registry.invariants[1].lean_theorem).uses.add("newPolicy");
+  assert.throws(() => validateCoverage(registry, audited), /no registered theorem states a property of newPolicy/);
+  audited.theorems.get(invariant.lean_theorem).uses.add("newPolicy");
+  validateCoverage(registry, audited);
+});
+
+test("Lean source modules omitted from the imported proof audit fail coverage", () => {
+  const modules = new Set(["StaffMatchingSpec", "StaffMatchingSpec.NewPolicy"]);
+  const audit = "MODULE StaffMatchingSpec\nDEFINITION StaffMatchingSpec.NewPolicy newPolicy";
+  assert.throws(() => readAudit(audit, modules), /specification module is not imported: StaffMatchingSpec.NewPolicy/);
+  const audited = readAudit(`${audit}\nMODULE StaffMatchingSpec.NewPolicy`, modules);
+  assert.equal(audited.definitions.get("newPolicy"), "StaffMatchingSpec.NewPolicy");
+});
+
+test("running the gate from a symlink cannot silently skip validation", () => {
+  const temp = mkdtempSync(join(tmpdir(), "staffmatch-proof-test-"));
+  const entry = join(temp, "verify.mjs");
+  try {
+    symlinkSync(fileURLToPath(new URL("./verify-lean-coverage.mjs", import.meta.url)), entry);
+    const result = spawnSync(process.execPath, [entry, "invalid-mode"], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Usage: verify-lean-coverage\.mjs/);
+  } finally {
+    rmSync(entry, { force: true });
+    rmdirSync(temp);
+  }
 });
 
 test("required PostgreSQL and TLS coverage cannot silently disappear", () => {
@@ -22,6 +69,39 @@ test("required PostgreSQL and TLS coverage cannot silently disappear", () => {
   const withoutTls = loadRegistry();
   delete withoutTls.proof_suites["production-tls"].tls;
   assert.throws(() => validateCoverage(withoutTls), /missing TLS implementation check/);
+});
+
+test("SQL-only policies need an executable check without a made-up Rust binding", () => {
+  const registry = loadRegistry();
+  validateCoverage(registry);
+  delete registry.invariants.find(({ id }) => id === "INV-AI-09").requires_postgres;
+  delete registry.proof_suites["ai-review"].postgres;
+  assert.throws(() => validateCoverage(registry), /ai-review: no Rust or PostgreSQL implementation check/);
+});
+
+test("an eligible but unmodeled behavior stays in the release denominator", () => {
+  const registry = loadRegistry();
+  const scope = loadScope();
+  const before = measureScope(registry, scope, () => true);
+  scope.policies.push({
+    id: "new-rule", behavior: "New implementation policy", sources: ["src/policy.rs"], invariant: null,
+  });
+  const after = measureScope(registry, scope, () => true);
+  assert.equal(after.total, before.total + 1);
+  assert.equal(after.covered, before.covered);
+  assert.throws(() => requireFullScope(after), /incomplete:.*new-rule/);
+});
+
+test("scope accounting cannot count the same invariant twice or omit a bound policy", () => {
+  const registry = loadRegistry();
+  const scope = loadScope();
+  const bound = scope.policies.find(({ invariant }) => invariant !== null);
+  const newPolicy = { ...bound, id: "duplicated-invariant" };
+  scope.policies.push(newPolicy);
+  assert.throws(() => measureScope(registry, scope, () => true), /already counted invariant/);
+  scope.policies.pop();
+  scope.policies = scope.policies.filter((policy) => policy !== bound);
+  assert.throws(() => measureScope(registry, scope, () => true), /bindings missing from the scope inventory/);
 });
 
 test("missing, ignored and similarly named Rust tests are not evidence", () => {

@@ -20,7 +20,7 @@ fn remaining_dispatch_days(days_dispatched: u32) -> i32 {
     remaining.max(i64::from(i32::MIN)) as i32
 }
 
-/// Exact candidate-job labor law context modeled identically in Lean 4 (`StaffMatchingSpec.LaborLawAndMatching`).
+/// Demo placement policy inputs; Lean coverage is registered as `INV-LABOR-10`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidatePlacementCtx {
     pub is_dispatch_permitted_job: bool,
@@ -37,7 +37,7 @@ pub struct CandidatePlacementCtx {
     pub is_former_direct_employee_within_1yr: bool,
 }
 
-/// Exact Lean 4 `isThreeSixCompliant` implementation (`INV-LABOR-03`).
+/// Demo agreement limits checked against Lean `isThreeSixCompliant` (`INV-LABOR-10`).
 pub fn is_three_six_compliant(ctx: &CandidatePlacementCtx) -> bool {
     let effective_monthly_cap = if ctx.has_special_clause {
         ctx.max_monthly_overtime_min
@@ -57,8 +57,7 @@ pub fn is_three_six_compliant(ctx: &CandidatePlacementCtx) -> bool {
         && ctx.expected_monthly_overtime_min < 6000
 }
 
-/// Exact Lean 4 `isLaborLawCompliant` implementation (`INV-LABOR-03`).
-/// Every assignment produced by the solver MUST satisfy this predicate (`true`).
+/// Demo hard placement constraints checked against Lean `isLaborLawCompliant` (`INV-LABOR-10`).
 pub fn is_labor_law_compliant(ctx: &CandidatePlacementCtx) -> bool {
     ctx.is_dispatch_permitted_job
         && is_three_six_compliant(ctx)
@@ -1544,6 +1543,38 @@ mod tests {
         expected_eligible: bool,
     }
 
+    #[derive(Deserialize)]
+    struct AllocationOracle {
+        schema_version: u32,
+        case_count: usize,
+        cases: Vec<AllocationVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct AllocationVector {
+        case_id: usize,
+        job_caps: [usize; 2],
+        scores_bp: [[Option<i64>; 2]; 2],
+        expected_cardinality: usize,
+        expected_utility_bp: i64,
+    }
+
+    #[derive(Deserialize)]
+    struct DemoPlacementOracle {
+        schema_version: u32,
+        case_count: usize,
+        cases: Vec<DemoPlacementVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct DemoPlacementVector {
+        case_id: usize,
+        #[serde(flatten)]
+        input: CandidatePlacementCtx,
+        expected_agreement: bool,
+        expected_placement: bool,
+    }
+
     fn generated_lean_oracle_path(variable: &str) -> Option<std::ffi::OsString> {
         let path = std::env::var_os(variable);
         assert!(
@@ -1551,6 +1582,33 @@ mod tests {
             "required generated Lean oracle: set {variable}"
         );
         path
+    }
+
+    #[test]
+    fn lean4_demo_placement_matches_actual_policy() {
+        let Some(path) = generated_lean_oracle_path("STAFFMATCH_DEMO_PLACEMENT_ORACLE_PATH") else {
+            return;
+        };
+        let raw = fs::read_to_string(path).expect("read generated Lean demo placement oracle");
+        let oracle: DemoPlacementOracle =
+            serde_json::from_str(&raw).expect("valid Lean demo placement oracle JSON");
+        assert_eq!(oracle.schema_version, 1);
+        assert_eq!(oracle.case_count, 1008);
+        assert_eq!(oracle.cases.len(), oracle.case_count);
+        let mut distinct_inputs = HashSet::new();
+        for (index, v) in oracle.cases.into_iter().enumerate() {
+            assert_eq!(v.case_id, index);
+            assert!(distinct_inputs.insert(serde_json::to_string(&v.input).unwrap()));
+            assert_eq!(
+                (
+                    is_three_six_compliant(&v.input),
+                    is_labor_law_compliant(&v.input)
+                ),
+                (v.expected_agreement, v.expected_placement),
+                "Lean demo placement case {index}: {:?}",
+                v.input
+            );
+        }
     }
 
     #[test]
@@ -3041,6 +3099,76 @@ mod tests {
             total_score += score;
         }
         (all_pairs.len(), total_score, all_pairs)
+    }
+
+    #[test]
+    fn lean4_allocation_objective_matches_actual_solver() {
+        let Some(path) = generated_lean_oracle_path("STAFFMATCH_ALLOCATION_ORACLE_PATH") else {
+            return;
+        };
+        let raw = fs::read_to_string(path).expect("read generated Lean allocation oracle");
+        let oracle: AllocationOracle =
+            serde_json::from_str(&raw).expect("valid Lean allocation oracle JSON");
+        assert_eq!(oracle.schema_version, 1);
+        assert_eq!(oracle.case_count, 2304);
+        assert_eq!(oracle.cases.len(), oracle.case_count);
+
+        let mut distinct_inputs = HashSet::new();
+        for (index, v) in oracle.cases.into_iter().enumerate() {
+            assert_eq!(v.case_id, index);
+            assert!(v.job_caps.into_iter().all(|cap| cap <= 2));
+            assert!(v
+                .scores_bp
+                .iter()
+                .flatten()
+                .all(|score| matches!(score, None | Some(0 | 1 | 10_000))));
+            assert!(distinct_inputs.insert((v.job_caps, v.scores_bp)));
+            let edges: Vec<_> = v
+                .scores_bp
+                .iter()
+                .enumerate()
+                .flat_map(|(staff_idx, row)| {
+                    row.iter().enumerate().filter_map(move |(job_idx, &score)| {
+                        score.map(|score_bp| BipartiteCandidateEdge {
+                            staff_idx,
+                            job_idx,
+                            score_bp,
+                        })
+                    })
+                })
+                .collect();
+            let (cardinality, utility, pairs) = solve_full_production_mcmf(2, &v.job_caps, &edges);
+            assert_eq!(
+                (cardinality, utility),
+                (v.expected_cardinality, v.expected_utility_bp),
+                "Lean allocation case {index}"
+            );
+            let mut used = [false; 2];
+            let mut loads = [0; 2];
+            let mut returned_utility = 0;
+            for (staff, job, score) in pairs {
+                assert!(
+                    !used[staff],
+                    "double booking in Lean allocation case {index}"
+                );
+                used[staff] = true;
+                loads[job] += 1;
+                assert!(
+                    loads[job] <= v.job_caps[job],
+                    "headcount in Lean allocation case {index}"
+                );
+                assert_eq!(
+                    v.scores_bp[staff][job],
+                    Some(score),
+                    "edge in Lean allocation case {index}"
+                );
+                returned_utility += score;
+            }
+            assert_eq!(
+                returned_utility, utility,
+                "reported utility in Lean allocation case {index}"
+            );
+        }
     }
 
     mod proptests {

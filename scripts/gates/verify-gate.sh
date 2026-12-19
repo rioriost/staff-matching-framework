@@ -240,6 +240,7 @@ run_production_smoke() {
 
 run_g6() {
   run_g0_proof_coverage || return 1
+  node "$ROOT_DIR/scripts/gates/verify-lean-coverage.mjs" scope --require-full || return 1
   echo "[NOT VERIFIED] G6 requires separate evidence for load/SLO, live Stamp migration, PITR, Azure resources and coverage." >&2
   return 1
 }

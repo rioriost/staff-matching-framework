@@ -1,16 +1,17 @@
 {
-  "version": "3.0.0",
+  "version": "4.0.0",
   "mandatory_azure_tags": {
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 20,
+  "theorems_count": 31,
   "invariants": [
     {
       "id": "INV-TENANT-01",
       "name": "cross_tenant_and_stamp_zero_leakage",
       "lean_module": "StaffMatchingSpec.TenancyAndPii",
       "lean_theorem": "cross_tenant_zero_leakage",
+      "lean_definitions": ["checkTenantIsolation"],
       "sub_theorems": [
         "cross_tenant_zero_leakage",
         "cross_stamp_zero_leakage"
@@ -36,6 +37,7 @@
       "name": "pii_reveal_authorized_and_sod_velocity_guard",
       "lean_module": "StaffMatchingSpec.TenancyAndPii",
       "lean_theorem": "pii_reveal_authorized",
+      "lean_definitions": ["canRevealPii", "isRoleAuthorizedForPii", "piiRevealQuotaAfter"],
       "sub_theorems": [
         "pii_reveal_authorized",
         "security_admin_cannot_reveal_pii",
@@ -66,10 +68,12 @@
       "name": "labour_law_conflict_and_minimum_wage_hard_constraints",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
       "lean_theorem": "labour_law_conflict_hard_constraint",
+      "lean_definitions": ["isLegallyFeasibleEdge", "isDispatchTermEligible"],
       "sub_theorems": [
         "labour_law_conflict_hard_constraint",
         "individual_conflict_date_hard_constraint",
         "minimum_wage_hard_constraint",
+        "dispatch_feasible_iff",
         "short_dispatch_requires_verified_exception"
       ],
       "proof_suites": ["dispatch", "short-dispatch"],
@@ -95,11 +99,21 @@
       "name": "feedback_monotone_shift_positive_and_negative",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
       "lean_theorem": "feedback_monotone_shift_positive",
+      "lean_definitions": [
+        "scoreWithWeight", "updateWeightPositive", "updateWeightNegative", "updateWeightBp",
+        "proposeFeedbackBatch", "normalizedBatchScoreParts", "normalizedBatchGuard",
+        "normalizedScoreParts", "normalizedScoreCrossDelta"
+      ],
       "sub_theorems": [
         "feedback_monotone_shift_positive",
         "feedback_monotone_shift_negative",
         "normalized_single_axis_direction",
         "normalized_single_axis_accept_can_lower_score",
+        "normalized_single_axis_score_in_range",
+        "feedback_weight_preserves_bounds",
+        "feedback_weight_follows_verdict",
+        "feedback_batch_preserves_shape_and_bounds",
+        "normalized_batch_score_in_range",
         "normalized_batch_guard_requires_strict_movement"
       ],
       "proof_suites": ["feedback", "feedback-batch"],
@@ -123,8 +137,10 @@
       "name": "wasm_delta_bounded_clamp",
       "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
       "lean_theorem": "wasm_delta_bounded_clamp",
+      "lean_definitions": ["clampPluginDeltaBp"],
       "sub_theorems": [
-        "wasm_delta_bounded_clamp"
+        "wasm_delta_bounded_clamp",
+        "wasm_delta_clamp_is_exact"
       ],
       "proof_suites": ["wasm"],
       "description": "Every tenant Wasm plugin score adjustment is clamped to [-1500, +1500] basis points ([-0.15, +0.15]), executes with zero WASI imports and <= 16 MiB memory, and cannot override hard legal constraints.",
@@ -148,12 +164,14 @@
       "name": "mcmf_exact_optimality_and_metamorphic_invariance",
       "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
       "lean_theorem": "assignment_loads_respect_capacity",
-      "sub_theorems": [],
+      "lean_definitions": ["assignmentLoadsAllowed", "bestAssignmentObjective"],
+      "sub_theorems": ["best_assignment_attains_lexicographic_maximum"],
       "proof_suites": ["allocation"],
-      "description": "Lean proves the assignment load predicate enforces one job per staff member and each job's headcount. Rust checks actual solver outputs against these constraints and separately compares cardinality and utility with exact small-graph backtracking. Lean does not prove the Rust solver's global optimality.",
+      "description": "Lean proves that the load predicate enforces one job per staff member and each job's headcount, and that the reference objective attains maximal cardinality followed by maximal utility among enumerated feasible assignments. Rust compares the actual solver against 2,304 Lean-generated exhaustive two-by-two graphs and independently against Rust backtracking and metamorphic properties on larger generated graphs. This does not prove universal optimality of the Rust solver.",
       "rust_target": "crates/matching-solver::solve_via_min_cost_max_flow",
       "rust_tests": [
         "crates/matching-solver::tests::union_find_decomposition_and_mcmf_prevents_staff_double_booking",
+        "crates/matching-solver::tests::lean4_allocation_objective_matches_actual_solver",
         "crates/matching-solver::tests::proptests::prop_mcmf_matches_exact_backtracking_reference_and_respects_capacities",
         "crates/matching-solver::tests::proptests::prop_metamorphic_permutation_invariance_and_disjoint_additivity"
       ],
@@ -166,6 +184,7 @@
       "name": "production_bearer_auth_and_honest_db_readiness",
       "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
       "lean_theorem": "signed_scope_requires_verified_claims",
+      "lean_definitions": ["signedScopeAllowed"],
       "sub_theorems": [],
       "proof_suites": ["production-auth", "production-tls"],
       "requires_tls": true,
@@ -188,6 +207,7 @@
       "name": "production_ai_privileges_stay_read_only",
       "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
       "lean_theorem": "production_ai_privileges_require_read_only",
+      "lean_definitions": ["productionAiPrivilegesAllowed"],
       "sub_theorems": [],
       "proof_suites": ["production-ai", "production-tls"],
       "requires_tls": true,
@@ -200,6 +220,33 @@
       "db_target": "db/grants/production_runtime.sql",
       "sql_tests": ["db/tests/production_api_fixture.sql"],
       "ci_gates": ["G0", "G1", "G4"]
+    },
+    {
+      "id": "INV-AI-09",
+      "name": "ai_review_matches_current_source_and_exact_snapshot",
+      "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
+      "lean_theorem": "ai_review_requires_current_exact_permitted_snapshot",
+      "lean_definitions": ["aiReviewAllowed"],
+      "sub_theorems": [],
+      "proof_suites": ["ai-review"],
+      "requires_postgres": true,
+      "description": "A review can validate only the current source revision and exact staged JSON and embedding, with confidence in [0.85, 1.0], human approval for quarantined artifacts, and a negative discrimination flag for jobs. The implemented policy is SQL-only; the PostgreSQL suite compares the real review function and publication views with every generated case. Source locking and malformed inputs are separately tested.",
+      "db_target": "db/migrations/025_serialize_ai_review_with_source.sql::matching_core.approve_ai_staging",
+      "sql_tests": ["db/tests/pgtap/joint/ai_review.sql", "db/tests/ai_review_concurrency.sql"],
+      "ci_gates": ["G0", "G1"]
+    },
+    {
+      "id": "INV-LABOR-10",
+      "name": "demo_placement_preserves_agreement_and_eligibility_limits",
+      "lean_module": "StaffMatchingSpec.LaborLawAndMatching",
+      "lean_theorem": "three_six_compliance_keeps_all_limits",
+      "lean_definitions": ["isThreeSixCompliant", "isLaborLawCompliant"],
+      "sub_theorems": ["demo_placement_requires_every_labor_gate"],
+      "proof_suites": ["demo-placement"],
+      "description": "Lean proves the installed demo policy enforces agreement limits including the strict monthly cap with any clause and forbids non-permitted jobs, excess tenure and former-employer matches. The actual Rust demo predicates are compared at the boundary; this is not production SQL coverage or an assertion of statutory completeness.",
+      "rust_target": "crates/matching-solver::{is_three_six_compliant,is_labor_law_compliant}",
+      "rust_tests": ["crates/matching-solver::tests::lean4_demo_placement_matches_actual_policy"],
+      "ci_gates": ["G0", "G3"]
     }
   ],
   "proof_suites": {
@@ -227,13 +274,19 @@
       "rust": {"staff-matching-solver": ["tests::short_dispatch_requires_verified_exception"]},
       "postgres": { "file": "db/tests/pgtap/joint/short_dispatch_oracle.sql", "variable": "joint_short_dispatch_file", "assertions": 455 }
     },
+    "demo-placement": {
+      "oracle": ["--demo-placement"],
+      "oracle_env": "STAFFMATCH_DEMO_PLACEMENT_ORACLE_PATH",
+      "rust": {"staff-matching-solver": ["tests::lean4_demo_placement_matches_actual_policy"]}
+    },
     "feedback": {
       "oracle": ["--count", "10000"],
       "oracle_env": "STAFFMATCH_FEEDBACK_ORACLE_PATH",
       "rust": {
         "staff-matching-feedback-learning": [
           "tests::lean4_oracle_feedback_vectors_match_100_percent",
-          "tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback"
+          "tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback",
+          "tests::proptests::prop_update_weight_bp_stays_within_bounds_and_monotone"
         ]
       },
       "postgres": { "file": "db/tests/pgtap/feedback_oracle.sql", "variable": "joint_feedback_cases_file", "assertions": 8003 }
@@ -258,8 +311,11 @@
       }
     },
     "allocation": {
+      "oracle": ["--allocation"],
+      "oracle_env": "STAFFMATCH_ALLOCATION_ORACLE_PATH",
       "rust": {
         "staff-matching-solver": [
+          "tests::lean4_allocation_objective_matches_actual_solver",
           "tests::proptests::prop_mcmf_matches_exact_backtracking_reference_and_respects_capacities",
           "tests::proptests::prop_metamorphic_permutation_invariance_and_disjoint_additivity"
         ]
@@ -276,6 +332,10 @@
     },
     "production-ai": {
       "rust": {"staff-matching-api-bff": ["horizondb_repo::tests::lean4_production_ai_privileges_match"]}
+    },
+    "ai-review": {
+      "oracle": ["--ai-review"],
+      "postgres": { "file": "db/tests/pgtap/joint/ai_review.sql", "variable": "ai_review_cases_file", "assertions": 1025 }
     },
     "production-tls": {
       "tls": true,

@@ -442,6 +442,89 @@ private def productionPolicyOracle : Json := Id.run do
             ("allowed", toJson (signedScopeAllowed signed header query role))])
   return Json.mkObj [("privileges", Json.arr privileges), ("auth", Json.arr auth)]
 
+open Lean in
+private def aiReviewOracle : Json := Id.run do
+  let bits := [false, true]
+  let mut cases := #[]
+  for jobOrder in bits do
+    for currentSource in bits do
+      for sameJson in bits do
+        for sameEmbedding in bits do
+          for quarantined in bits do
+            for humanApproval in bits do
+              for flag in bits do
+                for confidenceBp in [8499, 8500, 10000, 10001] do
+                  let input : AiReviewInput :=
+                    ⟨currentSource, sameJson, sameEmbedding, quarantined, humanApproval, jobOrder, flag, confidenceBp⟩
+                  cases := cases.push (Json.mkObj [
+                    ("case_id", toJson cases.size),
+                    ("job_order", toJson jobOrder), ("current_source", toJson currentSource),
+                    ("same_json", toJson sameJson), ("same_embedding", toJson sameEmbedding),
+                    ("quarantined", toJson quarantined), ("human_approval", toJson humanApproval),
+                    ("negative_discrimination_flag", toJson flag), ("confidence_bp", toJson confidenceBp),
+                    ("expected_approved", toJson (aiReviewAllowed input))])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
+open Lean in
+private def allocationOracle : Json := Id.run do
+  let scores : List (Option Nat) := [none, some 0, some 1, some 10000]
+  let choices := fun (row : List (Option Nat)) =>
+    none :: row.enum.filterMap (fun (job, score) => score.map (fun bp => some (job, bp)))
+  let mut cases := #[]
+  for cap0 in [:3] do
+    for cap1 in [:3] do
+      for a in scores do
+        for b in scores do
+          for c in scores do
+            for d in scores do
+              let mut feasible := []
+              for first in choices [a, b] do
+                for second in choices [c, d] do
+                  let assigned := [first, second].filterMap id
+                  let loads := [(assigned.countP fun edge => edge.1 == 0, cap0),
+                                (assigned.countP fun edge => edge.1 == 1, cap1)]
+                  if assignmentLoadsAllowed [] loads then
+                    feasible := (assigned.length, (assigned.map Prod.snd).sum) :: feasible
+              let (cardinality, utility) := bestAssignmentObjective feasible
+              cases := cases.push (Json.mkObj [
+                ("case_id", toJson cases.size), ("job_caps", toJson [cap0, cap1]),
+                ("scores_bp", toJson [[a, b], [c, d]]),
+                ("expected_cardinality", toJson cardinality), ("expected_utility_bp", toJson utility)])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
+open Lean in
+private def demoPlacementOracle : Json := Id.run do
+  let bits := [false, true]
+  let mut cases := #[]
+  for (monthlyCap, annualCap) in [(2400, 20000), (6001, 24000)] do
+    let monthly := [monthlyCap - 1, monthlyCap, monthlyCap + 1, 2699, 2700, 2701, 5999, 6000, 6001].eraseDups
+    let annual := [annualCap - 1, annualCap, annualCap + 1, 21599, 21600, 21601]
+    let limits := [(0, 0, 0, 0)] ++ monthly.map (fun m => (m, 0, 0, 0)) ++
+      annual.map (fun y => (0, y, 0, 0)) ++ [5, 6, 7].map (fun m => (0, 0, m, 0)) ++
+      [1, 2, 3].map (fun d => (0, 0, 0, d))
+    for (m, y, specialMonths, holidays) in limits do
+      for special in bits do
+        for permitted in bits do
+          for formerEmployee in bits do
+            for clientDays in [1094, 1095, 1096] do
+              let inp : CandidatePlacementInput :=
+                ⟨permitted, special, monthlyCap, annualCap, 6, 2, m, y, specialMonths, holidays, clientDays, formerEmployee⟩
+              cases := cases.push (Json.mkObj [
+                ("case_id", toJson cases.size),
+                ("is_dispatch_permitted_job", toJson permitted), ("has_special_clause", toJson special),
+                ("max_monthly_overtime_min", toJson monthlyCap), ("max_annual_overtime_min", toJson annualCap),
+                ("max_special_months_count", toJson (6 : Nat)), ("max_holiday_work_days", toJson (2 : Nat)),
+                ("expected_monthly_overtime_min", toJson m), ("expected_annual_overtime_min", toJson y),
+                ("expected_special_months_count", toJson specialMonths), ("expected_holiday_work_days", toJson holidays),
+                ("days_already_dispatched_at_client", toJson clientDays),
+                ("is_former_direct_employee_within_1yr", toJson formerEmployee),
+                ("expected_agreement", toJson (isThreeSixCompliant inp)),
+                ("expected_placement", toJson (isLaborLawCompliant inp))])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
 def main (args : List String) : IO Unit := do
   match args with
   | [] => legacyMain false
@@ -451,8 +534,11 @@ def main (args : List String) : IO Unit := do
   | ["--short-dispatch"] => IO.println shortDispatchOracle.compress
   | ["--feedback-batch"] => IO.println feedbackBatchOracle.compress
   | ["--production-policy"] => IO.println productionPolicyOracle.compress
+  | ["--ai-review"] => IO.println aiReviewOracle.compress
+  | ["--allocation"] => IO.println allocationOracle.compress
+  | ["--demo-placement"] => IO.println demoPlacementOracle.compress
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy | --ai-review | --allocation | --demo-placement]")

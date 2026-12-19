@@ -139,7 +139,11 @@ cd staff-matching-framework
 ./scripts/gates/verify-gate.sh G5-local
 ```
 
-**リリース必須チェック** `Release gate: Lean proof and implementation coverage` は、PR・`main`・`v*` タグの同一リビジョンで証明監査と実装テストの両方が成功した場合だけ通過します。[不変条件レジストリ](./contracts/invariants.json) に実装テストがない定理、未登録の公開定理、未許可の公理、オラクル差分、Rust テストの未実行、pgTAP の失敗・スキップを拒否します。対象は登録した不変条件であり、Rust/SQL 全体の形式証明、MCMF の一般最適性の証明、本番 HorizonDB の検証ではありません。
+**リリース必須チェック** `Release gate: Lean proof and implementation coverage` は、PR・`main`・`v*` タグで同じリビジョンの証明監査と実装テストを要求します。[Lean 対象台帳](./contracts/lean-coverage-scope.json) は、仕様と実装から特定した論理ポリシーを未モデル化のものも含めて数えます。`node scripts/gates/verify-lean-coverage.mjs scope` で対応率と未対応項目を確認できます。`v*` タグの CI と `G6` は、全項目に証明と実装照合がそろわない限り不合格です。利用可能な外部サービスの状態、実環境の性能・障害復旧、Rust/SQL の行数はこの率に含めません。
+
+[不変条件レジストリ](./contracts/invariants.json) の各バインディングには、対象を命題に含む定理と必須実装テストが必要です。Lean モデル内の定義の対応率も別に計測し、未読込の仕様モジュール、未登録の定義・定理、未許可の公理、オラクル差分、Rust テスト未実行、pgTAP の失敗・スキップを拒否します。新しいポリシーは証明を追加する前でも対象台帳に登録します。
+
+割当ソルバは、2 人 × 2 案件の 2,304 グラフで、Lean の全探索による最大割当件数・最大効用と照合します。SQL の AI 公開判定は、実際の承認関数と公開ビューを使って、現行リビジョン・JSON/埋め込みの一致・隔離状態・承認の種類・差別表現フラグ・信頼度境界の 512 ケースを照合します。並行更新は別の実 DB テストが検証します。
 
 ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` も用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 

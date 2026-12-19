@@ -103,7 +103,7 @@
         <div class="info-box success">
           <h4>Gate G0 (Contract &amp; Formal Proof Gate) 必須合格基準</h4>
           <ul>
-            <li><strong>G0-1 (Lean 4 証明監査):</strong> <code>verify-gate.sh G0</code> で警告・未許可の公理・未登録の公開定理・オラクル差分を拒否すること。<code>G0-proof-coverage</code> で登録済みの Rust・隔離 PostgreSQL 実装テストもすべて実行すること。</li>
+            <li><strong>G0-1 (Lean 4 証明監査):</strong> <code>verify-gate.sh G0</code> で警告・未許可の公理・未読込の仕様モジュール・未登録の公開定理・オラクル差分を拒否すること。公開ポリシー定義を定理と必須実装テストに対応付け、<code>G0-proof-coverage</code> で Rust・隔離 PostgreSQL の全登録スイートを実行すること。リリースの適用範囲は既存の Lean 定義の数ではなく、<a href="../../contracts/lean-coverage-scope.json">Lean 対象台帳</a>にある未対応を含む仕様・実装の論理ポリシーとし、その <strong>100%</strong> を要求する。</li>
             <li><strong>G0-2 (TLA+ 状態空間検証):</strong> Apalache モデル検査で状態不変条件違反・デッドロックが <strong>0件</strong> であること。</li>
             <li><strong>G0-3 (Oracle ベクタ出力):</strong> <code>lake exe oracle-gen --count 10000</code> が JSON Schema 準拠の 10,000 テストケースを 5秒以内に出力すること。</li>
             <li><strong>G0-4 (契約 Linter 完全通過):</strong> OpenAPI (<code>redocly lint</code>)、GraphQL (<code>graphql-inspector</code>)、WIT (<code>wasm-tools component wit</code>)、SQL (<code>sqlfluff</code>) の構文エラーが <strong>0件</strong> であること。</li>
