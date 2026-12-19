@@ -2182,15 +2182,16 @@ mod tests {
     const FIXTURE_OVERSIZED_OPERATOR: &str = "00000000-0000-0000-0000-000000000094";
     const FIXTURE_SIGNING_SECRET: &str = "test-only-principal-signing-secret-1234";
 
-    fn production_fixture_app(url_env: &str) -> Router {
+    fn production_fixture_repo(url_env: &str) -> HorizonDbRepository {
         let url = std::env::var(url_env)
             .unwrap_or_else(|_| panic!("TLS fixture connection string required in {url_env}"));
+        HorizonDbRepository::with_connection_config(Some(url), "require")
+    }
+
+    fn production_fixture_app(url_env: &str) -> Router {
         build_app(
-            AppState::new_production(
-                HorizonDbRepository::with_connection_config(Some(url), "require"),
-                FIXTURE_SIGNING_SECRET,
-            )
-            .unwrap(),
+            AppState::new_production(production_fixture_repo(url_env), FIXTURE_SIGNING_SECRET)
+                .unwrap(),
         )
     }
 
@@ -2375,11 +2376,35 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the vault-grant role in db/tests/production_api_fixture.sql"]
+    async fn production_rejects_vault_schema_usage() {
+        let repo = production_fixture_repo("STAFFMATCH_TEST_DB_VAULT_GRANT_URL");
+        assert_eq!(
+            repo.probe_readiness(ExecutionMode::Production).await,
+            Err(horizondb_repo::HorizonDbError::QueryFailed(
+                "Production runtime must not have access to the PII vault schema".into()
+            ))
+        );
+
+        let app = build_app(AppState::new_production(repo, FIXTURE_SIGNING_SECRET).unwrap());
+        let token = production_fixture_token(FIXTURE_OPERATOR);
+        for request in [
+            Request::get("/api/v1/readyz").body(Body::empty()).unwrap(),
+            Request::get("/api/v1/jobs")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        ] {
+            let path = request.uri().path().to_owned();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires a restricted TLS fixture with migrations 001 through 010"]
     async fn pre_011_schema_is_unavailable() {
-        let url = std::env::var("STAFFMATCH_TEST_DB_PRE_011_URL")
-            .expect("TLS fixture connection string required in STAFFMATCH_TEST_DB_PRE_011_URL");
-        let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+        let repo = production_fixture_repo("STAFFMATCH_TEST_DB_PRE_011_URL");
         assert!(matches!(
             repo.probe_readiness(ExecutionMode::Production).await,
             Err(horizondb_repo::HorizonDbError::QueryFailed(message))

@@ -304,7 +304,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。本番 DB は使用しません。この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`（最新 DB の `staffmatch_runtime_vault_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。本番 DB は使用しません。この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 
@@ -321,7 +321,7 @@ Lean 4 の PII オラクルは Rust で480件すべてを検証し、そのう�
 
 派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。事業所または適用対象の個人の抵触日と契約終了日が同じ場合は不適格です。Rust は労務オラクル144件を照合し、隔離 PostgreSQL はそのうち有期雇用72件を実際の求人・候補の絞り込み関数に通します。無期雇用の SQL 判定や G3-1 全体の合格を示すものではありません。
 
-開示 RPC は合成データの検証用です。本番の DB ロールに実行権限を付与せず、本番 API にも開示を公開しません。実データの同意・JIT 発行、認証付き復号、応答前の監査コミット、実環境の HorizonDB は未検証です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
+開示 RPC は合成データの検証用です。本番の DB ロールに実行権限を付与せず、本番 API にも開示を公開しません。本番 API は、DB ロールが `pii_vault` スキーマの `USAGE` または `CREATE` を持つ場合、準備確認と DB を使うリクエストを拒否します。実データの同意・JIT 発行、認証付き復号、応答前の監査コミット、実環境の HorizonDB は未検証です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
 
 ---
 

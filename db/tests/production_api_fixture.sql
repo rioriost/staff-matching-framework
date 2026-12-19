@@ -11,10 +11,15 @@ CREATE ROLE staffmatch_runtime_missing_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSW
 \ir ../grants/production_runtime.sql
 REVOKE SELECT ON matching_core.staff_ai_staging FROM staffmatch_runtime_missing_grant;
 
+CREATE ROLE staffmatch_runtime_vault_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
+\set runtime_role staffmatch_runtime_vault_grant
+\ir ../grants/production_runtime.sql
+
 DO $$
 DECLARE
     reveal_rpc REGPROCEDURE := to_regprocedure('pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)');
     authorizations REGCLASS := to_regclass('pii_vault.staff_reveal_authorizations');
+    vault_grant_role NAME := 'staffmatch_runtime_vault_grant';
 BEGIN
     IF has_schema_privilege('staffmatch_runtime', 'pii_vault', 'USAGE')
        OR has_table_privilege('staffmatch_runtime', 'pii_vault.staff_pii_identities', 'SELECT')
@@ -22,6 +27,27 @@ BEGIN
            AND has_table_privilege('staffmatch_runtime', authorizations, 'SELECT,INSERT,UPDATE,DELETE'))
        OR (reveal_rpc IS NOT NULL AND has_function_privilege('staffmatch_runtime', reveal_rpc, 'EXECUTE')) THEN
         RAISE EXCEPTION 'Production runtime must not have access to the PII reveal fixture';
+    END IF;
+
+    -- The pre-011 fixture does not run the vault-grant regression.
+    IF reveal_rpc IS NULL THEN
+        RETURN;
+    END IF;
+    GRANT USAGE ON SCHEMA pii_vault TO staffmatch_runtime_vault_grant;
+
+    IF NOT has_schema_privilege(vault_grant_role, 'pii_vault', 'USAGE')
+       OR has_schema_privilege(vault_grant_role, 'pii_vault', 'CREATE')
+       OR EXISTS (
+           SELECT FROM pg_class WHERE relnamespace = 'pii_vault'::regnamespace
+           AND relkind IN ('r', 'p', 'v', 'm', 'f')
+           AND (has_table_privilege(vault_grant_role, oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                OR has_any_column_privilege(vault_grant_role, oid, 'SELECT,INSERT,UPDATE,REFERENCES'))
+       )
+       OR EXISTS (
+           SELECT FROM pg_proc WHERE pronamespace = 'pii_vault'::regnamespace
+           AND has_function_privilege(vault_grant_role, oid, 'EXECUTE')
+       ) THEN
+        RAISE EXCEPTION 'Vault-grant fixture role must have only USAGE on the PII vault schema';
     END IF;
 END;
 $$;

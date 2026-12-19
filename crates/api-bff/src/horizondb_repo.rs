@@ -432,7 +432,10 @@ impl HorizonDbRepository {
                               AND attname = 'day_dispatch_exception_verified'
                               AND atttypid = 'pg_catalog.bool'::regtype
                               AND attnotnull AND NOT attisdropped
-                        )
+                        ),
+                        pg_catalog.has_schema_privilege(
+                            pg_catalog.to_regnamespace('pii_vault'), 'USAGE, CREATE'
+                        ) IS TRUE
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
                 )
@@ -450,6 +453,11 @@ impl HorizonDbRepository {
                 return Err(HorizonDbError::QueryFailed(
                     "Production requires migration 011 for verified short dispatch exceptions"
                         .into(),
+                ));
+            }
+            if row.get::<_, bool>(3) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production runtime must not have access to the PII vault schema".into(),
                 ));
             }
         }
