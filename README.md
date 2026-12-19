@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`011`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`012`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -225,7 +225,7 @@ export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
 export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜011)
+# 1. DDL マイグレーション (001〜012)
 for f in db/migrations/*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
@@ -315,7 +315,9 @@ bash scripts/gates/rust-mutations.sh solver
 
 各実行の `outcomes.json` は `target/staffmatch-mutations/` 配下に保存します。クリーンな同一コミットで完走した場合は、その SHA を同じ実行ディレクトリの `commit` に記録します。ベースラインの成功と全件集計を確認し、`caught / (caught + missed + timeout)` が 90% 以上なら合格です。ビルド不能 (`unviable`) は分母から除外し、タイムアウトは検出成功に数えません。デモ Wasm インタープリターの結果は、本番用 Wasm ホストの証跡にはなりません。
 
-通常 CI の隔離 PostgreSQL 17 では、既存の SQL 検証に加え、`db/tests/pgtap/` がテナントデータ面の25テーブルの RLS と、PII 開示 RPC の認可・監査・件数上限を検証します。制御面のテーブル、実データの復号、実環境の HorizonDB は対象外です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
+通常 CI の隔離 PostgreSQL 17 では、`db/tests/pgtap/` がテナントデータ面の26テーブルの RLS と、PII 開示 RPC の認可・監査・件数上限を検証します。開示には、共有 RLS テナントの有効な支店所属と提案に加え、対象・用途を限定した同意（オペレーター）または承認 ID と本人が一致する JIT 承認（支店長・コンプライアンス担当）が必要です。件数上限は `READ COMMITTED` で同一テナント・担当者の開示を直列化して判定します。
+
+開示 RPC は合成データの検証用です。本番の DB ロールに実行権限を付与せず、本番 API にも開示を公開しません。実データの同意・JIT 発行、認証付き復号、応答前の監査コミット、実環境の HorizonDB は未検証です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
 
 ---
 

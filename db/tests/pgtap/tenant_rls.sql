@@ -2,7 +2,7 @@
 \set tenant_b 'b2000000-0000-0000-0000-000000000002'
 
 BEGIN;
-SELECT plan(382);
+SELECT plan(397);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -94,7 +94,10 @@ INSERT INTO rls_cases (schema_name, table_name, policy_name, insert_clause) VALU
            VALUES ($1, $2, $2, '\x01', '\x01', '\x01', '\x01', '\x01', '\x01')$sql$),
     ('pii_vault', 'pii_access_audit_ledger', 'rls_pii_audit_ledger',
      $sql$(tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code)
-           VALUES ($1, $2, 'Operator', $2, $2, 'candidate_offer_call')$sql$);
+           VALUES ($1, $2, 'Operator', $2, $2, 'candidate_offer_call')$sql$),
+    ('pii_vault', 'staff_reveal_authorizations', 'rls_pii_reveal_authorizations',
+     $sql$(tenant_id, staff_id, proposal_id, purpose_code, kind, expires_at)
+           VALUES ($1, $2, $2, 'candidate_offer_call', 'candidate_consent', clock_timestamp() + interval '1 hour')$sql$);
 
 -- Control-plane tables are infrastructure metadata, not covered by these data-plane policies.
 SELECT set_eq(

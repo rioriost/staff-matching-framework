@@ -2,7 +2,7 @@
 -- db/tests/pool_and_pii_behavior_test.sql
 -- Empirical Verification Suite for:
 --   1. Connection Pool Session Reuse & Transaction-Scoped Context Reset
---   2. pii_vault.reveal_staff_contact Security Definer RPC (Quota, Role SoD, Proposal Gate)
+--   2. pii_vault.reveal_staff_contact Security Definer RPC (Quota, Role SoD, Proposal and Consent Gates)
 --   3. AI Publication Gate Views (matching_core.v_published_job_order_ai / v_published_staff_ai)
 --   4. Hybrid RRF Candidate Edge Function (matching_core.fetch_eligible_candidate_edges)
 -- =============================================================================
@@ -63,16 +63,22 @@ ROLLBACK;
 
 -- Part B: Verify `pii_vault.reveal_staff_contact` behavioral invariants, SoD role block,
 -- active proposal requirement, audit ledger append, and 15-reveals/15m velocity cap.
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
 
 SELECT set_config('app.current_tenant_id', '11111111-1111-1111-1111-111111111111', true);
 SELECT set_config('app.user_id', '00000000-0000-0000-0000-000000000099', true);
 SELECT set_config('app.current_role', 'Operator', true);
+SELECT set_config('app.branch_id', 'b0000000-0000-0000-0000-000000000001', true);
 
 DO $$
 DECLARE
-    v_staff_id UUID := 'aaaaaaaa-0001-0001-0001-000000000001';
-    v_proposal_id UUID := '40000000-0000-0000-0000-000000004001';
+    v_tenant_id CONSTANT UUID := current_setting('app.current_tenant_id')::uuid;
+    v_user_id CONSTANT UUID := current_setting('app.user_id')::uuid;
+    v_branch_id CONSTANT UUID := current_setting('app.branch_id')::uuid;
+    v_staff_id CONSTANT UUID := 'aaaaaaaa-0001-0001-0001-000000000001';
+    v_proposal_id CONSTANT UUID := '40000000-0000-0000-0000-000000004001';
+    v_invalid_proposal_id CONSTANT UUID := '40000000-0000-0000-0000-999999999999';
+    v_purpose_code CONSTANT TEXT := 'candidate_offer_call';
     v_decrypted_name TEXT;
     v_remaining INT;
     v_sod_blocked BOOLEAN := false;
@@ -80,10 +86,21 @@ DECLARE
     v_rate_limited BOOLEAN := false;
     i INT;
 BEGIN
-    -- 1. Authorized Operator with valid proposal can reveal PII and decrement quota
+    INSERT INTO saas_control.tenant_user_roles (
+        tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids, is_active
+    ) VALUES (v_tenant_id, v_user_id, v_user_id, 'tenant_operator', ARRAY[v_branch_id], true);
+
+    -- Consent for the invalid ID ensures that its denial still tests the proposal gate.
+    INSERT INTO pii_vault.staff_reveal_authorizations (
+        tenant_id, staff_id, proposal_id, purpose_code, kind, expires_at
+    ) VALUES
+        (v_tenant_id, v_staff_id, v_proposal_id, v_purpose_code, 'candidate_consent', clock_timestamp() + interval '1 hour'),
+        (v_tenant_id, v_staff_id, v_invalid_proposal_id, v_purpose_code, 'candidate_consent', clock_timestamp() + interval '1 hour');
+
+    -- 1. Authorized Operator with valid proposal and consent can reveal PII and decrement quota
     SELECT decrypted_name, remaining_15m_quota
       INTO v_decrypted_name, v_remaining
-      FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, 'candidate_offer_call');
+      FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, v_purpose_code);
 
     IF v_decrypted_name IS NULL OR length(v_decrypted_name) = 0 THEN
         RAISE EXCEPTION 'Expected non-empty decrypted_name from reveal_staff_contact';
@@ -95,7 +112,7 @@ BEGIN
     -- 2. SecurityAdmin role must be denied by SoD (ERRCODE 42501)
     PERFORM set_config('app.current_role', 'SecurityAdmin', true);
     BEGIN
-        PERFORM * FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, 'candidate_offer_call');
+        PERFORM * FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, v_purpose_code);
     EXCEPTION WHEN insufficient_privilege THEN
         v_sod_blocked := true;
     END;
@@ -108,11 +125,7 @@ BEGIN
 
     -- 3. Non-existent or inactive proposal_id must be denied (ERRCODE 42501)
     BEGIN
-        PERFORM * FROM pii_vault.reveal_staff_contact(
-            v_staff_id,
-            '40000000-0000-0000-0000-999999999999'::uuid,
-            'candidate_offer_call'
-        );
+        PERFORM * FROM pii_vault.reveal_staff_contact(v_staff_id, v_invalid_proposal_id, v_purpose_code);
     EXCEPTION WHEN insufficient_privilege THEN
         v_invalid_prop_blocked := true;
     END;
@@ -124,7 +137,7 @@ BEGIN
     FOR i IN 2..15 LOOP
         SELECT remaining_15m_quota
           INTO v_remaining
-          FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, 'candidate_offer_call');
+          FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, v_purpose_code);
     END LOOP;
     IF v_remaining <> 0 THEN
         RAISE EXCEPTION 'Expected remaining_15m_quota = 0 on 15th reveal, got %', v_remaining;
@@ -132,7 +145,7 @@ BEGIN
 
     -- 5. 16th reveal within 15 minutes must fail with ERRCODE 54000 (program_limit_exceeded)
     BEGIN
-        PERFORM * FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, 'candidate_offer_call');
+        PERFORM * FROM pii_vault.reveal_staff_contact(v_staff_id, v_proposal_id, v_purpose_code);
     EXCEPTION WHEN program_limit_exceeded THEN
         v_rate_limited := true;
     END;

@@ -11,6 +11,21 @@ CREATE ROLE staffmatch_runtime_missing_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSW
 \ir ../grants/production_runtime.sql
 REVOKE SELECT ON matching_core.staff_ai_staging FROM staffmatch_runtime_missing_grant;
 
+DO $$
+DECLARE
+    reveal_rpc REGPROCEDURE := to_regprocedure('pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)');
+    authorizations REGCLASS := to_regclass('pii_vault.staff_reveal_authorizations');
+BEGIN
+    IF has_schema_privilege('staffmatch_runtime', 'pii_vault', 'USAGE')
+       OR has_table_privilege('staffmatch_runtime', 'pii_vault.staff_pii_identities', 'SELECT')
+       OR (authorizations IS NOT NULL
+           AND has_table_privilege('staffmatch_runtime', authorizations, 'SELECT,INSERT,UPDATE,DELETE'))
+       OR (reveal_rpc IS NOT NULL AND has_function_privilege('staffmatch_runtime', reveal_rpc, 'EXECUTE')) THEN
+        RAISE EXCEPTION 'Production runtime must not have access to the PII reveal fixture';
+    END IF;
+END;
+$$;
+
 INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
 VALUES ('11111111-1111-1111-1111-111111111111', '00000000-0000-0000-0000-000000000099',
         '00000000-0000-0000-0000-000000000099', 'tenant_operator',

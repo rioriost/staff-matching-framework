@@ -748,9 +748,10 @@ impl HorizonDbRepository {
                 },
                 HorizonLogicalSchemaSummary {
                     schema_name: "pii_vault".into(),
-                    purpose_ja: "PII 分離暗号化ボールト (Key Vault CMK AEAD) & SECURITY DEFINER 開示 RPC (ERRCODE 42501 / 54000)".into(),
+                    purpose_ja: "PII 分離テーブルと、同意・JIT 承認を確認する検証用開示 RPC（本番未公開）".into(),
                     tables_and_views: vec![
                         "pii_vault.staff_pii_identities".into(),
+                        "pii_vault.staff_reveal_authorizations".into(),
                         "pii_vault.pii_access_audit_ledger".into(),
                         "pii_vault.reveal_staff_contact()".into(),
                     ],
@@ -800,7 +801,7 @@ impl HorizonDbRepository {
                 staging_records,
             },
             hybrid_rrf_function: "matching_core.fetch_eligible_candidate_edges(p_tenant_id, p_job_id, p_top_k)".into(),
-            pii_vault_rpc: "pii_vault.reveal_staff_contact(p_staff_id, p_purpose_code, p_ticket_ref) SECURITY DEFINER".into(),
+            pii_vault_rpc: "pii_vault.reveal_staff_contact(p_staff_id, p_proposal_id, p_purpose_code, p_jit_approval_id) SECURITY DEFINER (fixture only)".into(),
             durable_workflows,
             contracts_and_finance,
         }

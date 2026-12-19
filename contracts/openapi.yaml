@@ -231,7 +231,8 @@ paths:
   /api/v1/tenants/{tenant_id}/staff/{staff_id}/reveal-pii:
     post:
       operationId: revealStaffPii
-      summary: Controlled PII reveal requiring authorized role, JIT ticket or consent, and velocity token bucket check
+      summary: Demo-only PII reveal with role, consent or JIT ticket, and velocity checks
+      description: Uses synthetic in-memory data. This endpoint is not mounted in production and does not call the PostgreSQL reveal fixture.
       parameters:
         - name: tenant_id
           in: path
