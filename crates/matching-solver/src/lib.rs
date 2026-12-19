@@ -109,6 +109,29 @@ pub fn is_legally_feasible_edge(inp: &DispatchComplianceInput) -> bool {
     org_ok && ind_ok && wage_ok && rest_ok
 }
 
+/// Calendar endpoints are finite day offsets, or `None` if non-finite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DispatchTermInput {
+    pub start_day: Option<i32>,
+    pub end_day: Option<i32>,
+    pub recorded_days: i32,
+    pub occupation_exempt: bool,
+    pub worker_eligible: bool,
+    pub worker_verified: bool,
+}
+
+/// Models the duration and configured exception rule; production allocation enforces it in SQL.
+pub fn is_dispatch_term_eligible(inp: &DispatchTermInput) -> bool {
+    let (Some(start), Some(end)) = (inp.start_day, inp.end_day) else {
+        return false;
+    };
+    start <= end
+        && inp.recorded_days > 0
+        && ((inp.recorded_days >= 31 && i64::from(end) - i64::from(start) >= 30)
+            || inp.occupation_exempt
+            || (inp.worker_eligible && inp.worker_verified))
+}
+
 fn meets_minimum_wage(offered: u32, minimum: u32) -> bool {
     offered >= minimum
 }
@@ -1506,6 +1529,21 @@ mod tests {
         expected_feasible: bool,
     }
 
+    #[derive(Debug, Deserialize)]
+    struct ShortDispatchOracle {
+        schema_version: u32,
+        case_count: usize,
+        cases: Vec<ShortDispatchVector>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ShortDispatchVector {
+        case_id: usize,
+        #[serde(flatten)]
+        input: DispatchTermInput,
+        expected_eligible: bool,
+    }
+
     #[test]
     fn lean4_oracle_labor_law_vectors_match_100_percent() {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1593,6 +1631,90 @@ mod tests {
             is_indefinite_employment: true,
             ..input
         }));
+    }
+
+    #[test]
+    fn short_dispatch_requires_verified_exception() {
+        let input = DispatchTermInput {
+            start_day: Some(0),
+            end_day: Some(29),
+            recorded_days: 31,
+            occupation_exempt: false,
+            worker_eligible: true,
+            worker_verified: false,
+        };
+        assert!(!is_dispatch_term_eligible(&input));
+        let verified = DispatchTermInput {
+            worker_verified: true,
+            ..input
+        };
+        assert!(is_dispatch_term_eligible(&verified));
+        assert!(!is_dispatch_term_eligible(&DispatchTermInput {
+            worker_eligible: false,
+            ..verified
+        }));
+        let exempt = DispatchTermInput {
+            occupation_exempt: true,
+            ..input
+        };
+        assert!(is_dispatch_term_eligible(&exempt));
+        for invalid in [
+            DispatchTermInput {
+                end_day: None,
+                ..exempt
+            },
+            DispatchTermInput {
+                start_day: Some(30),
+                ..exempt
+            },
+            DispatchTermInput {
+                recorded_days: 0,
+                ..exempt
+            },
+        ] {
+            assert!(!is_dispatch_term_eligible(&invalid));
+        }
+        let ordinary = DispatchTermInput {
+            start_day: Some(1),
+            end_day: Some(31),
+            ..input
+        };
+        assert!(is_dispatch_term_eligible(&ordinary));
+        assert!(!is_dispatch_term_eligible(&DispatchTermInput {
+            recorded_days: 30,
+            ..ordinary
+        }));
+        assert!(!is_dispatch_term_eligible(&DispatchTermInput {
+            end_day: Some(30),
+            ..ordinary
+        }));
+
+        if let Some(path) = std::env::var_os("STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH") {
+            let raw = fs::read_to_string(path).expect("read generated short-dispatch oracle");
+            let oracle: ShortDispatchOracle =
+                serde_json::from_str(&raw).expect("valid short-dispatch oracle JSON");
+            assert_eq!(oracle.schema_version, 1);
+            assert_eq!(oracle.case_count, 448);
+            assert_eq!(oracle.cases.len(), oracle.case_count);
+            let mut inputs = HashSet::new();
+            for (id, vector) in oracle.cases.into_iter().enumerate() {
+                assert_eq!(vector.case_id, id);
+                assert!(
+                    inputs.insert(vector.input),
+                    "Duplicate short-dispatch case {id}"
+                );
+                assert_eq!(
+                    is_dispatch_term_eligible(&vector.input),
+                    vector.expected_eligible,
+                    "Short dispatch case {id}: {:?}",
+                    vector.input
+                );
+            }
+            println!(
+                "All {} Lean short-dispatch vectors agree with Rust",
+                oracle.case_count
+            );
+        }
     }
 
     #[test]

@@ -65,19 +65,22 @@
       "sub_theorems": [
         "labour_law_conflict_hard_constraint",
         "individual_conflict_date_hard_constraint",
-        "minimum_wage_hard_constraint"
+        "minimum_wage_hard_constraint",
+        "short_dispatch_requires_verified_exception"
       ],
-      "description": "The modeled dispatch policy excludes any assignment ending on or after the workplace conflict date or the applicable individual conflict date, and any offer below the regional minimum wage. The conflict date is the first barred day, not the last permitted day.",
-      "rust_target": "crates/matching-solver::is_legally_feasible_edge",
+      "description": "The modeled dispatch policy excludes any assignment ending on or after the workplace conflict date or the applicable individual conflict date, and any offer below the regional minimum wage. The conflict date is the first barred day. A valid term requires at least 31 reported and calendar days, a configured occupation exception, or both worker eligibility and verification. Neither exception bypasses the independent order-level constraints.",
+      "rust_target": "crates/matching-solver::{is_legally_feasible_edge,is_dispatch_term_eligible}",
       "rust_tests": [
         "crates/matching-solver::tests::lean4_oracle_labor_law_vectors_match_100_percent",
+        "crates/matching-solver::tests::short_dispatch_requires_verified_exception",
         "crates/matching-solver::tests::proptests::prop_labor_law_hard_constraints_hold_for_all_inputs",
         "crates/api-bff::tests::allocation_uses_eligible_edges_and_the_same_graph_for_delta"
       ],
       "db_target": "db/migrations/010_dispatch_occupation_gate.sql::matching_core.verified_dispatch_order_ids",
       "sql_tests": [
         "db/tests/pool_and_pii_behavior_test.sql",
-        "db/tests/pgtap/dispatch_oracle.sql"
+        "db/tests/pgtap/dispatch_oracle.sql",
+        "db/tests/pgtap/joint/short_dispatch_oracle.sql"
       ],
       "ci_gates": ["G0", "G1", "G3"]
     },

@@ -12,6 +12,7 @@ open StaffMatchingSpec
 #print axioms labour_law_conflict_hard_constraint
 #print axioms individual_conflict_date_hard_constraint
 #print axioms minimum_wage_hard_constraint
+#print axioms short_dispatch_requires_verified_exception
 #print axioms feedback_monotone_shift_positive
 #print axioms feedback_monotone_shift_negative
 #print axioms normalized_single_axis_direction

@@ -45,6 +45,31 @@ theorem minimum_wage_hard_constraint
   have h_not_ge : ¬ (inp.offeredWageYen ≥ inp.regionalMinWageYen) := Nat.not_le_of_gt h_low
   simp [h_not_ge]
 
+/-- Offsets are finite calendar days; `none` represents a non-finite endpoint. -/
+structure DispatchTermInput where
+  startDay : Option Int
+  endDay : Option Int
+  recordedDays : Int
+  occupationExempt : Bool
+  workerEligible : Bool
+  workerVerified : Bool
+
+/-- The configured duration and exemption check, separate from the other hard constraints. -/
+def isDispatchTermEligible (inp : DispatchTermInput) : Bool :=
+  match inp.startDay, inp.endDay with
+  | some start, some finish =>
+    decide (start ≤ finish ∧ 0 < inp.recordedDays) &&
+      (decide (31 ≤ inp.recordedDays ∧ 30 ≤ finish - start) ||
+        inp.occupationExempt || (inp.workerEligible && inp.workerVerified))
+  | _, _ => false
+
+theorem short_dispatch_requires_verified_exception (inp : DispatchTermInput)
+    (short : inp.recordedDays < 31) (notExempt : inp.occupationExempt = false)
+    (unverified : inp.workerVerified = false) : isDispatchTermEligible inp = false := by
+  have notOrdinary := Int.not_le.mpr short
+  unfold isDispatchTermEligible
+  cases inp.startDay <;> cases inp.endDay <;> simp [notOrdinary, notExempt, unverified]
+
 /-- Unnormalized single-feature update model in fixed-point basis points (INV-LEARN-04). -/
 def scoreWithWeight (w : Int) (feature : Int) : Int :=
   w * feature

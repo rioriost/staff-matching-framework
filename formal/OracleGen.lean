@@ -377,6 +377,27 @@ private def dispatchOracle : String := Id.run do
   return s!"\{\"labor_vectors_count\": {rows.size}, \"labor_vectors\": [\n{joined}\n]}"
 
 open Lean in
+private def shortDispatchOracle : Json := Id.run do
+  let windows : List (Option Int × Option Int) :=
+    [(some 1, some 0), (some 0, some 0), (some 1, some 29), (some 0, some 29),
+     (some 0, some 30), (some 1, some 32), (none, some 29), (some 0, none)]
+  let mut cases := #[]
+  for (startDay, endDay) in windows do
+    for recordedDays in [-1, 0, 1, 29, 30, 31, 32] do
+      for occupationExempt in [false, true] do
+        for workerEligible in [false, true] do
+          for workerVerified in [false, true] do
+            let input : DispatchTermInput :=
+              ⟨startDay, endDay, recordedDays, occupationExempt, workerEligible, workerVerified⟩
+            cases := cases.push (Json.mkObj [
+              ("case_id", toJson cases.size), ("start_day", toJson startDay), ("end_day", toJson endDay),
+              ("recorded_days", toJson recordedDays), ("occupation_exempt", toJson occupationExempt),
+              ("worker_eligible", toJson workerEligible), ("worker_verified", toJson workerVerified),
+              ("expected_eligible", toJson (isDispatchTermEligible input))])
+  return Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.size),
+                     ("cases", Json.arr cases)]
+
+open Lean in
 private def sharedPiiOracle : Json := Id.run do
   let mut cases := #[]
   let mode := IsolationMode.SharedPoolRls
@@ -407,9 +428,10 @@ def main (args : List String) : IO Unit := do
   | ["--stdout"] => legacyMain true
   | ["--shared-pii"] => IO.println sharedPiiOracle.compress
   | ["--dispatch"] => IO.println dispatchOracle
+  | ["--short-dispatch"] => IO.println shortDispatchOracle.compress
   | ["--feedback-batch"] => IO.println feedbackBatchOracle.compress
   | ["--count", value] =>
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --feedback-batch]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch]")

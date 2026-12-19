@@ -363,16 +363,24 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_pii_cases_file=target/share
   db/tests/pgtap/joint/pii_oracle.sql
 ```
 
-派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。通常 CI は従来の121件に加え、同じ Lean 出力の有期2,592件と無期2,592件を Rust と隔離 PostgreSQL 17 の制限ロールで照合します。31日以上の期間、二種類の抵触日、最低賃金、休息時間を組み合わせ、SQL の候補とスコア付き候補の両方から不適格な組み合わせが除外されることを確認します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。この5,184件は派遣適格性に限られ、短期派遣の全例外、実環境の HorizonDB、G3-1 全体の合格を示すものではありません。
+派遣判定のオラクルでは、[厚生労働省の資料](https://jsite.mhlw.go.jp/miyagi-roudoukyoku/content/contents/002767681.pdf)に従い、抵触日を最初の派遣不可日として扱います。通常 CI は従来の121件に加え、同じ Lean 出力の有期2,592件と無期2,592件を Rust と隔離 PostgreSQL 17 の制限ロールで照合します。31日以上の期間、二種類の抵触日、最低賃金、休息時間を組み合わせ、不適格な組み合わせがスコア付き候補に入らないことを確認します。`016` では、管理者が原資料で検証した無期雇用の記録が支店・本人・派遣先・組織単位に一致し、現在と派遣期間全体をカバーする場合に限り、個人の抵触日の例外を適用します。旧フラグや契約種別だけでは認めず、事業所の抵触日は引き続き適用します。
+
+短期派遣は、暦日・申告日数、逆順や無限日の不正な期間、設定済みの職種例外、本人の適格・確認フラグを組み合わせた448件を三者で照合します。SQL では例外が揃っていても、派遣禁止・事業所の抵触日・最低賃金・休息時間の制約を迂回できないことを確認します。実際の職種マスタや資格証跡の妥当性、実環境の HorizonDB、G3-1 全体はこの検証の範囲外です。
 
 ```bash
 mkdir -p target
 (cd formal && lake exe oracle-gen --dispatch) > target/dispatch-oracle.json
+(cd formal && lake exe oracle-gen --short-dispatch) > target/short-dispatch-oracle.json
 STAFFMATCH_DISPATCH_ORACLE_PATH="$PWD/target/dispatch-oracle.json" \
   cargo test --locked -p staff-matching-solver --lib \
   tests::lean4_oracle_labor_law_vectors_match_100_percent -- --exact --nocapture
 prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_dispatch_cases_file=target/dispatch-oracle.json -f' \
   db/tests/pgtap/dispatch_oracle.sql
+STAFFMATCH_SHORT_DISPATCH_ORACLE_PATH="$PWD/target/short-dispatch-oracle.json" \
+  cargo test --locked -p staff-matching-solver --lib \
+  tests::short_dispatch_requires_verified_exception -- --exact --nocapture
+prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_short_dispatch_file=target/short-dispatch-oracle.json -f' \
+  db/tests/pgtap/joint/short_dispatch_oracle.sql
 ```
 
 学習更新は、単一軸の12件と G0-3 の7,979件に加え、肯定と懸念が混在する複数軸の6,480件を通常 CI で Lean・Rust・隔離 PostgreSQL 17 の制限ロールに照合します。重みの上下限、奇数ステップの切り捨て、副次軸の最低ステップ、同点・逆方向を含め、提案と適用後の重み・正規化スコアを区別して確認します。
