@@ -127,9 +127,34 @@ impl AppState {
     }
 
     fn demo_weights_for(&self, tenant_id: &str, operator_id: &str) -> OperatorWeights {
-        self.operator_weights
-            .read()
-            .expect("op lock")
+        let weights = self.operator_weights.read().expect("op lock");
+        Self::select_demo_weights(&weights, tenant_id, operator_id)
+    }
+
+    fn demo_feedback_snapshot(
+        &self,
+        tenant_id: &str,
+        operator_id: &str,
+    ) -> (OperatorWeights, Vec<OperatorFeedbackEntry>) {
+        // Match the writer's lock order so both reads reflect the same feedback revision.
+        let weights = self.operator_weights.read().expect("op lock");
+        let history = self.feedback_history.read().expect("feedback lock");
+        (
+            Self::select_demo_weights(&weights, tenant_id, operator_id),
+            history
+                .iter()
+                .filter(|entry| entry.tenant_id == tenant_id)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    fn select_demo_weights(
+        weights: &BTreeMap<String, OperatorWeights>,
+        tenant_id: &str,
+        operator_id: &str,
+    ) -> OperatorWeights {
+        weights
             .get(operator_id)
             .filter(|op| op.tenant_id == tenant_id)
             .cloned()
@@ -1184,7 +1209,7 @@ async fn get_job_detail_handler(
         .iter()
         .map(|s| project_staff_for_role(s, caller_role))
         .collect();
-    let op_weights = state.demo_weights_for(&caller_tenant, &operator_id);
+    let (op_weights, feedback_hist) = state.demo_feedback_snapshot(&caller_tenant, &operator_id);
     let enabled_plugins = {
         let t_guard = state.tenants.read().expect("tenants lock");
         t_guard
@@ -1193,12 +1218,6 @@ async fn get_job_detail_handler(
             .map(|t| t.enabled_plugins.clone())
             .unwrap_or_default()
     };
-    let feedback_hist = state
-        .feedback_history
-        .read()
-        .expect("feedback lock")
-        .clone();
-
     let all_candidates = evaluate_job_candidates(
         &job,
         &staff_pool,
@@ -1416,7 +1435,7 @@ async fn generate_proposals_handler(
         .cloned()
         .collect();
 
-    let op_weights = state.demo_weights_for(&caller_tenant, &operator_id);
+    let (op_weights, feedback_hist) = state.demo_feedback_snapshot(&caller_tenant, &operator_id);
 
     let enabled_plugins = {
         let t_guard = state.tenants.read().expect("tenants lock");
@@ -1436,12 +1455,6 @@ async fn generate_proposals_handler(
         &state.wasm_sandbox,
         top_k,
     );
-
-    let feedback_hist = state
-        .feedback_history
-        .read()
-        .expect("feedback lock")
-        .clone();
 
     let target_job = selected_job_id
         .as_ref()
