@@ -2492,6 +2492,27 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the AI privilege fixture roles in db/tests/production_api_fixture.sql"]
+    async fn production_rejects_ai_source_staging_and_approval_grants() {
+        for (url_env, error) in [
+            (
+                "STAFFMATCH_TEST_DB_AI_SOURCE_GRANT_URL",
+                "Production runtime must not own or have write privileges on AI sources or staging tables",
+            ),
+            (
+                "STAFFMATCH_TEST_DB_AI_STAGING_GRANT_URL",
+                "Production runtime must not own or have write privileges on AI sources or staging tables",
+            ),
+            (
+                "STAFFMATCH_TEST_DB_AI_EXECUTE_GRANT_URL",
+                "Production runtime must not have execute privileges on AI staging approval",
+            ),
+        ] {
+            assert_production_role_rejected(url_env, error).await;
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires a restricted TLS fixture with migrations 001 through 010"]
     async fn pre_011_schema_is_unavailable() {
         let repo = production_fixture_repo("STAFFMATCH_TEST_DB_PRE_011_URL");

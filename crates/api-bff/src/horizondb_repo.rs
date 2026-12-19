@@ -456,7 +456,25 @@ impl HorizonDbRepository {
                                 OR pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
                                 OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE')
                             )
-                        )
+                        ),
+                        EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_class c
+                            WHERE c.oid IN (
+                                pg_catalog.to_regclass('matching_core.job_orders'),
+                                pg_catalog.to_regclass('matching_core.staff_profiles'),
+                                pg_catalog.to_regclass('matching_core.job_order_ai_staging'),
+                                pg_catalog.to_regclass('matching_core.staff_ai_staging')
+                            ) AND (
+                                pg_catalog.pg_has_role(c.relowner, 'MEMBER')
+                                OR pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                                OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE')
+                            )
+                        ),
+                        pg_catalog.has_function_privilege(
+                            pg_catalog.to_regprocedure(
+                                'matching_core.approve_ai_staging(text,uuid,uuid,bigint,jsonb,double precision[],double precision,text)'
+                            ), 'EXECUTE'
+                        ) IS TRUE
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
                 )
@@ -490,6 +508,17 @@ impl HorizonDbRepository {
             if row.get::<_, bool>(5) {
                 return Err(HorizonDbError::QueryFailed(
                     "Production runtime must not own or have write privileges on tenant routing tables".into(),
+                ));
+            }
+            if row.get::<_, bool>(6) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production runtime must not own or have write privileges on AI sources or staging tables".into(),
+                ));
+            }
+            if row.get::<_, bool>(7) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production runtime must not have execute privileges on AI staging approval"
+                        .into(),
                 ));
             }
         }

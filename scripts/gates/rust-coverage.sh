@@ -8,6 +8,9 @@ case "$#:$*" in
     : "${STAFFMATCH_TEST_DB_MISSING_GRANT_URL:?set the missing-grant TLS URL for the current-schema fixture}"
     : "${STAFFMATCH_TEST_DB_VAULT_GRANT_URL:?set the vault-grant TLS URL for the current-schema fixture}"
     : "${STAFFMATCH_TEST_DB_ROUTING_GRANT_URL:?set the routing-grant TLS URL for the current-schema fixture}"
+    : "${STAFFMATCH_TEST_DB_AI_SOURCE_GRANT_URL:?set the AI source-grant TLS URL for the current-schema fixture}"
+    : "${STAFFMATCH_TEST_DB_AI_STAGING_GRANT_URL:?set the AI staging-grant TLS URL for the current-schema fixture}"
+    : "${STAFFMATCH_TEST_DB_AI_EXECUTE_GRANT_URL:?set the AI approval-grant TLS URL for the current-schema fixture}"
     : "${STAFFMATCH_TEST_DB_PRE_011_URL:?set the restricted TLS URL for the pre-011 fixture}"
     : "${HORIZONDB_CA_CERT:?set the TLS fixture CA certificate path}"
     set -- -- --include-ignored --test-threads=1

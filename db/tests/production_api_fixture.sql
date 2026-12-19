@@ -23,6 +23,28 @@ CREATE ROLE staffmatch_runtime_routing_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSW
 \ir ../grants/production_runtime.sql
 GRANT UPDATE (assigned_branch_ids) ON saas_control.tenant_user_roles TO staffmatch_runtime_routing_grant;
 
+SELECT to_regprocedure(
+    'matching_core.approve_ai_staging(text,uuid,uuid,bigint,jsonb,double precision[],double precision,text)'
+) IS NOT NULL AS has_ai_approval \gset
+\if :has_ai_approval
+CREATE ROLE staffmatch_runtime_ai_source_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
+\set runtime_role staffmatch_runtime_ai_source_grant
+\ir ../grants/production_runtime.sql
+GRANT DELETE ON matching_core.job_orders TO staffmatch_runtime_ai_source_grant;
+
+CREATE ROLE staffmatch_runtime_ai_staging_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
+\set runtime_role staffmatch_runtime_ai_staging_grant
+\ir ../grants/production_runtime.sql
+GRANT UPDATE (gate_status) ON matching_core.staff_ai_staging TO staffmatch_runtime_ai_staging_grant;
+
+CREATE ROLE staffmatch_runtime_ai_execute_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
+\set runtime_role staffmatch_runtime_ai_execute_grant
+\ir ../grants/production_runtime.sql
+GRANT EXECUTE ON FUNCTION matching_core.approve_ai_staging(
+    text, uuid, uuid, bigint, jsonb, double precision[], double precision, text
+) TO staffmatch_runtime_ai_execute_grant;
+\endif
+
 DO $$
 DECLARE
     reveal_rpc REGPROCEDURE := to_regprocedure('pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)');

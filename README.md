@@ -263,6 +263,8 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `/api/v1/readyz` は、接続と RLS に加え、参照・割当が依存するテーブル・ビュー・関数への実行用ロールの権限を確認します。本番では、必要な条件を満たさない場合や接続から権限確認までのプローブが5秒以内に完了しない場合に `503` を返します。
 
+本番 BFF は、実行用 DB ロールに求人・スタッフの元データまたは AI ステージング表の所有・書き込み権限（列単位を含む）、もしくは非公開の `matching_core.approve_ai_staging` の実行権限がある場合、readiness と DB を使う参照・割当を拒否します。付与済みの権限を変更する機能ではありません。
+
 本番の求人・スタッフ参照と割当では、接続からDB処理の完了までの期限を10秒とします。超過時は接続を閉じて `503 DATABASE_UNAVAILABLE` を返します。この期限にはDB処理後の割当ソルバーの実行時間は含みません。
 
 本番 BFF はインスタンスごとに、DBから候補を読み込んで割当を計算する処理を同時に1件だけ受け付けます。全体割当と差分割当は同じ枠を使い、空きがなければ待ち行列に入れず `503 ALLOCATION_BUSY` と `Retry-After: 1` を返します。求人・スタッフ参照にはこの制限を適用しません。
@@ -335,7 +337,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_VAULT_GRANT_URL`、`STAFFMATCH_TEST_DB_ROUTING_GRANT_URL`（最新 DB の `staffmatch_runtime_routing_grant` 用）、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意します。[CI の TLS 統合テスト](.github/workflows/quality.yml) と同じ接続先変数（最新 DB の通常ロールと誤設定ロール6種、010 までの DB の通常ロール）と `HORIZONDB_CA_CERT` を設定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 
