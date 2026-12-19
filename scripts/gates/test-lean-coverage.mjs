@@ -130,6 +130,8 @@ test("partially verified policies still block a release", () => {
   const registry = loadRegistry();
   const scope = loadScope();
   const audit = scope.policies.find(({ id }) => id === "audit-chain-structure");
+  audit.partial_invariant = audit.invariant;
+  audit.invariant = null;
   const result = measureScope(registry, scope, () => true);
   assert.ok(result.partial.includes(audit.id));
   assert.ok(result.uncovered.includes(audit.id));

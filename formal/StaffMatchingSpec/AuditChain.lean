@@ -112,26 +112,34 @@ structure SqlEntry where
   seq : Nat
   id : Int
   previousId : Option Int
+  previousHash : String
+  entryHash : String
 
-def sqlLinkConstraints (rows : List SqlEntry) : Prop :=
+def sqlPreviousHash (archiveHash : String) (previous : Option String) : String :=
+  previous.getD archiveHash
+
+def sqlLinkConstraints (archiveHash : String → String) (rows : List SqlEntry) : Prop :=
   (∀ a ∈ rows, ∀ b ∈ rows, a.tenant = b.tenant → a.seq = b.seq → a = b) ∧
     ∀ row ∈ rows, 0 < row.seq ∧
       (row.seq = 1 ↔ row.previousId = none) ∧
+      (row.seq = 1 → row.previousHash = sqlPreviousHash (archiveHash row.tenant) none) ∧
       (1 < row.seq → ∃ prev ∈ rows, prev.tenant = row.tenant ∧
-        prev.seq + 1 = row.seq ∧ row.previousId = some prev.id)
+        prev.seq + 1 = row.seq ∧ row.previousId = some prev.id ∧
+        row.previousHash = sqlPreviousHash (archiveHash row.tenant) (some prev.entryHash))
 
-theorem sql_predecessor_is_unique (rows : List SqlEntry) (row : SqlEntry)
-    (valid : sqlLinkConstraints rows) (present : row ∈ rows) (notGenesis : 1 < row.seq) :
+theorem sql_predecessor_is_unique (archiveHash : String → String) (rows : List SqlEntry) (row : SqlEntry)
+    (valid : sqlLinkConstraints archiveHash rows) (present : row ∈ rows) (notGenesis : 1 < row.seq) :
     ∃ prev ∈ rows, prev.tenant = row.tenant ∧ prev.seq + 1 = row.seq ∧
-      row.previousId = some prev.id ∧
+      row.previousId = some prev.id ∧ row.previousHash = prev.entryHash ∧
       ∀ other ∈ rows, other.tenant = row.tenant → other.seq + 1 = row.seq → other = prev := by
-  obtain ⟨prev, member, sameTenant, previousSeq, previousId⟩ := (valid.2 row present).2.2 notGenesis
-  refine ⟨prev, member, sameTenant, previousSeq, previousId, ?_⟩
+  obtain ⟨prev, member, sameTenant, previousSeq, previousId, previousHash⟩ :=
+    (valid.2 row present).2.2.2 notGenesis
+  refine ⟨prev, member, sameTenant, previousSeq, previousId, previousHash, ?_⟩
   intro other otherMember otherTenant otherSeq
   exact valid.1 other otherMember prev member (otherTenant.trans sameTenant.symm) (by omega)
 
-theorem sql_retained_entry_has_gap_free_prefix (rows : List SqlEntry)
-    (valid : sqlLinkConstraints rows) (row : SqlEntry) (present : row ∈ rows)
+theorem sql_retained_entry_has_gap_free_prefix (archiveHash : String → String) (rows : List SqlEntry)
+    (valid : sqlLinkConstraints archiveHash rows) (row : SqlEntry) (present : row ∈ rows)
     (position : Nat) (positive : 0 < position) (withinPrefix : position ≤ row.seq) :
     ∃ earlier ∈ rows, earlier.tenant = row.tenant ∧ earlier.seq = position := by
   have descend : ∀ (gap : Nat) (current : SqlEntry), current ∈ rows → current.seq = position + gap →
@@ -143,10 +151,19 @@ theorem sql_retained_entry_has_gap_free_prefix (rows : List SqlEntry)
       exact ⟨current, member, rfl, by omega⟩
     | succ n ih =>
       intro current member distance
-      obtain ⟨prev, prevMember, sameTenant, previousSeq, _, _⟩ :=
-        sql_predecessor_is_unique rows current valid member (by omega)
+      obtain ⟨prev, prevMember, sameTenant, previousSeq, _, _, _⟩ :=
+        sql_predecessor_is_unique archiveHash rows current valid member (by omega)
       obtain ⟨earlier, earlierMember, earlierTenant, earlierSeq⟩ := ih prev prevMember (by omega)
       exact ⟨earlier, earlierMember, earlierTenant.trans sameTenant, earlierSeq⟩
   exact descend (row.seq - position) row present (by omega)
+
+theorem sql_retained_entry_has_archived_genesis (archiveHash : String → String) (rows : List SqlEntry)
+    (valid : sqlLinkConstraints archiveHash rows) (row : SqlEntry) (present : row ∈ rows) :
+    ∃ first ∈ rows, first.tenant = row.tenant ∧ first.seq = 1 ∧ first.previousId = none ∧
+      first.previousHash = sqlPreviousHash (archiveHash row.tenant) none := by
+  obtain ⟨first, member, sameTenant, seq⟩ :=
+    sql_retained_entry_has_gap_free_prefix archiveHash rows valid row present 1 (by decide) (valid.2 row present).1
+  exact ⟨first, member, sameTenant, seq, ((valid.2 first member).2.1).mp seq,
+    sameTenant ▸ (valid.2 first member).2.2.1 seq⟩
 
 end StaffMatchingSpec.AuditChain

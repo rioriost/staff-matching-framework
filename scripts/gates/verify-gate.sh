@@ -24,6 +24,7 @@ run_g0_proof_coverage() (
   run_g0 &&
     node "$runner" generate "$oracles" &&
     node "$runner" source "$oracles" &&
+    bash "$ROOT_DIR/scripts/gates/audit-cutover.sh" &&
     node "$runner" implementation "$oracles" &&
     node "$runner" tls "$oracles" &&
     echo "[PASS] Registered Lean implementation coverage verified; this does not certify G6."

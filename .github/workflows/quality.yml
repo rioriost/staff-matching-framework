@@ -117,19 +117,7 @@ jobs:
       - name: Verify PII quota serialization across independent database sessions
         run: psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pii_reveal_concurrency.sql
       - name: Verify PII audit-chain migration preserves existing history and privileges
-        run: |
-          cutover_db_url="${TEST_DATABASE_URL%/*}/staffmatch_ci_pre_027"
-          migration=db/migrations/027_link_pii_access_audit_ledger.sql
-          psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE staffmatch_ci_pre_027'
-          for f in db/migrations/*.sql; do
-            [[ "$f" != "$migration" ]] || break
-            psql -Xq "$cutover_db_url" -v ON_ERROR_STOP=1 -f "$f"
-          done
-          TEST_DATABASE_URL="$cutover_db_url" psql -Xq "$cutover_db_url" -v ON_ERROR_STOP=1 \
-            -v "audit_chain_migration_file=$migration" -f db/tests/pii_audit_chain_cutover.sql
-          psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
-            -c 'DROP DATABASE staffmatch_ci_pre_027' \
-            -c 'DROP ROLE staffmatch_audit_cutover_owner, staffmatch_audit_cutover_caller'
+        run: bash scripts/gates/audit-cutover.sh
       - name: Verify AI approval serializes with source edits across database sessions
         run: psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/ai_review_concurrency.sql
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

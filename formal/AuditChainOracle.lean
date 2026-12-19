@@ -20,10 +20,13 @@ private def appendSteps : List Json × Ledger Nat := Id.run do
   for (source, tenant) in stream.enum do
     let row := nextRecord fixtureDigest tenant (ledger tenant) source
     let previous := (ledger tenant).find? (fun candidate => candidate.currentHash == row.prevHash)
+    let previousHash := sqlPreviousHash genesis (previous.map (·.currentHash))
+    let hashSource := (ledger tenant).find? (fun candidate => candidate.currentHash == previousHash)
     ledger := appendFor fixtureDigest ledger tenant source
     steps := Json.mkObj [
       ("source", toJson source), ("tenant", toJson tenant), ("sequence", toJson row.seq),
       ("previous_source", toJson (previous.map (·.payload))),
+      ("previous_hash_source", toJson (hashSource.map (·.payload))),
       ("snapshots", toJson (tenants.map fun scope => Json.mkObj [
         ("tenant", toJson scope), ("sources", toJson ((ledger scope).map (·.payload))),
         ("verified", toJson (verify fixtureDigest scope (ledger scope))) ])) ] :: steps

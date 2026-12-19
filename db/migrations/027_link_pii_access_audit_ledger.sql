@@ -1,16 +1,6 @@
 BEGIN;
 
--- A BIGSERIAL identity does not establish historical commit order. Adding a
--- NOT NULL column with no default checks the physical rows, even under FORCE
--- RLS, and takes the table lock through the rest of this empty-ledger cutover.
-DO $$
-BEGIN
-    ALTER TABLE pii_vault.pii_access_audit_ledger ADD COLUMN chain_sequence BIGINT NOT NULL;
-EXCEPTION WHEN not_null_violation THEN
-    RAISE EXCEPTION 'PII_AUDIT_CHAIN_CUTOVER: existing audit rows have no verified tenant-local order'
-        USING ERRCODE = '55000', HINT = 'Preserve the ledger; do not discard or renumber historical rows.';
-END;
-$$;
+LOCK TABLE pii_vault.pii_access_audit_ledger IN ACCESS EXCLUSIVE MODE;
 
 -- The existing definer, which must also own the ledger, is the only application
 -- path to this private state. Do not create grants to reconcile different owners.
@@ -48,11 +38,15 @@ END;
 $$;
 
 ALTER TABLE pii_vault.pii_access_audit_ledger
+    ADD COLUMN chain_sequence BIGINT,
     ADD COLUMN previous_audit_id BIGINT,
     ADD COLUMN previous_chain_sequence BIGINT GENERATED ALWAYS AS
         (CASE WHEN chain_sequence > 1 THEN chain_sequence - 1 END) STORED,
+    -- Existing rows are retained with NULL linkage, not put into an invented commit order.
     ADD CONSTRAINT pia_chain_genesis CHECK (
-        chain_sequence > 0 AND (chain_sequence = 1) = (previous_audit_id IS NULL)
+        CASE WHEN chain_sequence IS NULL THEN previous_audit_id IS NULL
+             ELSE chain_sequence > 0 AND (chain_sequence = 1) = (previous_audit_id IS NULL)
+        END
     ),
     ADD CONSTRAINT pia_chain_tenant_sequence UNIQUE (tenant_id, chain_sequence),
     ADD CONSTRAINT pia_chain_record UNIQUE (tenant_id, chain_sequence, audit_id),
@@ -112,7 +106,7 @@ BEGIN
     -- while the token update waited; higher isolation fails on a stale token.
     SELECT a.chain_sequence, a.audit_id INTO v_tip_sequence, v_tip_id
     FROM pii_vault.pii_access_audit_ledger a
-    WHERE a.tenant_id = NEW.tenant_id
+    WHERE a.tenant_id = NEW.tenant_id AND a.chain_sequence IS NOT NULL
     ORDER BY a.chain_sequence DESC LIMIT 1;
 
     NEW.chain_sequence := COALESCE(v_tip_sequence, 0) + 1;

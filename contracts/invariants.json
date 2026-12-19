@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 159,
+  "theorems_count": 160,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -310,20 +310,20 @@
       "lean_definitions": [
         "AuditChain.Digest", "AuditChain.Ledger", "AuditChain.genesis", "AuditChain.recordDigest",
         "AuditChain.tip", "AuditChain.verify", "AuditChain.nextRecord", "AuditChain.append", "AuditChain.appendFor",
-        "AuditChain.sqlLinkConstraints"
+        "AuditChain.sqlPreviousHash", "AuditChain.sqlLinkConstraints"
       ],
       "sub_theorems": [
         "AuditChain.audit_next_record_uses_sequence_and_tip", "AuditChain.audit_append_verifies_iff",
         "AuditChain.audit_append_preserves_other_tenant", "AuditChain.audit_append_preserves_ledger_integrity",
         "AuditChain.audit_verified_prefix_remains_valid", "AuditChain.sql_predecessor_is_unique",
-        "AuditChain.sql_retained_entry_has_gap_free_prefix"
+        "AuditChain.sql_retained_entry_has_gap_free_prefix", "AuditChain.sql_retained_entry_has_archived_genesis"
       ],
       "proof_suites": ["audit-chain"],
       "requires_postgres": true,
-      "description": "Lean specifies tenant-local sequence and predecessor linkage with an abstract digest. The Rust demo appends and verifies generated histories; the PostgreSQL fixture compares the structural projection through the real reveal RPC and tests concurrent appends separately. Migration 027 supports empty-ledger cutover only. This is partial coverage: SQL predecessor IDs are not digests, and neither test establishes historical continuity, durable retention or external anchoring.",
+      "description": "Lean verifies tenant-local sequence and digest predecessor linkage, including a gap-free retained prefix and a genesis linked to a tenant-specific archive digest. The Rust demo appends and verifies generated histories; the PostgreSQL fixture compares sequence, predecessor ID and hash through the real reveal RPC and tests concurrent appends and preservation of pre-chain rows. Legacy rows are snapshotted without inferring chronology. Digest primitives, durable retention and external anchoring are separate concerns.",
       "rust_target": "crates/security-guard::AuditLedger",
       "rust_tests": ["crates/security-guard::audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"],
-      "db_target": "db/migrations/027_link_pii_access_audit_ledger.sql",
+      "db_target": "db/migrations/029_hash_pii_access_audit_chain.sql",
       "sql_tests": ["db/tests/pgtap/joint/audit_chain.sql", "db/tests/pii_reveal_concurrency.sql", "db/tests/pii_audit_chain_cutover.sql"],
       "ci_gates": ["G0", "G1", "G2"]
     },
@@ -721,7 +721,7 @@
       "oracle": ["--audit-chain"],
       "oracle_env": "STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH",
       "rust": {"staff-matching-security-guard": ["audit_chain_oracle_tests::lean4_audit_chain_matches_demo_ledger"]},
-      "postgres": {"file": "db/tests/pgtap/joint/audit_chain.sql", "variable": "audit_chain_cases_file", "assertions": 25}
+      "postgres": {"file": "db/tests/pgtap/joint/audit_chain.sql", "variable": "audit_chain_cases_file", "assertions": 46}
     },
     "matching-feature-score": {
       "oracle": ["--matching-feature-score"],

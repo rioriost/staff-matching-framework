@@ -8,16 +8,21 @@ DO $$ BEGIN RAISE EXCEPTION 'Pass -v audit_chain_cases_file=PATH for the generat
 \setenv STAFFMATCH_AUDIT_CHAIN_CASES_FILE
 
 BEGIN;
-SELECT plan(25);
+SELECT plan(46);
 
 CREATE TEMP TABLE audit_manifest AS SELECT :'audit_chain_oracle'::jsonb AS doc;
 \unset audit_chain_oracle
 SELECT ok(doc -> 'schema_version' = '1'::jsonb
-          AND jsonb_array_length(doc -> 'append_steps') = 6,
+          AND jsonb_array_length(doc -> 'append_steps') = 6
+          AND NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(doc -> 'append_steps') AS append(step)
+              WHERE jsonb_typeof(step -> 'previous_hash_source') IS NULL
+                 OR jsonb_typeof(step -> 'previous_hash_source') NOT IN ('null', 'number')
+          ),
           'The Lean artifact has six model appends') FROM audit_manifest;
 
--- Only the model's sequence and predecessor identities are compared. A SQL
--- audit ID is not a digest and the SQL ledger does not implement digest checks.
+-- Resolve model digest references against real PostgreSQL entries. The model
+-- specifies linkage, not the SQL implementation's byte encoding.
 CREATE TEMP TABLE audit_cases AS
 SELECT step.*, md5('audit-chain-tenant:' || tenant)::uuid AS tenant_id,
        md5('audit-chain-actor:' || source)::uuid AS actor_id,
@@ -27,7 +32,8 @@ SELECT step.*, md5('audit-chain-tenant:' || tenant)::uuid AS tenant_id,
        md5('audit-chain-proposal:' || tenant)::uuid AS proposal_id,
        md5('audit-chain-authorization:' || tenant)::uuid AS authorization_id
 FROM audit_manifest CROSS JOIN LATERAL jsonb_to_recordset(doc -> 'append_steps')
-    AS step(source integer, tenant text, sequence bigint, previous_source integer, snapshots jsonb);
+    AS step(source integer, tenant text, sequence bigint, previous_source integer,
+            previous_hash_source integer, snapshots jsonb);
 
 CREATE TEMP VIEW audit_scopes AS
 SELECT DISTINCT tenant, tenant_id, staff_id, order_id, branch_id, proposal_id, authorization_id FROM audit_cases;
@@ -74,11 +80,15 @@ SELECT ok(NOT has_schema_privilege('staffmatch_pgtap_audit_runtime', 'pii_vault'
               'pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)', 'EXECUTE')
           AND NOT has_function_privilege('staffmatch_pgtap_audit_runtime',
               'pii_vault.assign_pii_audit_chain_link()', 'EXECUTE')
-          AND NOT has_table_privilege('staffmatch_pgtap_audit_runtime',
+          AND NOT has_function_privilege('staffmatch_pgtap_audit_runtime',
+              'pii_vault.audit_payload_hash(pii_vault.pii_access_audit_ledger)', 'EXECUTE')
+          AND NOT has_function_privilege('staffmatch_pgtap_audit_runtime',
+              'pii_vault.audit_link_hash(pii_vault.pii_access_audit_ledger)', 'EXECUTE')
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_runtime',
               'pii_vault.staff_pii_identities', 'SELECT')
-          AND NOT has_table_privilege('staffmatch_pgtap_audit_runtime',
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_runtime',
               'pii_vault.pii_access_audit_ledger', 'SELECT,INSERT')
-          AND NOT has_table_privilege('staffmatch_pgtap_audit_runtime',
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_runtime',
               'pii_vault.pii_audit_chain_serializers', 'SELECT,INSERT,UPDATE'),
           'Runtime cannot use the vault, execute reveal, or access the ledger or serializer');
 
@@ -86,9 +96,15 @@ CREATE ROLE staffmatch_pgtap_audit_reveal NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA pii_vault TO staffmatch_pgtap_audit_reveal;
 SELECT ok(NOT has_function_privilege('staffmatch_pgtap_audit_reveal',
               'pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)', 'EXECUTE')
-          AND NOT has_table_privilege('staffmatch_pgtap_audit_reveal',
+          AND NOT has_function_privilege('staffmatch_pgtap_audit_reveal',
+              'pii_vault.audit_payload_hash(pii_vault.pii_access_audit_ledger)', 'EXECUTE')
+          AND NOT has_function_privilege('staffmatch_pgtap_audit_reveal',
+              'pii_vault.audit_link_hash(pii_vault.pii_access_audit_ledger)', 'EXECUTE')
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_reveal',
               'pii_vault.staff_pii_identities', 'SELECT')
-          AND NOT has_table_privilege('staffmatch_pgtap_audit_reveal',
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_reveal',
+              'pii_vault.pii_access_audit_ledger', 'SELECT,INSERT')
+          AND NOT has_any_column_privilege('staffmatch_pgtap_audit_reveal',
               'pii_vault.pii_audit_chain_serializers', 'SELECT,INSERT,UPDATE'),
           'Isolated fixture starts without reveal EXECUTE, PII reads or chain-state access');
 GRANT EXECUTE ON FUNCTION pii_vault.reveal_staff_contact(uuid,uuid,text,uuid)
@@ -99,6 +115,8 @@ DECLARE
     c audit_cases%ROWTYPE;
     contact record;
     prior_id bigint;
+    prior_hash bytea := decode(repeat('00', 32), 'hex');
+    digest_ok boolean;
     actual jsonb;
     expected jsonb;
 BEGIN
@@ -126,6 +144,19 @@ BEGIN
         'Operator', c.proposal_id, 'candidate_offer_call', c.authorization_id));
     RETURN NEXT is(actual, expected, format('step %s: sequence, predecessor and original attribution', step));
 
+    IF c.previous_hash_source IS NOT NULL THEN
+        SELECT a.entry_hash INTO STRICT prior_hash
+        FROM pii_vault.pii_access_audit_ledger a JOIN audit_cases p ON a.operator_id = p.actor_id
+        WHERE p.source = c.previous_hash_source AND a.tenant_id = c.tenant_id;
+    END IF;
+    SELECT a.previous_hash = prior_hash AND octet_length(a.entry_hash) = 32
+        AND a.entry_hash <> a.previous_hash
+        AND a.entry_hash = pii_vault.audit_link_hash(a)
+        AND a.archive_hash_anchor IS NOT DISTINCT FROM
+            (CASE WHEN c.previous_hash_source IS NULL THEN prior_hash END)
+    INTO STRICT digest_ok FROM pii_vault.pii_access_audit_ledger a WHERE a.operator_id = c.actor_id;
+    RETURN NEXT ok(digest_ok, format('step %s: model digest linkage and fresh bound digest', step));
+
     SELECT jsonb_object_agg(scope.tenant, COALESCE((
         SELECT jsonb_agg(a.operator_id ORDER BY a.chain_sequence)
         FROM pii_vault.pii_access_audit_ledger a
@@ -151,9 +182,36 @@ SELECT throws_ok(
       WHERE source = 0$$,
     '23514', 'PII audit chain links are assigned by the ledger', 'A caller cannot assign a sequence directly');
 SELECT throws_ok(
-    $$UPDATE pii_vault.pii_access_audit_ledger SET audit_id = -1 WHERE operator_id =
-        (SELECT actor_id FROM audit_cases WHERE source = 5)$$,
-    '23514', 'PII audit record identifiers and chain links cannot change', 'An existing audit identity cannot change');
+    format($$INSERT INTO pii_vault.pii_access_audit_ledger
+        (tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, %I)
+        SELECT tenant_id, actor_id, 'Operator', staff_id, proposal_id, 'candidate_offer_call',
+            decode(repeat('00', 32), 'hex') FROM audit_cases WHERE source = 0$$, field),
+    '23514', 'PII audit chain links are assigned by the ledger', 'A caller cannot assign ' || field
+)
+FROM (VALUES ('previous_hash'), ('entry_hash')) AS digests(field);
+SELECT throws_ok(
+    format('UPDATE pii_vault.pii_access_audit_ledger SET %I = %s WHERE operator_id =
+            (SELECT actor_id FROM audit_cases WHERE source = 4)', field, replacement),
+    '23514', 'PII audit ' || message || ' cannot change', 'A recorded ' || field || ' cannot change'
+)
+FROM (VALUES
+    ('audit_id', '-1', 'record identifiers and chain links'),
+    ('tenant_id', 'md5(''other tenant'')::uuid', 'record identifiers and chain links'),
+    ('chain_sequence', '4', 'record identifiers and chain links'),
+    ('previous_audit_id', '-2', 'record identifiers and chain links'),
+    ('previous_hash', 'set_byte(previous_hash, 0, (get_byte(previous_hash, 0) + 1) % 256)',
+        'record identifiers and chain links'),
+    ('entry_hash', 'set_byte(entry_hash, 0, (get_byte(entry_hash, 0) + 1) % 256)',
+        'record identifiers and chain links'),
+    ('operator_id', 'md5(''other operator'')::uuid', 'event payload'),
+    ('operator_role', '''ComplianceOfficer''', 'event payload'),
+    ('staff_id', 'md5(''other staff'')::uuid', 'event payload'),
+    ('proposal_id', 'md5(''other proposal'')::uuid', 'event payload'),
+    ('purpose_code', '''emergency_safety''', 'event payload'),
+    ('client_ip', '''192.0.2.33''::inet', 'event payload'),
+    ('revealed_at', 'revealed_at + interval ''1 microsecond''', 'event payload'),
+    ('authorization_id', 'NULL', 'event payload')
+) AS edits(field, replacement, message);
 SELECT throws_ok(
     $$DELETE FROM pii_vault.pii_access_audit_ledger WHERE operator_id =
         (SELECT actor_id FROM audit_cases WHERE source = 0)$$,
@@ -172,9 +230,11 @@ FROM audit_cases CROSS JOIN (VALUES (-1), (-2)) AS identifiers(id)
 WHERE source = 4 ORDER BY id DESC;
 
 SELECT is(
-    (SELECT jsonb_agg(jsonb_build_array(chain_sequence, audit_id, previous_audit_id) ORDER BY chain_sequence)
+    (SELECT jsonb_agg(jsonb_build_array(chain_sequence, audit_id, previous_audit_id, previous_hash)
+                      ORDER BY chain_sequence)
      FROM pii_vault.pii_access_audit_ledger WHERE audit_id IN (-1, -2)),
-    (SELECT jsonb_build_array(jsonb_build_array(4, -1, audit_id), jsonb_build_array(5, -2, -1))
+    (SELECT jsonb_build_array(jsonb_build_array(4, -1, audit_id, entry_hash),
+        jsonb_build_array(5, -2, -1, (SELECT entry_hash FROM pii_vault.pii_access_audit_ledger WHERE audit_id = -1)))
      FROM pii_vault.pii_access_audit_ledger
      WHERE operator_id = (SELECT actor_id FROM audit_cases WHERE source = 4) AND audit_id NOT IN (-1, -2)),
     'Skipped inserts do not consume a position, and ID ordering is irrelevant for multi-row appends');
