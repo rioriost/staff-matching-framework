@@ -1,3 +1,5 @@
+#![cfg_attr(all(test, coverage_nightly), feature(coverage_attribute))]
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use staff_matching_domain::{JobRequisition, StaffProfile};
@@ -759,6 +761,7 @@ impl WasmPluginSandbox {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use serde::Deserialize;

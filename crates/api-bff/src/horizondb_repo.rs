@@ -973,6 +973,7 @@ async fn apply_sql_directory(client: &Client, dir: &str) -> Result<(), HorizonDb
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

@@ -1,3 +1,5 @@
+#![cfg_attr(all(test, coverage_nightly), feature(coverage_attribute))]
+
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{FeedbackReasonCode, FeedbackVerdict, OperatorWeights, ScoreBreakdown};
 
@@ -586,6 +588,7 @@ pub fn update_weight_negative(w_bp: i64, eta_bp: i64, feature_bp: i64) -> i64 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use serde::Deserialize;

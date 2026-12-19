@@ -3,6 +3,9 @@ name = "staff-matching-security-guard"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 staff-matching-domain = { path = "../domain" }
 serde.workspace = true

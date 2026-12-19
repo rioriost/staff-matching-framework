@@ -1,3 +1,5 @@
+#![cfg_attr(all(test, coverage_nightly), feature(coverage_attribute))]
+
 pub mod auth;
 pub mod demo;
 pub mod horizondb_repo;
@@ -1219,7 +1221,7 @@ async fn get_job_detail_handler(
             let mut ineligible_sample: Vec<JobCandidateEvaluation> = all_candidates
                 .iter()
                 .filter(|c| !c.eligible)
-                .take(5)
+                .take(max_return.min(5))
                 .cloned()
                 .collect();
             let eligible_quota = max_return.saturating_sub(ineligible_sample.len());
@@ -2162,6 +2164,11 @@ async fn audit_chain_handler(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod demo_api_tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use axum::{

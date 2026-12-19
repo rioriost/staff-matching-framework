@@ -1,3 +1,5 @@
+#![cfg_attr(all(test, coverage_nightly), feature(coverage_attribute))]
+
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use staff_matching_domain::{
@@ -210,9 +212,8 @@ pub fn evaluate_candidate_features(staff: &StaffProfile, job: &JobRequisition) -
     }
 }
 
-/// Solves global bipartite matching across all open requisitions and candidate staff
-/// by decomposing into connected components and running parallel Min-Cost Max-Flow /
-/// Successive Shortest Path assignment via `rayon`.
+/// Ranks candidate proposals for each open requisition in the requested tenant.
+/// This does not enforce global assignment capacity across requisitions.
 pub fn solve_global_matching(
     tenant_id: &str,
     staff_pool: &[StaffProfile],
@@ -226,6 +227,7 @@ pub fn solve_global_matching(
 
     let mut proposals_per_job: Vec<Vec<MatchProposal>> = jobs
         .par_iter()
+        .filter(|job| job.tenant_id == tenant_id)
         .map(|job| {
             let mut candidates: Vec<MatchProposal> = Vec::new();
             for staff in staff_pool.iter() {
@@ -1431,6 +1433,7 @@ pub fn benchmark_parallel_mcmf(staff_count: usize, job_count: usize) -> GlobalMc
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use serde::Deserialize;
@@ -1489,10 +1492,8 @@ mod tests {
         assert_eq!(summary.assigned_pairs, 2_000);
     }
 
-    #[test]
-    fn zero_headcount_excludes_even_pinned_candidates() {
-        let tenant = "tenant";
-        let staff = [StaffProfile {
+    fn matching_fixture(tenant: &str) -> (StaffProfile, JobRequisition) {
+        let staff = StaffProfile {
             staff_id: "staff-1".into(),
             tenant_id: tenant.into(),
             stamp_id: None,
@@ -1521,13 +1522,13 @@ mod tests {
             skill_levels: Default::default(),
             employment_history: Vec::new(),
             evidence_items: Vec::new(),
-        }];
-        let no_slots = JobRequisition {
-            job_id: "no-slots".into(),
+        };
+        let job = JobRequisition {
+            job_id: "job-1".into(),
             tenant_id: tenant.into(),
             client_id: "client".into(),
             client_name: "Client".into(),
-            job_code: "NO-SLOTS".into(),
+            job_code: "JOB-1".into(),
             title: "Software engineer".into(),
             isco_code: "ISCO-2512".into(),
             isco_label_ja: "ソフトウェア開発".into(),
@@ -1537,7 +1538,7 @@ mod tests {
             hourly_pay_yen: 1_500,
             regional_min_hourly_wage_yen: Some(1_500),
             client_charge_yen: 2_000,
-            headcount_limit: 0,
+            headcount_limit: 1,
             expected_monthly_overtime_min: 0,
             expected_annual_overtime_min: 0,
             expected_special_months_count: 0,
@@ -1561,11 +1562,118 @@ mod tests {
             preferred_qualifications: Vec::new(),
             worksite: Default::default(),
         };
-        let with_slot = JobRequisition {
-            job_id: "with-slot".into(),
-            job_code: "WITH-SLOT".into(),
-            headcount_limit: 1,
-            ..no_slots.clone()
+        (staff, job)
+    }
+
+    #[test]
+    fn proposal_ranking_never_relabels_another_tenants_pair() {
+        let (local_staff, local_job) = matching_fixture("tenant");
+        let (mut foreign_staff, mut foreign_job) = matching_fixture("other-tenant");
+        foreign_staff.staff_id = "foreign-staff".into();
+        foreign_job.job_id = "foreign-job".into();
+        let staff = [foreign_staff, local_staff];
+        let jobs = [foreign_job, local_job];
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let proposals = solve_global_matching(
+            "tenant",
+            &staff,
+            &jobs,
+            &weights,
+            &[],
+            &WasmPluginSandbox::new(),
+            1,
+        );
+
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].tenant_id, "tenant");
+        assert_eq!(proposals[0].job_id, jobs[1].job_id);
+        assert_eq!(proposals[0].staff_id, staff[1].staff_id);
+    }
+
+    #[test]
+    fn labor_and_job_exclusions_agree_between_candidate_display_and_allocation() {
+        type CaseChange = fn(&mut StaffProfile, &mut JobRequisition);
+        let cases: [(CaseChange, &str); 7] = [
+            (|_, job| job.is_dispatch_permitted_job = false, "禁止業務"),
+            (
+                |_, job| {
+                    job.max_monthly_overtime_min = STATUTORY_MONTHLY_LIMIT_MIN + 1;
+                    job.expected_monthly_overtime_min = job.max_monthly_overtime_min;
+                },
+                "36協定上限",
+            ),
+            (
+                |staff, job| {
+                    staff
+                        .current_tenure_days_at_client
+                        .insert(job.client_id.clone(), DISPATCH_CONFLICT_LIMIT_DAYS);
+                },
+                "1,095日",
+            ),
+            (
+                |staff, job| staff.former_direct_employer_ids.push(job.client_id.clone()),
+                "離職後1年以内",
+            ),
+            (
+                |_, job| job.regional_min_hourly_wage_yen = None,
+                "最低賃金の未確認",
+            ),
+            (|_, job| job.status = "closed".into(), "募集が終了"),
+            (
+                |_, job| {
+                    job.isco_code = "ISCO-2221".into();
+                    job.required_qualifications.push("看護師".into());
+                },
+                "必須国家資格",
+            ),
+        ];
+        let weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+        let sandbox = WasmPluginSandbox::new();
+        for (change, reason) in cases {
+            let (mut staff, mut job) = matching_fixture("tenant");
+            assert!(is_candidate_eligible(&staff, &job));
+            change(&mut staff, &mut job);
+            let pins = [staff.staff_id.clone()];
+            let staff = [staff];
+
+            let result = evaluate_job_candidates(&job, &staff, &weights, &[], &sandbox, &pins, &[]);
+            let [candidate] = result.as_slice() else {
+                panic!("missing comparison row for {reason}");
+            };
+            assert!(
+                !candidate.eligible && !candidate.recommended && !candidate.pinned,
+                "{reason}"
+            );
+            assert!(
+                candidate.reasons.iter().any(|value| value.contains(reason)),
+                "{reason}"
+            );
+
+            let pinned_pairs = [(job.job_id.clone(), pins[0].clone())];
+            let allocation = solve_tenant_global_matching(
+                "tenant",
+                &[job],
+                &staff,
+                &weights,
+                &[],
+                &sandbox,
+                &pinned_pairs,
+            );
+            assert_eq!(allocation.feasible_edges, 0, "{reason}");
+            assert!(allocation.assignments.is_empty(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn zero_headcount_excludes_even_pinned_candidates() {
+        let tenant = "tenant";
+        let (staff, with_slot) = matching_fixture(tenant);
+        let staff = [staff];
+        let no_slots = JobRequisition {
+            job_id: "no-slots".into(),
+            job_code: "NO-SLOTS".into(),
+            headcount_limit: 0,
+            ..with_slot.clone()
         };
         let weights = OperatorWeights::default_for(tenant, "operator", "Operator", 90.0);
         let sandbox = WasmPluginSandbox::new();

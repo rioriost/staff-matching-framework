@@ -358,6 +358,14 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: limit
+          in: query
+          required: false
+          description: Maximum candidate rows returned, including ineligible candidates. Summary counts reflect the full evaluation. The effective limit is clamped to 1–1000.
+          schema:
+            type: integer
+            minimum: 0
+            default: 500
       responses:
         "200":
           description: Per-job candidate evaluation list

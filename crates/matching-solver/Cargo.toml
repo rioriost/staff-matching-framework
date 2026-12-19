@@ -3,6 +3,9 @@ name = "staff-matching-solver"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 staff-matching-domain = { path = "../domain" }
 staff-matching-feedback-learning = { path = "../feedback-learning" }

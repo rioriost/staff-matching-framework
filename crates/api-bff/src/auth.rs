@@ -387,6 +387,7 @@ pub fn authenticate_request(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
