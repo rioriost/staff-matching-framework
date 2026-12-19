@@ -844,23 +844,29 @@ mod tests {
     #[test]
     fn real_wasm_binary_execution_and_sandbox_security_invariants() {
         let sandbox = WasmPluginSandbox::new();
-        for desc in sandbox.list_plugins() {
+        for (name, expected_bp) in [
+            ("it-cloud-cert-accelerator", 950),
+            ("nursing-night-shift-bonus", 1200),
+            ("manufacturing-forklift-safety", 450),
+        ] {
+            let desc = sandbox
+                .list_plugins()
+                .iter()
+                .find(|desc| desc.plugin_name == name)
+                .expect("built-in scoring plugin must be advertised");
             let bin = sandbox
-                .get_wasm_binary(&desc.plugin_name)
+                .get_wasm_binary(name)
                 .expect("compiled wasm binary must exist");
             assert!(bin.starts_with(b"\x00asm\x01\x00\x00\x00"));
             assert_eq!(bin.len(), desc.wasm_size_bytes);
+            let (score, fuel) = execute_wasm_scoring_module(bin, [1, 1, 28], 50, 16).unwrap();
+            assert_eq!(score, expected_bp, "{name}");
+            assert!(fuel > 0);
         }
 
-        // Verify IT plugin .wasm execution
         let it_wasm = sandbox
             .get_wasm_binary("it-cloud-cert-accelerator")
             .unwrap();
-        let (out_match, fuel_match) =
-            execute_wasm_scoring_module(it_wasm, [1, 1, 28], DEFAULT_FUEL_BUDGET, 16).unwrap();
-        assert_eq!(out_match, 950);
-        assert!(fuel_match > 0 && fuel_match < 50);
-
         let (out_fallback, _) =
             execute_wasm_scoring_module(it_wasm, [0, 1, 28], DEFAULT_FUEL_BUDGET, 16).unwrap();
         assert_eq!(out_fallback, 150);
@@ -887,6 +893,69 @@ mod tests {
                 max_pages: 256
             })
         );
+    }
+
+    #[test]
+    fn built_in_plugin_bonus_requires_the_requested_plugin_and_both_matches() {
+        let sandbox = WasmPluginSandbox::new();
+        let mut staff: StaffProfile = serde_json::from_value(serde_json::json!({
+            "staff_id": "staff", "tenant_id": "tenant", "staff_code": "S-1",
+            "masked_display_name": "Staff", "home_station_code": "A", "home_station_name": "A",
+            "prefecture_name": "東京都", "isco_codes": [], "skill_summary": "",
+            "qualifications": [], "desired_hourly_yen": 1500, "rating_score": 0.0,
+            "retention_rate_6m": 0.0, "embedding_proj": [0, 0, 0, 0, 0, 0, 0, 0],
+            "prior_client_ids": [], "current_tenure_days_at_client": {}, "former_direct_employer_ids": []
+        }))
+        .unwrap();
+        let mut job: JobRequisition = serde_json::from_value(serde_json::json!({
+            "job_id": "job", "tenant_id": "tenant", "client_id": "client", "client_name": "Client",
+            "job_code": "J-1", "title": "Job", "isco_code": "", "isco_label_ja": "",
+            "is_dispatch_permitted_job": true, "work_station_code": "B", "work_station_name": "B",
+            "hourly_pay_yen": 1500, "client_charge_yen": 2000, "headcount_limit": 1,
+            "expected_monthly_overtime_min": 0, "expected_annual_overtime_min": 0,
+            "expected_special_months_count": 0, "expected_holiday_work_days": 0,
+            "has_special_clause": false, "max_monthly_overtime_min": 0, "max_annual_overtime_min": 0,
+            "max_special_months_count": 0, "max_holiday_work_days": 0, "required_qualifications": [],
+            "embedding_proj": [0, 0, 0, 0, 0, 0, 0, 0], "distance_km_by_station": {}
+        }))
+        .unwrap();
+
+        let it = "it-cloud-cert-accelerator";
+        let nursing = "nursing-night-shift-bonus";
+        let forklift = "manufacturing-forklift-safety";
+        let forklift_course = "フォークリフト運転技能講習修了";
+        let forklift_certificate = " フォークリフト運転技能講習修了証 ";
+        let forklift_scheduled = "フォークリフト運転技能講習修了予定";
+        for (plugin, qualification, occupation, raw_bp, bonus) in [
+            (it, "Azure Administrator", "ISCO-2512", Some(950), true),
+            (it, "Cloud Architect", "ISCO-2521", Some(950), true),
+            (it, "Rust programming", "ISCO-2512", Some(950), true),
+            (it, "看護師免許", "ISCO-2512", Some(150), false),
+            (it, "Azure Administrator", "ISCO-2221", Some(150), false),
+            (it, "看護師免許", "ISCO-2221", Some(150), false),
+            (nursing, "看護師免許", "ISCO-2221", Some(1200), true),
+            (nursing, "保健師免許", "ISCO-2221", Some(1200), true),
+            (nursing, "救急対応研修", "ISCO-2221", Some(1200), true),
+            (nursing, "医療事務研修", "ISCO-2221", Some(0), false),
+            (nursing, "看護師免許", "ISCO-2222", Some(0), false),
+            (forklift, forklift_course, "ISCO-8344", Some(450), true),
+            (forklift, forklift_certificate, "ISCO-8344", Some(450), true),
+            (forklift, forklift_scheduled, "ISCO-8344", Some(0), false),
+            (forklift, forklift_course, "ISCO-8343", Some(0), false),
+            ("unknown", "Azure Administrator", "ISCO-2512", None, false),
+        ] {
+            staff.qualifications = vec![qualification.into()];
+            job.isco_code = occupation.into();
+            let receipt = sandbox.evaluate_plugin(plugin, &staff, &job, None, false);
+            let case = format!("{plugin} / {qualification} / {occupation}");
+
+            assert_eq!(receipt.plugin_name, plugin, "{case}");
+            assert_eq!(receipt.raw_delta_bp, raw_bp, "{case}");
+            assert_eq!(receipt.clamped_delta_bp, raw_bp.unwrap_or(0), "{case}");
+            assert_eq!(receipt.badge_label_ja.is_some(), bonus, "{case}");
+            assert_eq!(receipt.fuel_consumed > 0, raw_bp.is_some(), "{case}");
+            assert!(!receipt.trapped_or_timed_out, "{case}");
+        }
     }
 
     #[test]
@@ -920,9 +989,42 @@ mod tests {
             Ok((-13, 8))
         );
         assert_eq!(
+            execute_wasm_scoring_module(&wasm, [4, 3, 3], 8, 16),
+            Ok((3, 8))
+        );
+        assert_eq!(
             execute_wasm_scoring_module(&wasm, [10, 3, 2], 7, 16),
             Err(WasmVmError::OutOfFuel { consumed: 7 })
         );
+    }
+
+    #[test]
+    fn successful_receipt_scales_the_clamped_basis_points() {
+        for (raw_bp, clamped_bp, score) in [
+            (-2_000, -1_500, -0.15),
+            (-37, -37, -0.0037),
+            (0, 0, 0.0),
+            (925, 925, 0.0925),
+            (2_000, 1_500, 0.15),
+        ] {
+            let receipt = PluginExecutionReceipt::from_execution(
+                "score-fixture",
+                Ok((raw_bp, 7)),
+                20,
+                None,
+                "scored".into(),
+            );
+
+            assert_eq!(receipt.raw_delta_bp, Some(raw_bp));
+            assert_eq!(receipt.clamped_delta_bp, clamped_bp);
+            assert!(
+                (receipt.clamped_delta_score - score).abs() < 1e-12,
+                "{raw_bp} bp: expected {score}, got {}",
+                receipt.clamped_delta_score
+            );
+            assert_eq!(receipt.fuel_consumed, 7);
+            assert!(!receipt.trapped_or_timed_out);
+        }
     }
 
     #[test]
@@ -966,6 +1068,46 @@ mod tests {
             execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
             Err(WasmVmError::MalformedModule("missing function end"))
         );
+
+        // The last byte is consumed as an immediate in executed or skipped code.
+        for instructions in [
+            &[0x41][..],
+            &[0x41, 0, 0x04, 0x40, 0x41],
+            &[0x41, 1, 0x04, 0x40, 0x05, 0x41],
+        ] {
+            let wasm = assemble_scoring_wasm_module(instructions, 256);
+            assert_eq!(
+                execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+                Err(WasmVmError::MalformedModule("missing function end")),
+                "{instructions:x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoring_decoder_distinguishes_the_header_from_truncated_entries() {
+        let header = b"\0asm\x01\0\0\0";
+        assert_eq!(
+            execute_wasm_scoring_module(&header[..7], [0; 3], 8, 16),
+            Err(WasmVmError::InvalidMagicOrVersion)
+        );
+        assert_eq!(
+            execute_wasm_scoring_module(header, [0; 3], 8, 16),
+            Err(WasmVmError::ExportNotFound)
+        );
+        for (section, error) in [
+            // One export with a name but no kind or index.
+            (&[0x07, 3, 1, 1, b'x'][..], "export entry truncated"),
+            // One function declares a body of one byte, but the section ends first.
+            (&[0x0a, 2, 1, 1][..], "function body truncated"),
+        ] {
+            let mut wasm = header.to_vec();
+            wasm.extend_from_slice(section);
+            assert_eq!(
+                execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
+                Err(WasmVmError::MalformedModule(error))
+            );
+        }
     }
 
     #[test]
@@ -996,28 +1138,29 @@ mod tests {
 
     #[test]
     fn scoring_memory_declarations_require_a_valid_explicit_bound() {
-        let wasm = assemble_scoring_wasm_module(&[0x41, 7], 1);
-        assert_eq!(
-            execute_wasm_scoring_module(&wasm, [0; 3], 8, 0),
-            Err(WasmVmError::MemoryLimitExceeded {
-                pages: 1,
-                max_pages: 0
-            })
-        );
         let invalid_range = assemble_scoring_wasm_module(&[0x41, 7], 0);
         assert_eq!(
             execute_wasm_scoring_module(&invalid_range, [0; 3], 8, 16),
             Err(WasmVmError::MalformedModule("memory maximum below minimum"))
         );
 
-        let mut unbounded = wasm;
-        let memory = unbounded
+        let mut wasm = assemble_scoring_wasm_module(&[0x41, 7], 16);
+        let memory = wasm
             .windows(6)
-            .position(|bytes| bytes == [5, 4, 1, 1, 1, 1])
+            .position(|bytes| bytes == [5, 4, 1, 1, 1, 16])
             .unwrap();
-        unbounded.splice(memory..memory + 6, [5, 3, 1, 0, 1]);
+        wasm[memory + 4] = 16; // Both limits equal one MiB in Wasm pages.
+        assert_eq!(execute_wasm_scoring_module(&wasm, [0; 3], 8, 1), Ok((7, 2)));
         assert_eq!(
-            execute_wasm_scoring_module(&unbounded, [0; 3], 8, 16),
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 0),
+            Err(WasmVmError::MemoryLimitExceeded {
+                pages: 16,
+                max_pages: 0
+            })
+        );
+        wasm.splice(memory..memory + 6, [5, 3, 1, 0, 16]);
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [0; 3], 8, 1),
             Err(WasmVmError::MalformedModule(
                 "expected bounded 32-bit linear memory"
             ))
@@ -1025,16 +1168,44 @@ mod tests {
     }
 
     #[test]
-    fn leb128_immediates_do_not_silently_truncate_at_32_bits() {
-        for value in [i32::MIN, i32::MAX] {
+    fn leb128_matches_known_wasm_bytes_across_width_and_sign_boundaries() {
+        for (value, bytes) in [
+            (127, &[0x7f][..]),
+            (128, &[0x80, 0x01]),
+            (u32::MAX, &[0xff, 0xff, 0xff, 0xff, 0x0f]),
+        ] {
+            let mut encoded = Vec::new();
+            push_uleb128(&mut encoded, value);
+            assert_eq!(encoded, bytes, "unsigned {value}");
+            let mut pos = 0;
+            assert_eq!(read_uleb128(bytes, &mut pos), Ok(value));
+            assert_eq!(pos, bytes.len());
+        }
+
+        for (value, bytes) in [
+            (-65, &[0xbf, 0x7f][..]),
+            (-64, &[0x40]),
+            (63, &[0x3f]),
+            (64, &[0xc0, 0x00]),
+            (i32::MIN, &[0x80, 0x80, 0x80, 0x80, 0x78]),
+            (i32::MAX, &[0xff, 0xff, 0xff, 0xff, 0x07]),
+        ] {
+            let mut encoded = Vec::new();
+            push_sleb128_i32(&mut encoded, value);
+            assert_eq!(encoded, bytes, "signed {value}");
+
             let mut instructions = vec![0x41]; // i32.const
-            push_sleb128_i32(&mut instructions, value);
+            instructions.extend_from_slice(bytes);
             let wasm = assemble_scoring_wasm_module(&instructions, 256);
             assert_eq!(
                 execute_wasm_scoring_module(&wasm, [0; 3], 8, 16),
                 Ok((value, 2))
             );
         }
+    }
+
+    #[test]
+    fn leb128_immediates_do_not_silently_truncate_at_32_bits() {
         assert_eq!(
             read_sleb128_i32(&[0x80, 0x80, 0x80, 0x80, 0x08], &mut 0),
             Err(WasmVmError::MalformedModule("sleb128 overflow"))
@@ -1046,10 +1217,6 @@ mod tests {
         assert_eq!(
             read_sleb128_i32(&[0x80], &mut 0),
             Err(WasmVmError::MalformedModule("unexpected EOF in sleb128"))
-        );
-        assert_eq!(
-            read_uleb128(&[0xff, 0xff, 0xff, 0xff, 0x0f], &mut 0),
-            Ok(u32::MAX)
         );
         assert_eq!(
             read_uleb128(&[0x80, 0x80, 0x80, 0x80, 0x10], &mut 0),
@@ -1106,6 +1273,21 @@ mod tests {
             Err(WasmVmError::MalformedModule(
                 "branch to non-loop label unsupported"
             ))
+        );
+    }
+
+    #[test]
+    fn loop_branch_restarts_at_its_first_instruction_and_falls_through() {
+        // loop { if arg0 { arg0 = 0; br 1 } }; return arg1
+        let wasm = assemble_scoring_wasm_module(
+            &[
+                0x03, 0x40, 0x20, 0, 0x04, 0x40, 0x41, 0, 0x21, 0, 0x0c, 1, 0x0b, 0x0b, 0x20, 1,
+            ],
+            256,
+        );
+        assert_eq!(
+            execute_wasm_scoring_module(&wasm, [1, 37, 0], 11, 16),
+            Ok((37, 11))
         );
     }
 
