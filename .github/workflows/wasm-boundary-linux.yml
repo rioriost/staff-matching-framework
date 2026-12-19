@@ -1,0 +1,68 @@
+name: Wasm host boundary evidence (Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RUST_RELEASE: '1.100.1'
+      RUST_NIGHTLY: nightly-2026-12-19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned fuzzing toolchain
+        id: setup
+        shell: bash
+        run: |
+          evidence=target/wasm-boundary-evidence
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal
+          cargo +"$RUST_NIGHTLY" install --locked --version 0.13.2 cargo-fuzz
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            uname -srm
+            rustc +"$RUST_NIGHTLY" --version
+            cargo +"$RUST_NIGHTLY" fuzz --version
+          } > "$evidence/manifest.txt"
+      - name: Run one million ASan and LSan iterations
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          evidence=target/wasm-boundary-evidence
+          cargo +"$RUST_NIGHTLY" metadata --locked --format-version 1 \
+            --manifest-path crates/wasm-plugin-host/fuzz/Cargo.toml > /dev/null
+          cargo +"$RUST_NIGHTLY" fuzz run --fuzz-dir crates/wasm-plugin-host/fuzz \
+            --target-dir target/wasm-boundary-fuzz --codegen-units 8 --sanitizer address \
+            host_boundary -- -seed=1 -runs=1000000 -max_len=512 -timeout=10 -detect_leaks=1 \
+            2>&1 | tee "$evidence/fuzz.log"
+          grep -Eq '^Done 1000000 runs in ' "$evidence/fuzz.log"
+          git diff --exit-code -- crates/wasm-plugin-host/fuzz/Cargo.lock
+      - name: Measure hook latency without a concurrent fuzzer
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_RELEASE" --profile minimal
+          export BENCHMARK_COMMIT="$GITHUB_SHA"
+          BENCHMARK_RUSTC="$(rustc +"$RUST_RELEASE" --version)"
+          export BENCHMARK_RUSTC
+          cargo +"$RUST_RELEASE" run --locked --release --quiet -p staff-matching-wasm-plugin-host \
+            --example hook_timing -- 10000 > target/wasm-boundary-evidence/hook-timing.json
+      - name: Preserve Linux evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-boundary-linux-${{ github.sha }}
+          path: target/wasm-boundary-evidence/
+          if-no-files-found: error
+          retention-days: 14
