@@ -425,7 +425,14 @@ impl HorizonDbRepository {
                             to_regclass('matching_core.staff_ai_staging'),
                             to_regclass('contract_finance.client_workplaces'),
                             to_regclass('contract_finance.staff_org_unit_tenures')
-                        ]) AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid))
+                        ]) AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid)),
+                        EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_attribute
+                            WHERE attrelid = to_regclass('matching_core.staff_profiles')
+                              AND attname = 'day_dispatch_exception_verified'
+                              AND atttypid = 'pg_catalog.bool'::regtype
+                              AND attnotnull AND NOT attisdropped
+                        )
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
                 )
@@ -437,6 +444,12 @@ impl HorizonDbRepository {
             if !row.get::<_, bool>(1) {
                 return Err(HorizonDbError::QueryFailed(
                     "Production candidate tables must enforce FORCE RLS".into(),
+                ));
+            }
+            if !row.get::<_, bool>(2) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production requires migration 011 for verified short dispatch exceptions"
+                        .into(),
                 ));
             }
         }

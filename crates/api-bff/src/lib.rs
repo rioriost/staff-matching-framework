@@ -2367,6 +2367,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    #[ignore = "requires a restricted TLS fixture with migrations 001 through 010"]
+    async fn pre_011_schema_is_unavailable() {
+        let url = std::env::var("STAFFMATCH_TEST_DB_PRE_011_URL")
+            .expect("TLS fixture connection string required in STAFFMATCH_TEST_DB_PRE_011_URL");
+        let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+        assert!(matches!(
+            repo.probe_readiness(ExecutionMode::Production).await,
+            Err(horizondb_repo::HorizonDbError::QueryFailed(message))
+                if message.contains("requires migration 011")
+        ));
+        let app = build_app(AppState::new_production(repo, FIXTURE_SIGNING_SECRET).unwrap());
+        let token = production_fixture_token(FIXTURE_OPERATOR);
+        for (path, expected) in [
+            ("/api/v1/health", StatusCode::OK),
+            ("/api/v1/readyz", StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/v1/jobs", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        let allocation = app
+            .oneshot(production_fixture_allocation(FIXTURE_OPERATOR))
+            .await
+            .unwrap();
+        assert_eq!(allocation.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(allocation.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "DATABASE_UNAVAILABLE"})
+        );
+    }
+
     #[test]
     fn allocation_uses_eligible_edges_and_the_same_graph_for_delta() {
         let data = demo::build_demo_dataset();
