@@ -9,9 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use staff_matching_domain::AppRole;
-use staff_matching_solver::{
-    decompose_bipartite_graph, solve_via_min_cost_max_flow, BipartiteCandidateEdge,
-};
+use staff_matching_solver::{try_solve_bipartite_allocation, BipartiteCandidateEdge};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -65,6 +63,7 @@ struct TenantPrincipal {
     claims: AuthenticatedPrincipal,
     tenant: Uuid,
     user: Uuid,
+    generation: i64,
 }
 
 fn authorize(
@@ -83,10 +82,12 @@ fn authorize(
     }
     let tenant = claims.tenant_id.parse().map_err(|_| forbidden())?;
     let user = claims.principal_id.parse().map_err(|_| forbidden())?;
+    let generation = claims.placement_generation.ok_or_else(forbidden)?;
     Ok(TenantPrincipal {
         claims,
         tenant,
         user,
+        generation,
     })
 }
 
@@ -104,7 +105,9 @@ async fn tenant_transaction<'a>(
 
     let tx = client
         .build_transaction()
-        .read_only(true)
+        // PostgreSQL row locks require a read/write transaction. The runtime
+        // role still has no application table write privileges.
+        .read_only(false)
         .isolation_level(IsolationLevel::RepeatableRead)
         .start()
         .await
@@ -113,22 +116,34 @@ async fn tenant_transaction<'a>(
         "SELECT set_config('app.current_tenant_id', $1, true), \
                 set_config('app.user_id', $2, true), \
                 set_config('app.current_role', $3, true), \
+                set_config('app.placement_generation', $4::bigint::text, true), \
                 set_config('statement_timeout', '5000', true)",
         &[
             &principal.claims.tenant_id,
             &principal.claims.principal_id,
             &principal.claims.role.to_lean_str(),
+            &principal.generation,
         ],
     )
     .await
     .map_err(unavailable)?;
+    let locked: bool = tx
+        .query_one(
+            "SELECT saas_control.lock_shared_placement($1, $2)",
+            &[&principal.tenant, &principal.generation],
+        )
+        .await
+        .map_err(unavailable)?
+        .get(0);
+    if !locked {
+        return Err(forbidden());
+    }
     let membership = tx
         .query_opt(
             "SELECT assigned_branch_ids FROM saas_control.tenant_user_roles r \
-         JOIN saas_control.tenant_placements p USING (tenant_id) \
          JOIN saas_control.tenants t USING (tenant_id) \
          WHERE r.tenant_id = $1 AND r.user_id = $2 AND r.role_code = $3 AND r.is_active \
-           AND p.isolation_mode = 'shared_rls' AND t.status = 'active'",
+           AND t.status = 'active'",
             &[&principal.tenant, &principal.user, &role],
         )
         .await
@@ -307,34 +322,30 @@ async fn allocate(
     let result = tokio::task::spawn_blocking(move || {
         // A dropped request does not stop a running blocking task.
         let _permit = permit;
-        let components = decompose_bipartite_graph(people.len(), &job_caps, &edges);
-        let mut assignments = Vec::new();
-        let mut solved_components = 0;
-        let mut score_bp = 0;
-        for component in &components {
-            if target_index.is_some_and(|idx| !component.global_job_indices.contains(&idx)) {
-                continue;
-            }
-            let (pairs, utility) = solve_via_min_cost_max_flow(component);
-            score_bp += utility;
-            solved_components += 1;
-            for (s, j, score) in pairs {
-                assignments.push(json!({
-                    "component_id": component.component_id,
-                    "job_id": jobs[j].0, "job_code": jobs[j].1, "job_title": jobs[j].2,
-                    "staff_id": people[s].0, "staff_code": people[s].1, "staff_masked_name": people[s].2,
-                    "final_score": score as f64 / 10_000.0
-                }));
-            }
+        let allocation = try_solve_bipartite_allocation(people.len(), &job_caps, &edges, target_index)
+            .map_err(unavailable)?;
+        if allocation.candidate_edges != edges.len() {
+            return Err(unavailable("Scored edges do not form a complete canonical allocation graph"));
         }
-        json!({
+        let mut assignments = Vec::new();
+        for pair in allocation.assignments {
+            let job = jobs.get(pair.job_idx).ok_or_else(|| unavailable("Allocation returned an unknown job"))?;
+            let staff = people.get(pair.staff_idx).ok_or_else(|| unavailable("Allocation returned an unknown staff member"))?;
+            assignments.push(json!({
+                "component_id": pair.component_id,
+                "job_id": job.0, "job_code": job.1, "job_title": job.2,
+                "staff_id": staff.0, "staff_code": staff.1, "staff_masked_name": staff.2,
+                "final_score": pair.score_bp as f64 / 10_000.0
+            }));
+        }
+        Ok(json!({
             "tenant_id": tenant, "total_jobs": jobs.len(), "candidate_staff": people.len(),
-            "feasible_edges": edges.len(), "optimality_scope": "all_eligible_candidates",
-            "connected_components": components.len(), "solved_components": solved_components,
-            "assignments": assignments, "total_utility_score": score_bp as f64 / 10_000.0,
+            "feasible_edges": allocation.candidate_edges, "optimality_scope": "all_eligible_candidates",
+            "connected_components": allocation.connected_components, "solved_components": allocation.solved_components,
+            "assignments": assignments, "total_utility_score": allocation.total_utility_bp as f64 / 10_000.0,
             "elapsed_micros": start.elapsed().as_micros()
-        })
-    }).await.map_err(unavailable)?;
+        }))
+    }).await.map_err(unavailable)??;
     Ok(Json(json!({
         "tenant_id": tenant, "operator_id": operator,
         "solver_pipeline": "verified_dispatch_edges / hybrid RRF + exact MCMF", "result": result
@@ -517,6 +528,85 @@ mod tests {
             String::from_utf8_lossy(&body)
         );
         serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the generated Lean oracle and disposable production TLS fixture"]
+    async fn lean4_shared_stamp_generation_matches_tls_router() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            tenant: u8,
+            shared_stamp: bool,
+            legacy: bool,
+            generation: i64,
+            allowed: bool,
+        }
+
+        let oracle = std::env::var_os("STAFFMATCH_STAMP_GENERATION_ORACLE_PATH")
+            .expect("set STAFFMATCH_STAMP_GENERATION_ORACLE_PATH");
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+        let url = std::env::var("STAFFMATCH_TEST_DB_URL").expect("set STAFFMATCH_TEST_DB_URL");
+        let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+        let app = build_app(AppState::new_production(repo, SECRET).unwrap());
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(cases.len(), 24);
+        for case in cases {
+            assert!(seen.insert((case.tenant, case.shared_stamp, case.legacy, case.generation)));
+            let tenant = format!("fb000000-0000-0000-0000-{:012}", case.tenant);
+            let actor = "fb000001-0000-0000-0000-000000000001";
+            let stamp = if case.shared_stamp {
+                "shared"
+            } else {
+                "dedicated"
+            };
+            let token = if case.legacy {
+                issue_signed_principal_token(
+                    SECRET,
+                    actor,
+                    &tenant,
+                    stamp,
+                    AppRole::Operator,
+                    u64::MAX,
+                )
+            } else {
+                crate::auth::issue_signed_placement_token(
+                    SECRET,
+                    actor,
+                    &tenant,
+                    stamp,
+                    AppRole::Operator,
+                    u64::MAX,
+                    case.generation,
+                )
+                .unwrap()
+            };
+            let request = Request::get("/api/v1/jobs")
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-placement-generation", "2")
+                .body(Body::empty())
+                .unwrap();
+            let expected = if case.allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            let body = error_response(&app, request, expected).await;
+            if case.allowed {
+                let jobs = body["jobs"].as_array().unwrap();
+                assert_eq!(jobs.len(), 1, "{case:?}");
+                assert_eq!(jobs[0]["tenant_id"], tenant, "{case:?}");
+            } else {
+                assert_eq!(body["error"], "TENANT_MEMBERSHIP_REQUIRED", "{case:?}");
+            }
+            if case.tenant == 2 && case.shared_stamp && (case.legacy || case.generation == 2) {
+                let request = Request::post(ALLOCATION)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap();
+                error_response(&app, request, expected).await;
+            }
+        }
     }
 
     #[tokio::test]

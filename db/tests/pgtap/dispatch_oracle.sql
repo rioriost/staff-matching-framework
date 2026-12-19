@@ -22,6 +22,7 @@
 \endif
 
 BEGIN;
+SET LOCAL statement_timeout = '90s';
 SELECT plan(:fixed_term_count + :indefinite_count + 27);
 SELECT (transaction_timestamp() AT TIME ZONE 'Asia/Tokyo')::date AS legal_today \gset
 
@@ -195,6 +196,16 @@ SELECT tenant_id, :'other_branch_order', :'other_branch', client_id, org_unit_id
 FROM matching_core.job_orders
 WHERE tenant_id = :'tenant' AND order_id = :'same_branch_order';
 
+-- These rows were loaded in this transaction, so autovacuum has no statistics for them.
+ANALYZE dispatch_oracle_cases;
+ANALYZE matching_core.job_orders;
+ANALYZE matching_core.staff_profiles;
+ANALYZE contract_finance.client_workplaces;
+ANALYZE contract_finance.staff_org_unit_tenures;
+ANALYZE contract_finance.staff_indefinite_employment_verifications;
+ANALYZE industry_master.m_jis_prefectures;
+ANALYZE industry_master.m_jis_municipalities;
+
 CREATE ROLE staffmatch_pgtap_dispatch_oracle NOLOGIN NOSUPERUSER NOBYPASSRLS;
 \set runtime_role staffmatch_pgtap_dispatch_oracle
 \ir ../../grants/production_runtime.sql
@@ -202,6 +213,7 @@ GRANT SELECT ON dispatch_oracle_cases TO staffmatch_pgtap_dispatch_oracle;
 
 SET LOCAL ROLE staffmatch_pgtap_dispatch_oracle;
 SET LOCAL app.current_tenant_id = :'tenant';
+SET LOCAL app.placement_generation = '1';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 
@@ -224,15 +236,19 @@ SELECT ok(NOT has_table_privilege('contract_finance.staff_indefinite_employment_
 
 WITH requested AS (
     SELECT array_agg(order_id ORDER BY case_id) AS order_ids
-    FROM dispatch_oracle_cases
+    FROM (
+        SELECT order_id, case_id, (row_number() OVER (ORDER BY case_id) - 1) / 128 AS batch
+        FROM dispatch_oracle_cases
+    ) batched
+    GROUP BY batch
 ), preflight AS MATERIALIZED (
     SELECT matching_core.verified_dispatch_order_ids(:'tenant', :'branch', order_ids) AS order_ids
     FROM requested
-), pairs AS (
+), pairs AS MATERIALIZED (
     SELECT e.order_id FROM preflight v
     CROSS JOIN LATERAL matching_core.eligible_candidate_pairs(:'tenant', :'branch', v.order_ids) e
     WHERE e.staff_id = :'staff'
-), edges AS (
+), edges AS MATERIALIZED (
     SELECT e.order_id FROM requested r
     CROSS JOIN LATERAL matching_core.verified_dispatch_edges(:'tenant', :'branch', :'actor', r.order_ids) e
     WHERE e.staff_id = :'staff'

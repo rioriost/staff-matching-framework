@@ -130,6 +130,7 @@ GRANT SELECT ON cosine_cases, graph_cases, score_staff, score_orders, expected_e
     TO staffmatch_pgtap_feature_score;
 SET LOCAL ROLE staffmatch_pgtap_feature_score;
 SET LOCAL app.current_tenant_id = :'tenant';
+SET LOCAL app.placement_generation = '1';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 SELECT ok(current_user = 'staffmatch_pgtap_feature_score'

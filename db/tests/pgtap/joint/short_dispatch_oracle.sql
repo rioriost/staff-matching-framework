@@ -94,6 +94,7 @@ GRANT SELECT ON short_dispatch_cases TO staffmatch_pgtap_short_dispatch;
 
 SET LOCAL ROLE staffmatch_pgtap_short_dispatch;
 SET LOCAL app.current_tenant_id = :'tenant';
+SET LOCAL app.placement_generation = '1';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 SELECT ok(current_user = 'staffmatch_pgtap_short_dispatch'

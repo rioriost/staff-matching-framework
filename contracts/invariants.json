@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 127,
+  "theorems_count": 159,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -244,6 +244,63 @@
       "db_target": "db/migrations/026_validate_commute_measurements.sql",
       "sql_tests": ["db/tests/pgtap/joint/matching_feature_score.sql"],
       "ci_gates": ["G0", "G1", "G3"]
+    },
+    {
+      "id": "INV-SOLVER-23",
+      "name": "accepted_general_allocation_is_lexicographically_optimal",
+      "lean_module": "StaffMatchingSpec.AllocationCertificate",
+      "lean_theorem": "AllocationCertificate.checked_allocation_maximizes_cardinality_then_utility",
+      "lean_definitions": [
+        "AllocationCertificate.Flow", "AllocationCertificate.sumFin", "AllocationCertificate.incidence",
+        "AllocationCertificate.balance", "AllocationCertificate.WithinCapacity", "AllocationCertificate.cutNetFlow",
+        "AllocationCertificate.cutCapacity", "AllocationCertificate.totalCost", "AllocationCertificate.reducedCost",
+        "AllocationCertificate.NonnegativeResidualCosts", "AllocationCertificate.checkCertificate",
+        "AllocationCertificate.candidateCount", "AllocationCertificate.candidateUtility"
+      ],
+      "sub_theorems": [
+        "AllocationCertificate.Feasible.terminals_distinct", "AllocationCertificate.Feasible.within_capacity",
+        "AllocationCertificate.Feasible.conservation", "AllocationCertificate.SaturatedResidualCut.source_inside",
+        "AllocationCertificate.SaturatedResidualCut.sink_outside", "AllocationCertificate.SaturatedResidualCut.forward_saturated",
+        "AllocationCertificate.SaturatedResidualCut.reverse_empty", "AllocationCertificate.weighted_incidence",
+        "AllocationCertificate.weighted_balance_eq_incidence_sum", "AllocationCertificate.feasible_cut_net_eq_value",
+        "AllocationCertificate.saturated_residual_cut_value_eq_capacity", "AllocationCertificate.saturated_cut_certifies_maximum_value",
+        "AllocationCertificate.reduced_cost_sum", "AllocationCertificate.residual_potential_certifies_minimum_cost_of_equal_balances",
+        "AllocationCertificate.residual_potential_certifies_minimum_cost", "AllocationCertificate.certificates_imply_lexicographic_optimality",
+        "AllocationCertificate.check_certificate_conditions", "AllocationCertificate.candidate_count_eq_value",
+        "AllocationCertificate.total_cost_eq_shifted_utility", "AllocationCertificate.component_optima_compose",
+        "AllocationCertificate.truncated_distances_preserve_nonnegative_reduced_cost"
+      ],
+      "proof_suites": ["allocation-certificate", "production-tls"],
+      "requires_tls": true,
+      "description": "A feasible flow, saturated cut and nonnegative residual reduced costs independently certify maximum assignment count and highest utility at that count. The production path returns assignments projected from checked flows on the original arcs, or fails closed. Lean establishes certificate soundness, not termination, availability, equivalence of the generating algorithm, or target-worker latency.",
+      "rust_target": "crates/matching-solver/src/allocation.rs",
+      "rust_tests": ["allocation::tests::lean4_allocation_certificate_matches_actual_checker"],
+      "ci_gates": ["G0", "G1", "G3"]
+    },
+    {
+      "id": "INV-STAMP-24",
+      "name": "shared_placement_generation_fences_routing",
+      "lean_module": "StaffMatchingSpec.StampGeneration",
+      "lean_theorem": "StampGeneration.only_admitted_generation_can_read_or_write",
+      "lean_definitions": [
+        "StampGeneration.admits", "StampGeneration.routes", "StampGeneration.holdersAdmitted", "StampGeneration.synchronized"
+      ],
+      "sub_theorems": [
+        "StampGeneration.admitted_generation", "StampGeneration.legacy_only_initial",
+        "StampGeneration.held_step_preserves_placement", "StampGeneration.no_unheld_read_or_write",
+        "StampGeneration.history_preserves_admitted_holders", "StampGeneration.history_floor_monotone",
+        "StampGeneration.synchronized_history", "StampGeneration.stale_after_history",
+        "StampGeneration.replacement_rejects_old_generation"
+      ],
+      "proof_suites": ["stamp-generation", "stamp-generation-sql"],
+      "requires_postgres": true,
+      "requires_tls": true,
+      "description": "A shared PostgreSQL authority accepts a positive matching signed generation and holds a row lock across the authorized transaction. The local floor survives deletion, and independent PostgreSQL sessions verify lock ordering and stale read/write rejection. Dedicated Stamp routing, cross-database fencing and cutover orchestration are not implemented.",
+      "rust_target": "crates/api-bff/src/production.rs",
+      "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router"],
+      "db_target": "db/migrations/028_fence_shared_placement_generation.sql",
+      "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql"],
+      "ci_gates": ["G0", "G1"]
     },
     {
       "id": "INV-AUDIT-21",
@@ -682,6 +739,25 @@
           "tests::proptests::prop_metamorphic_permutation_invariance_and_disjoint_additivity"
         ]
       }
+    },
+    "allocation-certificate": {
+      "oracle": ["--allocation-certificate"],
+      "oracle_env": "STAFFMATCH_ALLOCATION_CERTIFICATE_ORACLE_PATH",
+      "rust": {"staff-matching-solver": [
+        "allocation::tests::lean4_allocation_certificate_matches_actual_checker",
+        "allocation::tests::certificate_rejects_feasible_nonoptimal_and_mismatched_original_arcs",
+        "allocation::tests::certificate_and_component_reject_bad_dimensions_aliases_and_overflow",
+        "tests::certified_component_partition_rejects_missing_or_aliased_edges"
+      ]}
+    },
+    "stamp-generation": {
+      "tls": true,
+      "oracle": ["--stamp-generation"],
+      "oracle_env": "STAFFMATCH_STAMP_GENERATION_ORACLE_PATH",
+      "rust": {"staff-matching-api-bff": ["production::tests::lean4_shared_stamp_generation_matches_tls_router"]}
+    },
+    "stamp-generation-sql": {
+      "postgres": {"file": "db/tests/pgtap/joint/stamp_generation_concurrency.sql", "assertions": 3}
     },
     "production-auth": {
       "rust": {

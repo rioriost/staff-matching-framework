@@ -10,3 +10,5 @@ import StaffMatchingSpec.GovernanceTags
 import StaffMatchingSpec.AnalyticsCohort
 import StaffMatchingSpec.AuditChain
 import StaffMatchingSpec.MatchingFeatureScore
+import StaffMatchingSpec.StampGeneration
+import StaffMatchingSpec.AllocationCertificate

@@ -1,4 +1,6 @@
 -- Disposable PostgreSQL fixture only, after migrations and seeds.
+-- The pre-011 readiness regression deliberately runs before the fence exists.
+SELECT to_regprocedure('saas_control.lock_shared_placement(uuid,bigint)') IS NULL AS production_runtime_fixture_unfenced \gset
 REVOKE EXECUTE ON FUNCTION matching_core.verified_dispatch_edges(uuid, uuid, uuid, uuid[]),
     matching_core.verified_dispatch_order_ids(uuid, uuid, uuid[]),
     matching_core.eligible_candidate_pairs(uuid, uuid, uuid[]) FROM PUBLIC;
@@ -209,3 +211,8 @@ CROSS JOIN LATERAL generate_series(1, fixture.staff_count) AS staff(n)
 WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
 
 \ir production_membership_fixture.sql
+\if :production_runtime_fixture_unfenced
+\else
+\ir stamp_generation_fixture.sql
+\endif
+\unset production_runtime_fixture_unfenced

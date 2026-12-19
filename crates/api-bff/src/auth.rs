@@ -65,6 +65,7 @@ pub struct AuthenticatedPrincipal {
     pub principal_id: String,
     pub tenant_id: String,
     pub stamp_id: String,
+    pub placement_generation: Option<i64>,
     pub role: AppRole,
     pub auth_source: AuthSource,
 }
@@ -166,7 +167,7 @@ fn constant_time_eq_hex(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Issues a compact HMAC-SHA256 signed principal token:
+/// Issues a compatibility token, valid only for placement generation 1:
 /// `v1|<principal_id>|<tenant_id>|<stamp_id>|<role>|<exp_epoch_secs>|<hmac_hex>`
 pub fn issue_signed_principal_token(
     secret: &str,
@@ -188,6 +189,28 @@ pub fn issue_signed_principal_token(
     format!("{}|{}", payload, sig)
 }
 
+/// Issues a generation-bound token for a trusted routing authority's placement.
+/// `v2|<principal_id>|<tenant_id>|<stamp_id>|<role>|<exp_epoch_secs>|<generation>|<hmac_hex>`
+pub fn issue_signed_placement_token(
+    secret: &str,
+    principal_id: &str,
+    tenant_id: &str,
+    stamp_id: &str,
+    role: AppRole,
+    exp_epoch_secs: u64,
+    placement_generation: i64,
+) -> Result<String, AuthError> {
+    if placement_generation < 1 {
+        return Err(AuthError::MalformedBearerToken);
+    }
+    let payload = format!(
+        "v2|{principal_id}|{tenant_id}|{stamp_id}|{}|{exp_epoch_secs}|{placement_generation}",
+        role.to_lean_str()
+    );
+    let sig = compute_hmac_sha256_hex(secret, &payload);
+    Ok(format!("{payload}|{sig}"))
+}
+
 /// Verifies a compact HMAC-SHA256 signed principal token and extracts `AuthenticatedPrincipal`.
 pub fn verify_signed_principal_token(
     secret: &str,
@@ -195,9 +218,18 @@ pub fn verify_signed_principal_token(
     now_epoch_secs: u64,
 ) -> Result<AuthenticatedPrincipal, AuthError> {
     let parts: Vec<&str> = token.trim().split('|').collect();
-    if parts.len() != 7 || parts[0] != "v1" {
-        return Err(AuthError::MalformedBearerToken);
-    }
+    let (placement_generation, provided_sig) = match parts.as_slice() {
+        ["v1", _, _, _, _, _, sig] => (1, sig.trim()),
+        ["v2", _, _, _, _, _, raw, sig] => {
+            let generation = raw
+                .parse::<i64>()
+                .ok()
+                .filter(|generation| *generation > 0 && generation.to_string() == *raw)
+                .ok_or(AuthError::MalformedBearerToken)?;
+            (generation, sig.trim())
+        }
+        _ => return Err(AuthError::MalformedBearerToken),
+    };
     let principal_id = parts[1].trim();
     let tenant_id = parts[2].trim();
     let stamp_id = parts[3].trim();
@@ -206,16 +238,19 @@ pub fn verify_signed_principal_token(
         .trim()
         .parse()
         .map_err(|_| AuthError::MalformedBearerToken)?;
-    let provided_sig = parts[6].trim();
-
     if principal_id.is_empty() || tenant_id.is_empty() || stamp_id.is_empty() {
         return Err(AuthError::MalformedBearerToken);
     }
 
     let payload = format!(
-        "v1|{}|{}|{}|{}|{}",
-        principal_id, tenant_id, stamp_id, role_str, exp_secs
+        "{}|{principal_id}|{tenant_id}|{stamp_id}|{role_str}|{exp_secs}",
+        parts[0]
     );
+    let payload = if parts[0] == "v2" {
+        format!("{payload}|{placement_generation}")
+    } else {
+        payload
+    };
     let expected_sig = compute_hmac_sha256_hex(secret, &payload);
     if !constant_time_eq_hex(&expected_sig, provided_sig) {
         return Err(AuthError::InvalidSignature);
@@ -232,6 +267,7 @@ pub fn verify_signed_principal_token(
         principal_id: principal_id.to_string(),
         tenant_id: tenant_id.to_string(),
         stamp_id: stamp_id.to_string(),
+        placement_generation: Some(placement_generation),
         role,
         auth_source: AuthSource::SignedBearerToken,
     })
@@ -384,6 +420,7 @@ pub fn authenticate_request(
         principal_id,
         tenant_id,
         stamp_id,
+        placement_generation: None,
         role,
         auth_source: AuthSource::DemoHeaderContext,
     })
@@ -393,6 +430,45 @@ pub fn authenticate_request(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versioned_token_binds_a_positive_canonical_sql_generation() {
+        let secret = "test-only stamp generation test signing secret";
+        let issue = |generation| {
+            issue_signed_placement_token(
+                secret,
+                "actor",
+                "tenant",
+                "shared",
+                AppRole::Operator,
+                5,
+                generation,
+            )
+        };
+        let token = issue(i64::MAX).unwrap();
+        assert_eq!(
+            verify_signed_principal_token(secret, &token, 5)
+                .unwrap()
+                .placement_generation,
+            Some(i64::MAX),
+        );
+        let tampered = token.replace("|9223372036854775807|", "|2|");
+        assert_eq!(
+            verify_signed_principal_token(secret, &tampered, 5),
+            Err(AuthError::InvalidSignature)
+        );
+        for generation in ["", "0", "-1", "02", "+2", " 2", "9223372036854775808"] {
+            let payload = format!("v2|actor|tenant|shared|Operator|5|{generation}");
+            let token = format!("{payload}|{}", compute_hmac_sha256_hex(secret, &payload));
+            assert_eq!(
+                verify_signed_principal_token(secret, &token, 5),
+                Err(AuthError::MalformedBearerToken),
+                "{generation:?}",
+            );
+        }
+        assert!(issue(0).is_err());
+        assert!(issue(-1).is_err());
+    }
 
     #[test]
     fn lean4_production_signed_scope_matches() {
@@ -670,6 +746,7 @@ mod tests {
                 principal_id: "signed-actor".into(),
                 tenant_id: "signed-tenant".into(),
                 stamp_id: "signed-stamp".into(),
+                placement_generation: Some(1),
                 role: AppRole::BranchManager,
                 auth_source: AuthSource::SignedBearerToken,
             })

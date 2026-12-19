@@ -9,7 +9,9 @@ use staff_matching_domain::{
 use staff_matching_feedback_learning::compute_personalized_score;
 use staff_matching_wasm_plugins::WasmPluginSandbox;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{HashMap, HashSet};
+
+mod allocation;
 
 pub const STATUTORY_MONTHLY_LIMIT_MIN: u32 = 2700;
 pub const STATUTORY_ANNUAL_LIMIT_MIN: u32 = 21600;
@@ -869,23 +871,6 @@ pub struct GlobalMcmfSummary {
     pub elapsed_ms: u128,
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-struct DijkstraState {
-    cost: i64,
-    node: usize,
-}
-
-impl Ord for DijkstraState {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other.cost.cmp(&self.cost)
-    }
-}
-impl PartialOrd for DijkstraState {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// Union-Find (Disjoint Set) with path compression and union-by-rank for decomposing
 /// the tenant-wide bipartite matching graph into independent connected components.
 #[derive(Debug, Clone)]
@@ -943,6 +928,47 @@ pub struct ConnectedSubproblem {
     pub local_edges: Vec<(usize, usize, i64)>,
 }
 
+/// Failure to construct or verify an allocation; never represents a partial solution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllocationError {
+    InvalidComponent,
+    ArithmeticOverflow,
+    InvalidCertificate,
+}
+
+impl std::fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidComponent => "Invalid allocation component",
+            Self::ArithmeticOverflow => "Allocation arithmetic overflow",
+            Self::InvalidCertificate => "Invalid allocation optimality certificate",
+        })
+    }
+}
+
+impl std::error::Error for AllocationError {}
+
+/// A verified `(global_staff_idx, global_job_idx, utility_bp)` tuple.
+pub type AllocationPair = (usize, usize, i64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BipartiteAssignment {
+    pub component_id: usize,
+    pub staff_idx: usize,
+    pub job_idx: usize,
+    pub score_bp: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BipartiteAllocation {
+    /// Count after excluding invalid/zero-capacity endpoints and canonicalizing duplicates.
+    pub candidate_edges: usize,
+    pub connected_components: usize,
+    pub solved_components: usize,
+    pub assignments: Vec<BipartiteAssignment>,
+    pub total_utility_bp: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalAssignedMatch {
     pub component_id: usize,
@@ -986,6 +1012,16 @@ pub fn decompose_bipartite_graph(
     job_caps: &[usize],
     edges: &[BipartiteCandidateEdge],
 ) -> Vec<ConnectedSubproblem> {
+    try_decompose_bipartite_graph(staff_count, job_caps, edges)
+        .expect("allocation graph must be representable")
+}
+
+/// Fallible variant of [`decompose_bipartite_graph`]; canonical scores must be negatable.
+pub fn try_decompose_bipartite_graph(
+    staff_count: usize,
+    job_caps: &[usize],
+    edges: &[BipartiteCandidateEdge],
+) -> Result<Vec<ConnectedSubproblem>, AllocationError> {
     let job_count = job_caps.len();
     let mut deduped: HashMap<(usize, usize), i64> = HashMap::with_capacity(edges.len());
     for e in edges {
@@ -997,12 +1033,14 @@ pub fn decompose_bipartite_graph(
         }
     }
     let mut canonical_edges: Vec<BipartiteCandidateEdge> = deduped
-        .into_iter()
-        .map(|((staff_idx, job_idx), score_bp)| BipartiteCandidateEdge {
-            staff_idx,
-            job_idx,
-            score_bp,
-        })
+        .iter()
+        .map(
+            |(&(staff_idx, job_idx), &score_bp)| BipartiteCandidateEdge {
+                staff_idx,
+                job_idx,
+                score_bp,
+            },
+        )
         .collect();
     canonical_edges.sort_by(|a, b| {
         a.staff_idx
@@ -1010,7 +1048,14 @@ pub fn decompose_bipartite_graph(
             .then_with(|| a.job_idx.cmp(&b.job_idx))
     });
 
-    let mut dsu = DisjointSet::with_capacity(staff_count + job_count);
+    if canonical_edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vertex_count = staff_count
+        .checked_add(job_count)
+        .filter(|&count| count <= isize::MAX as usize / std::mem::size_of::<usize>())
+        .ok_or(AllocationError::ArithmeticOverflow)?;
+    let mut dsu = DisjointSet::with_capacity(vertex_count);
 
     for e in &canonical_edges {
         dsu.union(e.staff_idx, staff_count + e.job_idx);
@@ -1051,168 +1096,121 @@ pub fn decompose_bipartite_graph(
         sub.local_edges.push((
             staff_local_idx[e.staff_idx],
             job_local_idx[e.job_idx],
-            -e.score_bp,
+            e.score_bp
+                .checked_neg()
+                .ok_or(AllocationError::ArithmeticOverflow)?,
         ));
     }
 
-    subproblems
+    verify_component_partition(staff_count, job_caps, deduped, &subproblems)?;
+    Ok(subproblems)
 }
 
-/// Solves a single `ConnectedSubproblem` via exact Min-Cost Max-Flow (Successive Shortest Path
-/// with Johnson potentials) and extracts the exact assigned `(global_staff_idx, global_job_idx, score_bp)` pairs
-/// from the residual graph.
-pub fn solve_via_min_cost_max_flow(sub: &ConnectedSubproblem) -> (Vec<(usize, usize, i64)>, i64) {
-    let local_staff_count = sub.global_staff_indices.len();
-    let local_job_count = sub.local_job_caps.len();
-    if local_staff_count == 0 || local_job_count == 0 || sub.local_edges.is_empty() {
-        return (Vec::new(), 0);
-    }
+fn verify_component_partition(
+    staff_count: usize,
+    job_caps: &[usize],
+    mut expected: HashMap<(usize, usize), i64>,
+    components: &[ConnectedSubproblem],
+) -> Result<(), AllocationError> {
+    use AllocationError::InvalidComponent;
 
-    let source = 0usize;
-    let staff_offset = 1usize;
-    let job_offset = staff_offset + local_staff_count;
-    let sink = job_offset + local_job_count;
-    let n_nodes = sink + 1;
-
-    #[derive(Clone)]
-    struct ResidualEdge {
-        to: usize,
-        rev: usize,
-        cap: usize,
-        cost: i64,
-        local_job_idx: Option<usize>,
-        score_bp: i64,
-    }
-
-    let mut graph: Vec<Vec<ResidualEdge>> = vec![Vec::new(); n_nodes];
-    let add_edge = |g: &mut Vec<Vec<ResidualEdge>>,
-                    u: usize,
-                    v: usize,
-                    cap: usize,
-                    cost: i64,
-                    local_job_idx: Option<usize>,
-                    score_bp: i64| {
-        let u_rev = g[v].len();
-        let v_rev = g[u].len();
-        g[u].push(ResidualEdge {
-            to: v,
-            rev: u_rev,
-            cap,
-            cost,
-            local_job_idx,
-            score_bp,
-        });
-        g[v].push(ResidualEdge {
-            to: u,
-            rev: v_rev,
-            cap: 0,
-            cost: -cost,
-            local_job_idx: None,
-            score_bp: 0,
-        });
-    };
-
-    for s in 0..local_staff_count {
-        add_edge(&mut graph, source, staff_offset + s, 1, 0, None, 0);
-    }
-    for &(s, j, neg_cost) in &sub.local_edges {
-        let score_bp = -neg_cost;
-        add_edge(
-            &mut graph,
-            staff_offset + s,
-            job_offset + j,
-            1,
-            20_000 + neg_cost,
-            Some(j),
-            score_bp,
-        );
-    }
-    for (j, &cap) in sub.local_job_caps.iter().enumerate() {
-        add_edge(&mut graph, job_offset + j, sink, cap, 0, None, 0);
-    }
-
-    let mut potential = vec![0i64; n_nodes];
-    let mut dist = vec![i64::MAX; n_nodes];
-    let mut prev_node = vec![0usize; n_nodes];
-    let mut prev_edge = vec![0usize; n_nodes];
-    let mut heap = BinaryHeap::new();
-
-    loop {
-        dist.fill(i64::MAX);
-        dist[source] = 0;
-        heap.clear();
-        heap.push(DijkstraState {
-            cost: 0,
-            node: source,
-        });
-
-        while let Some(DijkstraState { cost, node: u }) = heap.pop() {
-            if cost > dist[u] {
-                continue;
-            }
-            for (ei, e) in graph[u].iter().enumerate() {
-                if e.cap > 0 {
-                    let rcost = e.cost + potential[u] - potential[e.to];
-                    let next_cost = cost + rcost;
-                    if next_cost < dist[e.to] {
-                        dist[e.to] = next_cost;
-                        prev_node[e.to] = u;
-                        prev_edge[e.to] = ei;
-                        heap.push(DijkstraState {
-                            cost: next_cost,
-                            node: e.to,
-                        });
-                    }
-                }
-            }
+    let mut staff_seen = HashSet::new();
+    let mut jobs_seen = HashSet::new();
+    for (id, sub) in components.iter().enumerate() {
+        if sub.component_id != id
+            || sub.global_job_indices.len() != sub.local_job_caps.len()
+            || sub
+                .global_staff_indices
+                .iter()
+                .any(|&staff| staff >= staff_count || !staff_seen.insert(staff))
+            || sub
+                .global_job_indices
+                .iter()
+                .zip(&sub.local_job_caps)
+                .any(|(&job, cap)| job_caps.get(job) != Some(cap) || !jobs_seen.insert(job))
+        {
+            return Err(InvalidComponent);
         }
-
-        if dist[sink] == i64::MAX {
-            break;
-        }
-        for v in 0..n_nodes {
-            if dist[v] < i64::MAX {
-                potential[v] += dist[v];
-            }
-        }
-
-        let mut d = usize::MAX;
-        let mut cur = sink;
-        while cur != source {
-            let p = prev_node[cur];
-            let ei = prev_edge[cur];
-            d = d.min(graph[p][ei].cap);
-            cur = p;
-        }
-
-        let mut cur = sink;
-        while cur != source {
-            let p = prev_node[cur];
-            let ei = prev_edge[cur];
-            let rev = graph[p][ei].rev;
-            graph[p][ei].cap -= d;
-            graph[cur][rev].cap += d;
-            cur = p;
-        }
-    }
-
-    let mut assigned = Vec::new();
-    let mut total_score_bp = 0i64;
-    for s_local in 0..local_staff_count {
-        let u = staff_offset + s_local;
-        for e in &graph[u] {
-            if let Some(j_local) = e.local_job_idx {
-                if e.cap == 0 {
-                    let global_s = sub.global_staff_indices[s_local];
-                    let global_j = sub.global_job_indices[j_local];
-                    assigned.push((global_s, global_j, e.score_bp));
-                    total_score_bp += e.score_bp;
-                }
+        for &(staff, job, cost) in &sub.local_edges {
+            let staff = *sub
+                .global_staff_indices
+                .get(staff)
+                .ok_or(InvalidComponent)?;
+            let job = *sub.global_job_indices.get(job).ok_or(InvalidComponent)?;
+            let score = cost.checked_neg().ok_or(InvalidComponent)?;
+            if expected.remove(&(staff, job)) != Some(score) {
+                return Err(InvalidComponent);
             }
         }
     }
+    if !expected.is_empty() {
+        return Err(InvalidComponent);
+    }
+    Ok(())
+}
 
-    (assigned, total_score_bp)
+/// Returns a verified exact component allocation.
+/// Panics for malformed input, unrepresentable utility or invalid certificates.
+/// Use [`try_solve_via_min_cost_max_flow`] to handle these errors.
+pub fn solve_via_min_cost_max_flow(sub: &ConnectedSubproblem) -> (Vec<AllocationPair>, i64) {
+    try_solve_via_min_cost_max_flow(sub).expect("allocation component must certify")
+}
+
+/// Solves and validates an exact min-cost maximum flow before returning its assignments.
+pub fn try_solve_via_min_cost_max_flow(
+    sub: &ConnectedSubproblem,
+) -> Result<(Vec<AllocationPair>, i64), AllocationError> {
+    let (pairs, utility) = allocation::solve_component(sub)?;
+    let utility = i64::try_from(utility).map_err(|_| AllocationError::ArithmeticOverflow)?;
+    Ok((pairs, utility))
+}
+
+/// Certifies each selected component of a canonical bipartite input. A target job with
+/// no incident component yields no assignments; `None` solves every component.
+pub fn try_solve_bipartite_allocation(
+    staff_count: usize,
+    job_caps: &[usize],
+    edges: &[BipartiteCandidateEdge],
+    target_job_idx: Option<usize>,
+) -> Result<BipartiteAllocation, AllocationError> {
+    use AllocationError::ArithmeticOverflow;
+
+    let components = try_decompose_bipartite_graph(staff_count, job_caps, edges)?;
+    let candidate_edges = components.iter().try_fold(0usize, |n, component| {
+        n.checked_add(component.local_edges.len())
+            .ok_or(ArithmeticOverflow)
+    })?;
+    let selected: Vec<_> = components
+        .iter()
+        .filter(|sub| target_job_idx.is_none_or(|j| sub.global_job_indices.contains(&j)))
+        .collect();
+    let certified: Vec<_> = selected
+        .par_iter()
+        .map(|&sub| allocation::solve_component(sub))
+        .collect();
+    let mut assignments = Vec::new();
+    let mut utility = 0i128;
+    for (sub, solution) in selected.iter().zip(certified) {
+        let (pairs, component_utility) = solution?;
+        utility = utility
+            .checked_add(component_utility)
+            .ok_or(ArithmeticOverflow)?;
+        assignments.extend(pairs.into_iter().map(|(staff_idx, job_idx, score_bp)| {
+            BipartiteAssignment {
+                component_id: sub.component_id,
+                staff_idx,
+                job_idx,
+                score_bp,
+            }
+        }));
+    }
+    Ok(BipartiteAllocation {
+        candidate_edges,
+        connected_components: components.len(),
+        solved_components: selected.len(),
+        assignments,
+        total_utility_bp: i64::try_from(utility).map_err(|_| ArithmeticOverflow)?,
+    })
 }
 
 /// Fast numeric-only candidate edge builder for high-scale (`1,000 jobs × 500 staff`)
@@ -1226,7 +1224,7 @@ fn build_candidate_graph(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
     approximate: bool,
-) -> (Vec<BipartiteCandidateEdge>, usize) {
+) -> Result<(Vec<BipartiteCandidateEdge>, usize), AllocationError> {
     let per_job_edges: Vec<_> = tenant_jobs
         .par_iter()
         .enumerate()
@@ -1249,14 +1247,15 @@ fn build_candidate_graph(
 
                 let breakdown = evaluate_candidate_features(staff, job);
                 let personalized_score = compute_personalized_score(operator_weights, &breakdown);
-                let mut total_plugin_delta_bp: i32 = 0;
+                let mut total_plugin_delta_bp = 0i128;
                 for plugin_name in enabled_plugins {
                     let receipt =
                         plugin_sandbox.evaluate_plugin(plugin_name, staff, job, None, false);
-                    total_plugin_delta_bp += receipt.clamped_delta_bp;
+                    total_plugin_delta_bp += i128::from(receipt.clamped_delta_bp);
                 }
-                let clamped_bp =
-                    staff_matching_wasm_plugins::clamp_plugin_delta_bp(total_plugin_delta_bp);
+                let clamped_bp = staff_matching_wasm_plugins::clamp_plugin_delta_bp(
+                    total_plugin_delta_bp.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32,
+                );
                 let final_score =
                     (personalized_score + (clamped_bp as f64) / 10_000.0).clamp(0.0, 1.0);
                 let mut score_bp = (final_score * 10_000.0).round() as i64;
@@ -1286,14 +1285,18 @@ fn build_candidate_graph(
         })
         .collect();
 
-    let eligible_edges = per_job_edges.iter().map(|(_, n)| n).sum();
-    (
+    let eligible_edges = per_job_edges.iter().try_fold(0usize, |total, (_, n)| {
+        total
+            .checked_add(*n)
+            .ok_or(AllocationError::ArithmeticOverflow)
+    })?;
+    Ok((
         per_job_edges
             .into_iter()
             .flat_map(|(edges, _)| edges)
             .collect(),
         eligible_edges,
-    )
+    ))
 }
 
 /// Builds legally feasible candidate edges across all tenant jobs and staff, decomposes the bipartite
@@ -1308,6 +1311,28 @@ pub fn solve_tenant_global_matching(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
 ) -> TenantGlobalMatchResult {
+    try_solve_tenant_global_matching(
+        tenant_id,
+        jobs,
+        staff_pool,
+        operator_weights,
+        enabled_plugins,
+        plugin_sandbox,
+        pinned_pairs,
+    )
+    .expect("tenant allocation must certify")
+}
+
+/// Fallible variant of [`solve_tenant_global_matching`].
+pub fn try_solve_tenant_global_matching(
+    tenant_id: &str,
+    jobs: &[JobRequisition],
+    staff_pool: &[StaffProfile],
+    operator_weights: &OperatorWeights,
+    enabled_plugins: &[String],
+    plugin_sandbox: &WasmPluginSandbox,
+    pinned_pairs: &[(String, String)],
+) -> Result<TenantGlobalMatchResult, AllocationError> {
     solve_tenant_graph(
         tenant_id,
         jobs,
@@ -1330,7 +1355,7 @@ fn solve_tenant_graph(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
     target_job_id: Option<&str>,
-) -> TenantGlobalMatchResult {
+) -> Result<TenantGlobalMatchResult, AllocationError> {
     let start = std::time::Instant::now();
     let mut tenant_jobs: Vec<&JobRequisition> =
         jobs.iter().filter(|j| j.tenant_id == tenant_id).collect();
@@ -1340,6 +1365,13 @@ fn solve_tenant_graph(
         .collect();
     tenant_jobs.sort_unstable_by(|a, b| a.job_id.cmp(&b.job_id));
     tenant_staff.sort_unstable_by(|a, b| a.staff_id.cmp(&b.staff_id));
+    if tenant_jobs.windows(2).any(|p| p[0].job_id == p[1].job_id)
+        || tenant_staff
+            .windows(2)
+            .any(|p| p[0].staff_id == p[1].staff_id)
+    {
+        return Err(AllocationError::InvalidComponent);
+    }
 
     let job_caps: Vec<usize> = tenant_jobs.iter().map(|j| j.headcount_limit).collect();
     // On large demo inputs, bound the flow graph and explicitly report the reduced scope.
@@ -1352,36 +1384,25 @@ fn solve_tenant_graph(
         plugin_sandbox,
         pinned_pairs,
         approximate,
-    );
+    )?;
 
-    type ComponentSolution = (usize, Vec<(usize, usize, i64)>, i64);
-    let subproblems = decompose_bipartite_graph(tenant_staff.len(), &job_caps, &edges);
-    let target_index =
-        target_job_id.and_then(|id| tenant_jobs.iter().position(|job| job.job_id == id));
-    let comp_solutions: Vec<ComponentSolution> = subproblems
-        .par_iter()
-        .filter(|sub| {
-            target_job_id.is_none()
-                || target_index.is_some_and(|idx| sub.global_job_indices.contains(&idx))
-        })
-        .map(|sub| {
-            let (pairs, total_bp) = solve_via_min_cost_max_flow(sub);
-            (sub.component_id, pairs, total_bp)
-        })
-        .collect();
-    let solved_components = comp_solutions.len();
-
-    let mut assignments = Vec::new();
-    let mut total_utility_bp = 0i64;
-    for (comp_id, pairs, comp_bp) in comp_solutions {
-        total_utility_bp += comp_bp;
-        for (s_idx, j_idx, score_bp) in pairs {
-            let staff = tenant_staff[s_idx];
-            let job = tenant_jobs[j_idx];
+    let target_index = target_job_id.map(|id| {
+        tenant_jobs
+            .binary_search_by(|job| job.job_id.as_str().cmp(id))
+            .unwrap_or(tenant_jobs.len())
+    });
+    let allocation =
+        try_solve_bipartite_allocation(tenant_staff.len(), &job_caps, &edges, target_index)?;
+    let mut assignments: Vec<_> = allocation
+        .assignments
+        .into_iter()
+        .map(|pair| {
+            let staff = tenant_staff[pair.staff_idx];
+            let job = tenant_jobs[pair.job_idx];
             let display_score =
-                ((score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
-            assignments.push(GlobalAssignedMatch {
-                component_id: comp_id,
+                ((pair.score_bp.min(10_000) as f64) / 10_000.0 * 1000.0).round() / 1000.0;
+            GlobalAssignedMatch {
+                component_id: pair.component_id,
                 job_id: job.job_id.clone(),
                 job_code: job.job_code.clone(),
                 job_title: job.title.clone(),
@@ -1389,9 +1410,9 @@ fn solve_tenant_graph(
                 staff_code: staff.staff_code.clone(),
                 staff_masked_name: staff.masked_display_name.clone(),
                 final_score: display_score,
-            });
-        }
-    }
+            }
+        })
+        .collect();
 
     assignments.sort_by(|a, b| {
         a.job_code.cmp(&b.job_code).then_with(|| {
@@ -1401,23 +1422,23 @@ fn solve_tenant_graph(
         })
     });
 
-    TenantGlobalMatchResult {
+    Ok(TenantGlobalMatchResult {
         tenant_id: tenant_id.to_string(),
         total_staff: tenant_staff.len(),
         total_jobs: tenant_jobs.len(),
-        feasible_edges: edges.len(),
+        feasible_edges: allocation.candidate_edges,
         eligible_edges_before_pruning,
-        optimality_scope: if eligible_edges_before_pruning == edges.len() {
+        optimality_scope: if eligible_edges_before_pruning == allocation.candidate_edges {
             OptimalityScope::AllEligibleCandidates
         } else {
             OptimalityScope::RetainedCandidatesOnly
         },
-        connected_components: subproblems.len(),
-        solved_components,
+        connected_components: allocation.connected_components,
+        solved_components: allocation.solved_components,
         assignments,
-        total_utility_score: (total_utility_bp as f64) / 10_000.0,
+        total_utility_score: (allocation.total_utility_bp as f64) / 10_000.0,
         elapsed_micros: start.elapsed().as_micros(),
-    }
+    })
 }
 
 /// Builds the same candidate graph as a full run, then only solves the target component.
@@ -1432,6 +1453,31 @@ pub fn solve_incremental_component(
     plugin_sandbox: &WasmPluginSandbox,
     pinned_pairs: &[(String, String)],
 ) -> TenantGlobalMatchResult {
+    try_solve_incremental_component(
+        tenant_id,
+        target_job_id,
+        jobs,
+        staff_pool,
+        operator_weights,
+        enabled_plugins,
+        plugin_sandbox,
+        pinned_pairs,
+    )
+    .expect("incremental allocation must certify")
+}
+
+/// Fallible variant of [`solve_incremental_component`].
+#[allow(clippy::too_many_arguments)]
+pub fn try_solve_incremental_component(
+    tenant_id: &str,
+    target_job_id: &str,
+    jobs: &[JobRequisition],
+    staff_pool: &[StaffProfile],
+    operator_weights: &OperatorWeights,
+    enabled_plugins: &[String],
+    plugin_sandbox: &WasmPluginSandbox,
+    pinned_pairs: &[(String, String)],
+) -> Result<TenantGlobalMatchResult, AllocationError> {
     solve_tenant_graph(
         tenant_id,
         jobs,
@@ -1476,26 +1522,17 @@ pub fn benchmark_parallel_mcmf(staff_count: usize, job_count: usize) -> GlobalMc
         }
     }
 
-    let subproblems = decompose_bipartite_graph(staff_count, &job_caps, &all_edges);
-    let comp_results: Vec<(usize, i64)> = subproblems
-        .par_iter()
-        .map(|sub| {
-            let (pairs, utility_bp) = solve_via_min_cost_max_flow(sub);
-            (pairs.len(), utility_bp)
-        })
-        .collect();
-
-    let assigned_pairs: usize = comp_results.iter().map(|r| r.0).sum();
-    let total_utility_bp: i64 = comp_results.iter().map(|r| r.1).sum();
+    let allocation = try_solve_bipartite_allocation(staff_count, &job_caps, &all_edges, None)
+        .expect("benchmark allocation must certify");
     let elapsed_ms = start.elapsed().as_millis();
 
     GlobalMcmfSummary {
         staff_count,
         job_count,
         candidate_edges: all_edges.len(),
-        connected_components: subproblems.len(),
-        assigned_pairs,
-        total_utility_score: (total_utility_bp as f64) / 10_000.0,
+        connected_components: allocation.connected_components,
+        assigned_pairs: allocation.assignments.len(),
+        total_utility_score: (allocation.total_utility_bp as f64) / 10_000.0,
         elapsed_ms,
     }
 }
@@ -2135,7 +2172,8 @@ mod tests {
                     &sandbox,
                     pins,
                     false,
-                );
+                )
+                .unwrap();
                 assert_eq!(eligible, 1, "{}: allocation eligibility", vector.case);
                 let [edge] = edges.as_slice() else {
                     panic!("{}: no allocation edge", vector.case)
@@ -2797,6 +2835,33 @@ mod tests {
     }
 
     #[test]
+    fn certified_component_partition_rejects_missing_or_aliased_edges() {
+        let edges = [
+            BipartiteCandidateEdge {
+                staff_idx: 0,
+                job_idx: 0,
+                score_bp: 100,
+            },
+            BipartiteCandidateEdge {
+                staff_idx: 1,
+                job_idx: 1,
+                score_bp: 200,
+            },
+        ];
+        let required = HashMap::from([((0, 0), 100), ((1, 1), 200)]);
+        let mut components = try_decompose_bipartite_graph(2, &[1, 1], &edges).unwrap();
+        assert_eq!(
+            verify_component_partition(2, &[1, 1], required.clone(), &components[..1]),
+            Err(AllocationError::InvalidComponent)
+        );
+        components[1].global_staff_indices[0] = 0;
+        assert_eq!(
+            verify_component_partition(2, &[1, 1], required, &components),
+            Err(AllocationError::InvalidComponent)
+        );
+    }
+
+    #[test]
     fn empty_flow_side_or_no_candidate_edges_means_zero_assignments() {
         for (staff, jobs) in [(vec![], vec![7]), (vec![5], vec![]), (vec![5], vec![7])] {
             let sub = ConnectedSubproblem {
@@ -3432,16 +3497,59 @@ mod tests {
         staff_count: usize,
         job_caps: &[usize],
         edges: &[BipartiteCandidateEdge],
-    ) -> (usize, i64, Vec<(usize, usize, i64)>) {
-        let subs = decompose_bipartite_graph(staff_count, job_caps, edges);
-        let mut all_pairs = Vec::new();
-        let mut total_score = 0i64;
-        for sub in &subs {
-            let (pairs, score) = solve_via_min_cost_max_flow(sub);
-            all_pairs.extend(pairs);
-            total_score += score;
-        }
-        (all_pairs.len(), total_score, all_pairs)
+    ) -> (usize, i64, Vec<AllocationPair>) {
+        let result = try_solve_bipartite_allocation(staff_count, job_caps, edges, None).unwrap();
+        let all_pairs = result
+            .assignments
+            .iter()
+            .map(|a| (a.staff_idx, a.job_idx, a.score_bp))
+            .collect();
+        (result.assignments.len(), result.total_utility_bp, all_pairs)
+    }
+
+    #[test]
+    fn certified_graph_result_binds_canonical_edges_components_and_signed_utility() {
+        let m = i64::MAX;
+        let mut edges = [(2, 1, -m), (1, 0, m), (0, 0, m), (1, 0, 30), (2, 2, m)].map(
+            |(staff_idx, job_idx, score_bp)| BipartiteCandidateEdge {
+                staff_idx,
+                job_idx,
+                score_bp,
+            },
+        );
+        let caps = [2, 1, 0];
+        let all = try_solve_bipartite_allocation(3, &caps, &edges, None).unwrap();
+        assert_eq!(
+            (
+                all.candidate_edges,
+                all.connected_components,
+                all.solved_components
+            ),
+            (3, 2, 2)
+        );
+        assert_eq!(all.total_utility_bp, m);
+        assert_eq!(
+            all.assignments
+                .iter()
+                .map(|a| (a.component_id, a.staff_idx, a.job_idx, a.score_bp))
+                .collect::<Vec<_>>(),
+            [(0, 0, 0, m), (0, 1, 0, m), (1, 2, 1, -m)]
+        );
+        edges.reverse();
+        assert_eq!(
+            try_solve_bipartite_allocation(3, &caps, &edges, None),
+            Ok(all)
+        );
+
+        let delta = try_solve_bipartite_allocation(3, &caps, &edges, Some(1)).unwrap();
+        assert_eq!(delta.solved_components, 1);
+        assert_eq!(delta.total_utility_bp, -m);
+        assert_eq!(delta.assignments.len(), 1);
+        assert_eq!(delta.assignments[0].component_id, 1);
+        assert_eq!(
+            try_solve_bipartite_allocation(3, &caps, &edges, Some(0)),
+            Err(AllocationError::ArithmeticOverflow)
+        );
     }
 
     #[test]
@@ -3523,7 +3631,7 @@ mod tests {
             max_staff: usize,
             max_jobs: usize,
         ) -> impl Strategy<Value = BipartiteCandidateEdge> {
-            (0..max_staff, 0..max_jobs, 100i64..=15_000i64).prop_map(
+            (0..max_staff, 0..max_jobs, -25_000i64..=30_000i64).prop_map(
                 |(staff_idx, job_idx, score_bp)| BipartiteCandidateEdge {
                     staff_idx,
                     job_idx,

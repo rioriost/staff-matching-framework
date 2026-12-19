@@ -474,7 +474,65 @@ impl HorizonDbRepository {
                             pg_catalog.to_regprocedure(
                                 'matching_core.approve_ai_staging(text,uuid,uuid,bigint,jsonb,double precision[],double precision,text)'
                             ), 'EXECUTE'
-                        ) IS TRUE
+                        ) IS TRUE,
+                        NOT pg_catalog.pg_is_in_recovery()
+                        AND EXISTS (
+                            SELECT FROM pg_catalog.pg_roles r
+                            WHERE r.rolname = 'staffmatch_fenced_runtime'
+                              AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+                              AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+                              AND pg_catalog.pg_has_role(r.oid, 'USAGE')
+                        )
+                        AND EXISTS (
+                            SELECT FROM pg_catalog.pg_proc p
+                            WHERE p.oid = pg_catalog.to_regprocedure('saas_control.lock_shared_placement(uuid,bigint)')
+                              AND p.prosecdef AND p.provolatile = 'v'
+                              AND NOT pg_catalog.pg_has_role(p.proowner, 'MEMBER')
+                              AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
+                        )
+                        AND (
+                            SELECT count(*) = 7
+                            FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                            WHERE c.oid = ANY(ARRAY[
+                                pg_catalog.to_regclass('matching_core.job_orders'),
+                                pg_catalog.to_regclass('matching_core.staff_profiles'),
+                                pg_catalog.to_regclass('matching_core.job_order_ai_staging'),
+                                pg_catalog.to_regclass('matching_core.staff_ai_staging'),
+                                pg_catalog.to_regclass('contract_finance.client_workplaces'),
+                                pg_catalog.to_regclass('contract_finance.staff_org_unit_tenures'),
+                                pg_catalog.to_regclass('contract_finance.staff_indefinite_employment_verifications')
+                            ]) AND c.relrowsecurity AND c.relforcerowsecurity AND pg_catalog.row_security_active(c.oid)
+                              AND NOT pg_catalog.pg_has_role(c.relowner, 'MEMBER')
+                              AND NOT pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                              AND NOT pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE')
+                              AND p.polname = 'shared_placement_generation' AND NOT p.polpermissive AND p.polcmd = '*'
+                              AND p.polroles = ARRAY[pg_catalog.to_regrole('staffmatch_fenced_runtime')::oid]
+                        )
+                        AND (
+                            SELECT count(*) = 4
+                            FROM pg_catalog.pg_trigger t
+                            WHERE NOT t.tgisinternal AND t.tgenabled = 'A'
+                              AND (
+                                  (t.tgrelid = pg_catalog.to_regclass('saas_control.tenant_placements') AND
+                                   t.tgname IN ('prepare_placement_generation', 'record_placement_generation', 'reject_placement_truncate'))
+                                  OR (t.tgrelid = pg_catalog.to_regclass('saas_control.placement_generation_history') AND
+                                      t.tgname = 'reject_placement_truncate')
+                              )
+                        )
+                        AND EXISTS (
+                            SELECT FROM pg_catalog.pg_class c
+                            WHERE c.oid = pg_catalog.to_regclass('saas_control.placement_generation_history')
+                              AND NOT pg_catalog.pg_has_role(c.relowner, 'MEMBER')
+                              AND NOT pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                              AND NOT pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
+                        )
+                        AND EXISTS (
+                            SELECT FROM pg_catalog.pg_class c
+                            WHERE c.oid = pg_catalog.to_regclass('saas_control.tenant_placements')
+                              AND NOT pg_catalog.pg_has_role(c.relowner, 'MEMBER')
+                              AND NOT pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+                              AND NOT pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE')
+                        )
                      FROM pg_roles WHERE rolname = current_user",
                     &[],
                 )
@@ -511,6 +569,12 @@ impl HorizonDbRepository {
                 ));
             }
             validate_production_ai_privileges(row.get(6), row.get(7))?;
+            if !row.get::<_, bool>(8) {
+                return Err(HorizonDbError::QueryFailed(
+                    "Production requires the shared placement generation fence (migration 028 and runtime role grant)"
+                        .into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -555,7 +619,7 @@ impl HorizonDbRepository {
                         UNION ALL
                         SELECT name, has_table_privilege(to_regclass(name), 'SELECT')
                         FROM unnest(ARRAY[
-                            'saas_control.tenant_user_roles', 'saas_control.tenant_placements',
+                            'saas_control.tenant_user_roles',
                             'industry_master.m_jis_prefectures', 'industry_master.m_jis_municipalities',
                             'industry_master.m_station_travel_matrix', 'industry_master.m_mhlw_occupations',
                             'matching_core.job_orders', 'matching_core.staff_profiles',
