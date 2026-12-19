@@ -61,16 +61,16 @@
       (i32.store (local.get $addr) (local.get $ptr))
       (i32.store offset=4 (local.get $addr) (local.get $len)))
 
-    ;; Both signatures exceed the canonical ABI flat parameter and result limits.
-    (func (export "score") (param $params i32) (result i32)
-      (local $remaining i32)
+    (func $loop-on-fixture-input (param $params i32)
       ;; The commute-minutes field of the indirectly passed candidate is at offset 16.
       (if (i32.eq (i32.load offset=16 (local.get $params)) (i32.const -1))
         (then
-          (local.set $remaining (i32.const 1000000))
           (loop $consume
-            (local.set $remaining (i32.sub (local.get $remaining) (i32.const 1)))
-            (br_if $consume (local.get $remaining)))))
+            (br $consume)))))
+
+    ;; Both signatures exceed the canonical ABI flat parameter and result limits.
+    (func (export "score") (param $params i32) (result i32)
+      (call $loop-on-fixture-input (local.get $params))
       (if (global.get $scored) (then unreachable))
       (global.set $scored (i32.const 1))
       ;; The ok discriminant is followed by an aligned score-adjustment.
@@ -80,7 +80,8 @@
       (call $write-string (i32.const 24) (i32.const 512) (i32.const 27))
       (i32.const 0))
 
-    (func (export "validate") (param i32) (result i32)
+    (func (export "validate") (param $params i32) (result i32)
+      (call $loop-on-fixture-input (local.get $params))
       ;; List descriptor at 32, with two 24-byte records starting at 64.
       (i32.store (i32.const 32) (i32.const 64))
       (i32.store (i32.const 36) (i32.const 2))

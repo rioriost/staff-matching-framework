@@ -87,20 +87,26 @@ fn rejects_even_an_unused_declared_import() {
 }
 
 #[test]
-fn finite_scoring_loop_runs_out_of_fuel() {
+fn non_terminating_component_hooks_run_out_of_fuel() {
     let (binary, digest) = fixture_binary(FIXTURE);
     let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
     let (mut candidate, job) = contexts();
     candidate.commute_minutes = u32::MAX;
 
-    let error = plugin
-        .score_before(&candidate, &job, functional_deadline())
-        .expect_err("finite loop must exceed the fuel budget");
-    assert!(
-        matches!(&error, PluginError::Execution(source)
-            if source.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)),
-        "{error:?}"
-    );
+    for error in [
+        plugin
+            .score_before(&candidate, &job, functional_deadline())
+            .expect_err("non-terminating scoring hook must be stopped"),
+        plugin
+            .validate_assignment_before(&candidate, &job, functional_deadline())
+            .expect_err("non-terminating compliance hook must be stopped"),
+    ] {
+        assert!(
+            matches!(&error, PluginError::Execution(source)
+                if source.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]

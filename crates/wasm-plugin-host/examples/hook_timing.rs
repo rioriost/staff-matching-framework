@@ -37,6 +37,11 @@ fn measure<T>(
     (samples_ns, deadline_exceeded)
 }
 
+fn assert_out_of_fuel<T>(result: Result<T, PluginError>) {
+    assert!(matches!(result, Err(PluginError::Execution(error))
+        if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)));
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("Run hook_timing with --release".into());
@@ -78,10 +83,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             measure(
                 samples_per_hook,
                 || plugin.score(&overloaded_candidate, &job),
-                |result| {
-                    assert!(matches!(result, Err(PluginError::Execution(error))
-                        if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)))
-                },
+                assert_out_of_fuel,
+            ),
+        ),
+        (
+            "compliance_fuel_trap",
+            measure(
+                samples_per_hook,
+                || plugin.validate_assignment(&overloaded_candidate, &job),
+                assert_out_of_fuel,
             ),
         ),
     ];

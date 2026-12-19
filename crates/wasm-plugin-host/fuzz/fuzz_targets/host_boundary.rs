@@ -6,6 +6,7 @@ use staff_matching_wasm_plugin_host::{
     CandidateContext, CompiledPlugin, JobOrderContext, PluginError, PluginHost,
 };
 use std::sync::LazyLock;
+use wasmtime::Trap;
 
 const MAX_FUZZ_BYTES: usize = 512;
 const MAX_TEXT_BYTES: usize = 128;
@@ -95,8 +96,16 @@ fn input_len(data: &mut Unstructured<'_>, limit: usize) -> usize {
     data.int_in_range(0..=limit + 1).unwrap_or_default()
 }
 
+fn is_metered_failure(error: &PluginError, loop_requested: bool) -> bool {
+    // Sanitizer and scheduler delays are measured separately by the timing harness.
+    matches!(error, PluginError::DeadlineExceeded)
+        || (loop_requested
+            && matches!(error, PluginError::Execution(source)
+                if source.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)))
+}
+
 fn check_hooks(plugin: &CompiledPlugin, mut data: Unstructured<'_>) {
-    let over_budget = data.int_in_range(0..=7u8).unwrap_or_default() == 7;
+    let loop_requested = data.int_in_range(0..=7u8).unwrap_or_default() == 7;
     let skill_score = input_score(&mut data);
     let shift_preference_match = input_score(&mut data);
     let (commute, wage_expectation, offered_wage, hazard_level, night_shift_required) = data
@@ -111,7 +120,7 @@ fn check_hooks(plugin: &CompiledPlugin, mut data: Unstructured<'_>) {
     let candidate = CandidateContext {
         staff_id: text(&template, staff_len),
         skill_score,
-        commute_minutes: if over_budget {
+        commute_minutes: if loop_requested {
             u32::MAX
         } else {
             commute.min(u32::MAX - 1)
@@ -152,18 +161,18 @@ fn check_hooks(plugin: &CompiledPlugin, mut data: Unstructured<'_>) {
     }
 
     match score {
-        Ok(score) if !over_budget => {
+        Ok(score) if !loop_requested => {
             assert!(score.delta.is_finite() && (-MAX_DELTA..=MAX_DELTA).contains(&score.delta));
         }
-        Err(PluginError::Execution(_)) if over_budget => {}
-        // Sanitizer and scheduler delays are measured separately by the timing harness.
-        Err(PluginError::DeadlineExceeded) => {}
-        outcome => panic!("unexpected score result (over_budget={over_budget}): {outcome:?}"),
+        Err(error) if is_metered_failure(&error, loop_requested) => {}
+        outcome => panic!("unexpected score result (loop_requested={loop_requested}): {outcome:?}"),
     }
     match compliance {
-        Ok(violations) => assert_eq!(violations.len(), 2),
-        Err(PluginError::DeadlineExceeded) => {}
-        outcome => panic!("unexpected compliance result: {outcome:?}"),
+        Ok(violations) if !loop_requested => assert_eq!(violations.len(), 2),
+        Err(error) if is_metered_failure(&error, loop_requested) => {}
+        outcome => {
+            panic!("unexpected compliance result (loop_requested={loop_requested}): {outcome:?}")
+        }
     }
 }
 

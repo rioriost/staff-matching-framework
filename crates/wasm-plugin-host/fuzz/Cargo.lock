@@ -833,6 +833,7 @@ dependencies = [
  "libfuzzer-sys",
  "sha2",
  "staff-matching-wasm-plugin-host",
+ "wasmtime",
  "wat",
 ]
 
