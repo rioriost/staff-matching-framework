@@ -108,6 +108,22 @@ jobs:
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/rls_coverage_test.sql
       - name: Run connection pool session-reset & PII Vault behavioral suite
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pool_and_pii_behavior_test.sql
+      - name: Run pgTAP tenant RLS and PII reveal assertions
+        shell: bash
+        run: |
+          release_dir=target/pgtap-release
+          archive="$release_dir/pgTAP-1.3.4.zip"
+          mkdir -p "$release_dir"
+          curl -fsSL --retry 3 --output "$archive" \
+            https://github.com/theory/pgtap/releases/download/v1.3.4/pgTAP-1.3.4.zip
+          printf '%s  %s\n' 5de16455e3e29898813f05cc9f396a31f878309a94d8adb34e80f423a5841736 "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$release_dir"
+          src="$release_dir/pgTAP-1.3.4"
+          # Use upstream's stand-alone SQL build for modern PostgreSQL, only in this disposable database.
+          os_name="$(sh "$src/tools/getos.sh")"
+          sed -e 's,MODULE_PATHNAME,pgtap,g' -e "s,__OS__,$os_name,g" -e 's,__VERSION__,1.3,g' "$src/sql/pgtap.sql.in" |
+            psql -Xq "$TEST_DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f -
+          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -f" db/tests/pgtap/*.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Exercise the restricted production router on current and pre-011 TLS schemas

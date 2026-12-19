@@ -297,6 +297,8 @@ G6-1 の Rust 基準だけを確認するには、`rustup toolchain install nigh
 
 TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意し、`STAFFMATCH_TEST_DB_URL`、`STAFFMATCH_TEST_DB_MISSING_GRANT_URL`、`STAFFMATCH_TEST_DB_PRE_011_URL`、`HORIZONDB_CA_CERT` を設定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。本番 DB は使用しません。この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
+通常 CI の隔離 PostgreSQL 17 では、既存の SQL 検証に加え、`db/tests/pgtap/` がテナントデータ面の25テーブルの RLS と、PII 開示 RPC の認可・監査・件数上限を検証します。制御面のテーブル、実データの復号、実環境の HorizonDB は対象外です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。
+
 ---
 
 ### Step 6: SaaS 事業者によるテナント（人材派遣企業）の追加・削除と分離方式の選択
