@@ -354,16 +354,17 @@ BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" \
   --example hook_timing -- 10000 > wasm-hook-timing.json
 ```
 
-境界ファジングは通常の Rust ビルドと分離しています。下記は LeakSanitizer が利用できる Linux で、クリーンな checkout から検証する例です。合成コンポーネントを使い、欠損ヘッダー・ダイジェスト不一致、入力の長さと数値を検証します。採点とコンプライアンスの無限ループでは、燃料枯渇または時間予算による中断だけを受け入れます。ファザーの完走だけでは、任意のプラグインで 5 ms を超過しないことは証明できません。
+境界ファジングは通常の Rust ビルドと分離しています。Linux と macOS の各ネイティブワーカーで、同じ候補コミットのクリーンな checkout から以下を実行します。合成コンポーネントを使い、欠損ヘッダー・ダイジェスト不一致、入力の長さと数値を検証します。採点とコンプライアンスの無限ループでは、燃料枯渇または時間予算による中断だけを受け入れます。ファザーの完走だけでは、任意のプラグインで 5 ms を超過しないことは証明できません。
 
 ```bash
-cargo install cargo-fuzz --locked --version 0.13.2
-ASAN_OPTIONS=detect_leaks=1 cargo +nightly-2026-12-19 fuzz run \
-  --fuzz-dir crates/wasm-plugin-host/fuzz host_boundary \
-  -- -seed=1 -runs=1000000 -max_len=512 -detect_leaks=1
+rustup toolchain install 1.100.1 nightly-2026-12-19 --profile minimal
+cargo +nightly-2026-12-19 install cargo-fuzz --locked --version 0.13.2
+bash scripts/gates/collect-wasm-boundary.sh "$(git rev-parse HEAD)"
 ```
 
-GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main` で同じクラッシュ・リーク検証を起動できます。同じジョブでファザーの終了後に実時間を別計測し、実行コミットと終了コード（`manifest.txt`）、標準出力・標準エラーをまとめた `fuzz.log`、全時間サンプルを `wasm-boundary-linux-<commit SHA>` に保存します。ファザーの異常終了・反復数の不足・時間超過は失敗として扱います。合成コンポーネントに限った検証であり、G3-3 全体の合格ではありません。
+収集先は `target/wasm-boundary-evidence/` 配下の実行ごとに異なるディレクトリです。`manifest.txt`、未加工の `fuzz.log` と G6 の `fuzz` 用 `fuzz.json`、ファザー終了後に採取した `hook-timing.json` を保存します。検証に失敗した実行も残し、終了コードを非ゼロにします。
+
+GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main -f platform=linux`、または `-f platform=macos` で同じ収集器を実行します。macOS のホステッドレーンは `macos-15`（Arm64）です。証跡は `wasm-boundary-<platform>-<commit SHA>` に保存します。合成コンポーネントに限った検証であり、単独で G6 の合格を示すものではありません。
 
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 
