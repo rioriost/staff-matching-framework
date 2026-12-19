@@ -218,6 +218,44 @@ BEGIN
         END IF;
     END LOOP;
 
+    UPDATE matching_core.job_order_ai_staging SET extracted_json = extracted_json
+     WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+    UPDATE matching_core.staff_ai_staging SET embedding_vec = embedding_vec
+     WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+    IF NOT EXISTS (SELECT 1 FROM matching_core.v_published_job_order_ai WHERE tenant_id = tenant AND order_id = target_order)
+        OR NOT EXISTS (SELECT 1 FROM matching_core.v_published_staff_ai WHERE tenant_id = tenant AND staff_id = target_staff) THEN
+        RAISE EXCEPTION 'An unchanged AI payload lost its approval';
+    END IF;
+
+    UPDATE matching_core.job_order_ai_staging
+       SET extracted_json = extracted_json || '{"inferred_skills":["revised fixture"]}'::jsonb,
+           schema_valid = true, confidence_score = 0.95, gate_status = 'auto_approved'
+     WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+    UPDATE matching_core.staff_ai_staging
+       SET embedding_vec = ARRAY[1.0, 0.0], schema_valid = true,
+           confidence_score = 0.95, gate_status = 'human_approved'
+     WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+    IF EXISTS (SELECT 1 FROM matching_core.v_published_job_order_ai WHERE tenant_id = tenant AND order_id = target_order)
+        OR EXISTS (SELECT 1 FROM matching_core.v_published_staff_ai WHERE tenant_id = tenant AND staff_id = target_staff) THEN
+        RAISE EXCEPTION 'An edited AI payload remained published without a separate review';
+    END IF;
+
+    UPDATE matching_core.job_order_ai_staging SET gate_status = 'auto_approved'
+     WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+    IF EXISTS (SELECT 1 FROM matching_core.v_published_job_order_ai WHERE tenant_id = tenant AND order_id = target_order) THEN
+        RAISE EXCEPTION 'An edited AI payload reused its pre-edit validation';
+    END IF;
+
+    UPDATE matching_core.staff_ai_staging SET gate_status = 'quarantined'
+     WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+    UPDATE matching_core.staff_ai_staging
+       SET embedding_vec = ARRAY[0.0, 1.0], gate_status = 'human_approved'
+     WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1
+     RETURNING gate_status INTO STRICT stage;
+    IF stage <> 'quarantined' THEN
+        RAISE EXCEPTION 'An edit cleared quarantine without a review';
+    END IF;
+
     FOR test_case IN
         SELECT * FROM (VALUES
             ('lower boundary', 0.85::float8, 'false'::jsonb, 'human_approved', true, true),
@@ -235,15 +273,16 @@ BEGIN
         ) AS cases(label, confidence, flag, status, publish_job, publish_staff)
     LOOP
         UPDATE matching_core.job_order_ai_staging
-           SET confidence_score = test_case.confidence,
-               gate_status = test_case.status,
-               extracted_json = CASE WHEN test_case.flag IS NULL
+           SET extracted_json = CASE WHEN test_case.flag IS NULL
                    THEN extracted_json - 'contains_discriminatory_terms'
                    ELSE jsonb_set(extracted_json, '{contains_discriminatory_terms}', test_case.flag)
                END
          WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+        UPDATE matching_core.job_order_ai_staging
+           SET schema_valid = true, confidence_score = test_case.confidence, gate_status = test_case.status
+         WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
         UPDATE matching_core.staff_ai_staging
-           SET confidence_score = test_case.confidence, gate_status = test_case.status
+           SET schema_valid = true, confidence_score = test_case.confidence, gate_status = test_case.status
          WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
 
         IF EXISTS (
@@ -272,8 +311,7 @@ BEGIN
     END IF;
 
     UPDATE matching_core.job_order_ai_staging
-       SET confidence_score = 0.95, gate_status = 'auto_approved',
-           extracted_json = jsonb_set(extracted_json, '{contains_discriminatory_terms}', 'false')
+       SET extracted_json = jsonb_set(extracted_json, '{contains_discriminatory_terms}', 'false')
      WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
 
     FOR test_case IN
@@ -297,6 +335,12 @@ BEGIN
         UPDATE matching_core.job_order_ai_staging SET embedding_vec = test_case.job_embedding
          WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
         UPDATE matching_core.staff_ai_staging SET embedding_vec = test_case.staff_embedding
+         WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+        UPDATE matching_core.job_order_ai_staging
+           SET schema_valid = true, confidence_score = 0.95, gate_status = 'auto_approved'
+         WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+        UPDATE matching_core.staff_ai_staging
+           SET schema_valid = true, confidence_score = 0.95, gate_status = 'auto_approved'
          WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
 
         SELECT e.published_feature_vec[1] INTO STRICT similarity
