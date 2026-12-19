@@ -92,9 +92,15 @@ FROM fixture f JOIN tenure t USING (tenant_id, staff_id, org_unit_id);
 \endif
 
 -- An approved but unusable embedding must not fail the authenticated allocation.
-UPDATE matching_core.job_order_ai_staging
-SET embedding_vec = array_fill(1e308::float8, ARRAY[8])
-WHERE order_id = 'cccccccc-0001-0001-0001-000000000001' AND source_revision = 1;
+INSERT INTO matching_core.job_order_ai_staging
+    (tenant_id, order_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score, gate_status)
+SELECT o.tenant_id, o.order_id, o.revision, s.extracted_json, array_fill(1e308::float8, ARRAY[8]),
+       s.schema_valid, s.confidence_score, s.gate_status
+FROM matching_core.job_orders o
+JOIN matching_core.job_order_ai_staging s USING (tenant_id, order_id)
+WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001' AND s.source_revision = 1
+ON CONFLICT (tenant_id, order_id, source_revision) DO UPDATE SET embedding_vec = EXCLUDED.embedding_vec
+RETURNING source_revision AS fixture_job_ai_revision \gset
 
 UPDATE matching_core.job_orders
 SET branch_id = 'b0000000-0000-0000-0000-000000000002'

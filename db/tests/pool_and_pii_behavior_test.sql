@@ -166,6 +166,8 @@ DECLARE
     stage TEXT;
     test_case RECORD;
     similarity DOUBLE PRECISION;
+    job_revision BIGINT;
+    staff_revision BIGINT;
 BEGIN
     DELETE FROM matching_core.job_order_ai_staging
      WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1
@@ -310,6 +312,63 @@ BEGIN
             RAISE EXCEPTION 'Embedding %: prepared scoring disagrees with direct cosine', test_case.label;
         END IF;
     END LOOP;
+
+    UPDATE matching_core.job_orders SET search_query_text = search_query_text
+     WHERE tenant_id = tenant AND order_id = target_order RETURNING revision INTO STRICT job_revision;
+    UPDATE matching_core.staff_profiles SET resume_search_text = resume_search_text
+     WHERE tenant_id = tenant AND staff_id = target_staff RETURNING revision INTO STRICT staff_revision;
+    IF job_revision <> job_ai.source_revision OR staff_revision <> staff_ai.source_revision THEN
+        RAISE EXCEPTION 'An unchanged source must keep its revision';
+    END IF;
+
+    UPDATE matching_core.job_orders SET search_query_text = search_query_text || ' revised'
+     WHERE tenant_id = tenant AND order_id = target_order RETURNING revision INTO STRICT job_revision;
+    UPDATE matching_core.staff_profiles SET resume_search_text = resume_search_text || ' revised'
+     WHERE tenant_id = tenant AND staff_id = target_staff RETURNING revision INTO STRICT staff_revision;
+    IF EXISTS (SELECT 1 FROM matching_core.v_published_job_order_ai WHERE tenant_id = tenant AND order_id = target_order)
+        OR EXISTS (SELECT 1 FROM matching_core.v_published_staff_ai WHERE tenant_id = tenant AND staff_id = target_staff) THEN
+        RAISE EXCEPTION 'A source edit left stale AI visible';
+    END IF;
+    IF job_revision <> job_ai.source_revision + 1 OR staff_revision <> staff_ai.source_revision + 1 THEN
+        RAISE EXCEPTION 'A source edit must advance its revision exactly once';
+    END IF;
+    SELECT e.published_feature_vec[1] INTO STRICT similarity
+      FROM matching_core.fetch_eligible_candidate_edges(
+          tenant, 'b0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000099',
+          ARRAY[target_order], 10
+      ) e
+     WHERE e.staff_id = target_staff;
+    IF similarity IS DISTINCT FROM 0.5::float8 THEN
+        RAISE EXCEPTION 'Scoring must ignore the old embeddings, got %', similarity;
+    END IF;
+
+    BEGIN
+        UPDATE matching_core.job_orders SET revision = job_ai.source_revision
+         WHERE tenant_id = tenant AND order_id = target_order;
+        RAISE EXCEPTION 'A job revision rollback was accepted';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE matching_core.staff_profiles SET revision = staff_ai.source_revision
+         WHERE tenant_id = tenant AND staff_id = target_staff;
+        RAISE EXCEPTION 'A staff revision rollback was accepted';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+
+    INSERT INTO matching_core.job_order_ai_staging
+        (tenant_id, order_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score, gate_status)
+    VALUES (tenant, target_order, job_revision, job_ai.extracted_json, job_ai.embedding_vec, true, 0.95, 'auto_approved');
+    INSERT INTO matching_core.staff_ai_staging
+        (tenant_id, staff_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score, gate_status)
+    VALUES (tenant, target_staff, staff_revision, staff_ai.extracted_json, staff_ai.embedding_vec, true, 0.95, 'human_approved');
+    IF ARRAY(SELECT source_revision FROM matching_core.v_published_job_order_ai
+              WHERE tenant_id = tenant AND order_id = target_order) IS DISTINCT FROM ARRAY[job_revision]
+        OR ARRAY(SELECT source_revision FROM matching_core.v_published_staff_ai
+                 WHERE tenant_id = tenant AND staff_id = target_staff) IS DISTINCT FROM ARRAY[staff_revision] THEN
+        RAISE EXCEPTION 'Only explicitly approved AI for the new revision should be visible';
+    END IF;
 END
 $$;
 
