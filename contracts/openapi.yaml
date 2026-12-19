@@ -286,6 +286,8 @@ paths:
       operationId: searchJobs
       summary: Search and filter job requisitions for operator workflow (keyword, occupation, business_type, status)
       description: Production requires a signed Bearer token with `stamp_id` set to `shared` and returns jobs only for assigned branches. It supports q, status, limit and offset; occupation and business_type are demo filters.
+      security:
+        - signedPrincipal: []
       parameters:
         - name: q
           in: query
@@ -323,6 +325,8 @@ paths:
       operationId: getJobDetail
       summary: Get detailed job requisition including worksite, shift, requirements, and Worker Dispatch Act metadata
       description: Production requires a signed Bearer token with `stamp_id` set to `shared` and restricts access to assigned branches.
+      security:
+        - signedPrincipal: []
       parameters:
         - name: job_id
           in: path
@@ -418,6 +422,8 @@ paths:
       operationId: searchStaff
       summary: Search and filter masked staff profiles for the active tenant
       description: Production requires a signed Bearer token with `stamp_id` set to `shared` and returns masked profiles only for assigned branches. It supports q, status, limit and offset; occupation is a demo filter.
+      security:
+        - signedPrincipal: []
       parameters:
         - name: q
           in: query
@@ -443,6 +449,8 @@ paths:
       operationId: getStaffDetail
       summary: Get detailed masked staff profile with employment evaluations and evidence records
       description: Production requires a signed Bearer token with `stamp_id` set to `shared` and restricts access to assigned branches. Demo staff details include evidence notes in staff.evidence_items.
+      security:
+        - signedPrincipal: []
       parameters:
         - name: staff_id
           in: path
@@ -901,7 +909,9 @@ components:
         status: { type: string }
         execution_mode: { type: string, enum: [production, demo] }
         version: { type: string }
-        horizon_db_target_engine: { type: string, description: Design target in demo mode, not the detected engine }
+        horizon_db_target_engine:
+          type: string
+          description: Design target in demo mode, not the detected engine
         horizon_db_cluster_resource_id: { type: "null", description: Demo mode does not verify Azure resource identity }
         horizon_db_cluster_state: { type: "null", description: Demo mode does not check Azure cluster state }
         horizon_db_wire_connection_state:

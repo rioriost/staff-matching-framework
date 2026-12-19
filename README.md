@@ -141,6 +141,8 @@ cd staff-matching-framework
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 
+OpenAPI の構造は `npm exec --yes --ignore-scripts --package=@redocly/cli@2.91.0 -- redocly lint --extends minimal contracts/openapi.yaml` で検証できます。デモ・計画段階の API などに警告が残っており、GraphQL・WIT・SQL を含む G0-4 全体の合格ではありません。
+
 G1 の SQL 検証は使い捨ての PostgreSQL で実行します。RLS テストでは、許可されたテナントやロールが対象のテスト行を参照・操作できることを確認してから、別テナントや許可されていないロールでの拒否を検証します。これは PostgreSQL 上の実証テストであり、実環境の HorizonDB や正式な pgTAP カバレッジの証跡とは別です。
 
 ローカルで単体起動して Web コンソール（`http://localhost:8080`）を確認する場合は以下を実行します。
