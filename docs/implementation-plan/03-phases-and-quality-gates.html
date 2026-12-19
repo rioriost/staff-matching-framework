@@ -351,7 +351,7 @@
 
       <!-- Phase 6 -->
       <section id="phase-6" class="section-card">
-        <p><strong>判定状況: 未検証。</strong> <code>G0-proof-coverage</code> は、隔離 DB における Stamp の切替・世代フェンスと本番 BFF の TLS ルートを検証します。運用データの移送や無停止切替、物理分離の証跡ではありません。<code>production-smoke</code> は指定した試験テナントの求人参照と割当だけを照合します。以下の負荷、データ移行、復旧、実リソース、カバレッジを、同一コミットにひも付く別の証跡で確認するまでは G6 を合格としません。</p>
+        <p><strong>判定状況: 未検証。</strong> <code>G0-proof-coverage</code> は、隔離 DB における Stamp の世代フェンス、移行先データの不一致・検証後の変更による有効化拒否、および本番 BFF の TLS ルートを検証します。運用データの移送や無停止切替、物理分離の証跡ではありません。<code>production-smoke</code> は指定した試験テナントの求人参照と割当だけを照合します。以下の負荷、データ移行、復旧、実リソース、カバレッジを、同一コミットにひも付く別の証跡で確認するまでは G6 を合格としません。</p>
         <div class="section-header">
           <h2>Phase 6: 大規模負荷試験（10万人材×2万案件）・4-Way PITR 災害復旧演習・本番リリース判定</h2>
           <span class="req-tag">Wave 6 — Gate G6 (Final GA Gate)</span>

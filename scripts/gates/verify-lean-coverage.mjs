@@ -23,7 +23,7 @@ const sourceChecks = new Map([
 ]);
 const databaseFixtures = new Map([
   ["audit-cutover", /^\[PASS\] 027\/029 preserve hidden FORCE RLS archives, backfill linked digests, and preserve the reveal boundary\.$/m],
-  ["stamp-cutover", /^\[PASS\] Cross-database Stamp cutover drains readers and writers, rejects premature activation and replay, and fails closed on handoff rollback\.$/m],
+  ["stamp-cutover", /^\[PASS\] Cross-database Stamp cutover drains readers and writers, checks the staged tenant snapshot at activation, and fails closed on handoff rollback\.$/m],
 ]);
 
 function requireCheck(condition, message) {

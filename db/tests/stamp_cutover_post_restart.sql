@@ -11,12 +11,13 @@ LANGUAGE plpgsql AS $$
 DECLARE
     tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
     transfer CONSTANT uuid := 'fcd10000-0000-0000-0000-000000000001';
-    manifest CONSTANT bytea := sha256(convert_to('Stamp fixture last committed source write', 'UTF8'));
+    manifest bytea;
     receipt bytea;
     generation bigint;
     title text;
 BEGIN
     receipt := saas_control.export_stamp_fence_receipt(transfer);
+    manifest := saas_control.stamp_copy_manifest(transfer);
     SET LOCAL ROLE staffmatch_cutover_data_fixture;
     PERFORM set_config('app.current_tenant_id', tenant::text, true);
     PERFORM set_config('app.current_stamp_id', 'shared', true);

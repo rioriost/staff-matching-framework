@@ -26,13 +26,13 @@ private def cutoverScenarios : List (String × List CrossDatabase.Event) :=
    ("source_aborted", [.beginFence, .restartFromDurable]),
    ("source_committed", [.beginFence, .commitFence]),
    ("awaiting_verification", [.beginFence, .commitFence, .exportReceipt]),
-   ("verified", [.beginFence, .commitFence, .exportReceipt, .verifyCopy]),
-   ("target_aborted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
-      .beginActivation, .restartFromDurable]),
-   ("target_committed", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
-      .beginActivation, .commitActivation]),
-   ("restarted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
-      .beginActivation, .commitActivation, .restartFromDurable])]
+   ("verified", [.beginFence, .commitFence, .exportReceipt, .verifyCopy true]),
+   ("target_aborted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy true,
+      .beginActivation true, .restartFromDurable]),
+   ("target_committed", [.beginFence, .commitFence, .exportReceipt, .verifyCopy true,
+      .beginActivation true, .commitActivation]),
+   ("restarted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy true,
+      .beginActivation true, .commitActivation, .restartFromDurable])]
 
 private def sourceId := "fcd00000-0000-0000-0000-000000000001"
 private def targetId := "fcd00000-0000-0000-0000-000000000002"

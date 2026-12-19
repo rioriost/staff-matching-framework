@@ -36,14 +36,22 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION pg_temp.wait_stamp_seal(sealer integer, holders integer[]) RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.wait_stamp_lock(waiter integer, holders integer[], observer text DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     deadline timestamptz := clock_timestamp() + interval '5 seconds';
+    blocked boolean;
 BEGIN
     LOOP
-        EXIT WHEN pg_blocking_pids(sealer) && holders;
+        IF observer IS NULL THEN
+            blocked := pg_blocking_pids(waiter) && holders;
+        ELSE
+            SELECT waiting INTO STRICT blocked FROM dblink(observer,
+                format('SELECT pg_blocking_pids(%s) && %L::integer[]', waiter, holders)) AS r(waiting boolean);
+        END IF;
+        EXIT WHEN blocked;
         IF clock_timestamp() >= deadline THEN
-            RAISE EXCEPTION 'Source fence did not wait for the expected holders';
+            RAISE EXCEPTION 'Stamp transition did not wait for the expected holders';
         END IF;
         PERFORM pg_sleep(0.02);
     END LOOP;
@@ -152,9 +160,14 @@ DECLARE
     read_pid integer;
     write_pid integer;
     seal_pid integer;
+    loader_pid integer;
+    activator_pid integer;
     manifest bytea;
     copied_manifest bytea;
     data_text text;
+    source_membership jsonb;
+    member CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000004';
+    snapshot_query CONSTANT text := format('SELECT saas_control.stamp_copy_manifest(%L)', transfer);
     activate text;
     target_generation bigint;
     link text;
@@ -180,6 +193,18 @@ BEGIN
             'GRANT USAGE ON SCHEMA saas_control, matching_core TO staffmatch_cutover_data_fixture');
         PERFORM dblink_exec(setup_link,
             'GRANT SELECT, UPDATE (title) ON matching_core.job_orders TO staffmatch_cutover_data_fixture');
+        -- Both databases seed independently. Give copied fixture timestamps
+        -- the same values; the manifest still checks these columns.
+        PERFORM dblink_exec(setup_link, format($timestamps$
+            UPDATE public.operator_weight_profiles SET updated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE public.tenant_wasm_plugins SET created_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE matching_core.staff_profiles SET updated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE matching_core.job_orders SET updated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE matching_core.job_order_ai_staging SET validated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE matching_core.staff_ai_staging SET validated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE matching_core.match_proposals SET updated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L;
+            UPDATE pii_vault.staff_pii_identities SET updated_at = '2026-01-01T00:00:00Z' WHERE tenant_id = %1$L
+        $timestamps$, tenant));
         PERFORM dblink_exec(setup_link, format($neighbor$
             INSERT INTO saas_control.tenants (tenant_id, tenant_slug, company_legal_name, dispatch_license_no,
                 license_valid_until, plan_tier, status)
@@ -219,6 +244,10 @@ BEGIN
         'SELECT saas_control.prepare_stamp_cutover(%L,%L,%L,%L,1,3,%L)::text',
         unrelated_transfer, other_tenant, source_id, target_id, fixture_key
     )) AS result(value text);
+    PERFORM dblink_exec('source_owner', format($membership$
+        INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code)
+        VALUES (%L,%L,%L,'tenant_operator')
+    $membership$, tenant, member, member));
 
     PERFORM dblink_connect('old_client', source_dsn);
     PERFORM dblink_connect('old_writer', source_dsn);
@@ -247,6 +276,8 @@ BEGIN
         'DELETE FROM saas_control.stamp_cutover_plans', '42501', false);
     PERFORM pg_temp.reject_stamp('new_client',
         'SELECT singleton FROM saas_control.stamp_routing_guard', '42501');
+    PERFORM pg_temp.reject_stamp('new_client', snapshot_query, '42501');
+    PERFORM pg_temp.reject_stamp('source_owner', snapshot_query);
     PERFORM pg_temp.reject_stamp('sealer', export_receipt);
     PERFORM pg_temp.reject_stamp('activator', format(
         'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, fake_receipt, fake_receipt));
@@ -265,6 +296,7 @@ BEGIN
     PERFORM dblink_exec('sealer', 'SAVEPOINT before_export');
     PERFORM pg_temp.reject_stamp('sealer', export_receipt);
     PERFORM dblink_exec('sealer', 'ROLLBACK TO SAVEPOINT before_export');
+    PERFORM pg_temp.reject_stamp('source_owner', snapshot_query);
     PERFORM pg_temp.reject_stamp('source_owner', export_receipt);
     PERFORM dblink_exec('sealer', 'ROLLBACK');
     PERFORM pg_temp.check_stamp_access('source_aborted');
@@ -283,9 +315,9 @@ BEGIN
     )) <> 'UPDATE 1' OR dblink_send_query('sealer', request_seal) <> 1 THEN
         RAISE EXCEPTION 'Could not start source cutover with open read and write holders';
     END IF;
-    PERFORM pg_temp.wait_stamp_seal(seal_pid, ARRAY[read_pid, write_pid]);
+    PERFORM pg_temp.wait_stamp_lock(seal_pid, ARRAY[read_pid, write_pid]);
     PERFORM dblink_exec('old_client', 'COMMIT');
-    PERFORM pg_temp.wait_stamp_seal(seal_pid, ARRAY[write_pid]);
+    PERFORM pg_temp.wait_stamp_lock(seal_pid, ARRAY[write_pid]);
     PERFORM dblink_exec('old_writer', 'COMMIT');
     PERFORM FROM dblink_get_result('sealer') AS r(value text);
     PERFORM FROM dblink_get_result('sealer') AS r(value text);
@@ -328,7 +360,7 @@ BEGIN
     SELECT title INTO STRICT data_text FROM dblink('source_owner', format(
         'SELECT title FROM matching_core.job_orders WHERE tenant_id = %L AND order_id = %L', tenant, sample_order
     )) AS r(title text);
-    manifest := sha256(convert_to(data_text, 'UTF8'));
+    SELECT digest INTO STRICT manifest FROM dblink('source_owner', snapshot_query) AS r(digest bytea);
     activate := format('SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, source_receipt, manifest);
     PERFORM pg_temp.reject_stamp('activator', activate);
     PERFORM pg_temp.reject_stamp('target_owner', format(
@@ -336,22 +368,59 @@ BEGIN
     PERFORM pg_temp.reject_stamp('target_owner', format(
         'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer,
         set_byte(source_receipt, 31, get_byte(source_receipt, 31) # 1), manifest));
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer, source_receipt, manifest));
     PERFORM pg_temp.check_stamp_access('awaiting_verification');
 
-    -- Copy a synthetic final value across the databases. The trusted verifier
-    -- checks the target independently before recording its opaque digest.
+    -- Copy the final job and a membership that did not exist on the target.
+    -- The job alone must not satisfy verification or open the target.
     PERFORM dblink_exec('target_owner', format('UPDATE matching_core.job_orders SET title = %L
         WHERE tenant_id = %L AND order_id = %L', data_text, tenant, sample_order));
-    SELECT digest INTO STRICT copied_manifest FROM dblink('target_owner', format(
-        'SELECT sha256(convert_to(title,''UTF8'')) FROM matching_core.job_orders WHERE tenant_id = %L AND order_id = %L',
-        tenant, sample_order)) AS r(digest bytea);
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer, source_receipt, manifest));
+    SELECT row_data INTO STRICT source_membership FROM dblink('source_owner', format(
+        'SELECT to_jsonb(m) FROM saas_control.tenant_user_roles m WHERE tenant_id = %L AND user_id = %L',
+        tenant, member)) AS r(row_data jsonb);
+    PERFORM dblink_exec('target_owner', format(
+        'INSERT INTO saas_control.tenant_user_roles SELECT * FROM jsonb_populate_record(NULL::saas_control.tenant_user_roles, %L)',
+        source_membership));
+    PERFORM dblink_exec('target_owner', format(
+        'UPDATE matching_core.job_orders SET title = %L WHERE tenant_id = %L', 'Neighbor need not match', neighbor));
+    PERFORM dblink_exec('target_owner', 'SET TIME ZONE ''Asia/Tokyo''');
+    SELECT digest INTO STRICT copied_manifest FROM dblink('target_owner', snapshot_query) AS r(digest bytea);
     IF manifest IS DISTINCT FROM copied_manifest OR data_text <> 'Stamp fixture last committed source write' THEN
-        RAISE EXCEPTION 'Target copy did not capture the drained source write';
+        RAISE EXCEPTION 'Target copy did not capture the tenant snapshot';
     END IF;
     PERFORM FROM dblink('target_owner', format('SELECT saas_control.verify_stamp_target(%L,%L,%L)::text',
         transfer, source_receipt, copied_manifest)) AS r(value text);
     PERFORM pg_temp.reject_stamp('activator', format(
         'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, source_receipt, fake_receipt));
+    PERFORM dblink_exec('activator', 'BEGIN ISOLATION LEVEL REPEATABLE READ');
+    PERFORM pg_temp.reject_stamp('activator', activate);
+    PERFORM dblink_exec('activator', 'ROLLBACK');
+
+    -- Activation must wait for a running loader and use a new snapshot
+    -- after it commits, not the valid snapshot from before the lock wait.
+    SELECT pid INTO STRICT loader_pid FROM dblink('target_owner', 'SELECT pg_backend_pid()') AS r(pid integer);
+    SELECT pid INTO STRICT activator_pid FROM dblink('activator', 'SELECT pg_backend_pid()') AS r(pid integer);
+    PERFORM dblink_exec('target_owner', 'BEGIN');
+    PERFORM dblink_exec('target_owner', format('UPDATE saas_control.tenant_user_roles SET is_active = false
+        WHERE tenant_id = %L AND user_id = %L', tenant, member));
+    IF dblink_send_query('activator', activate) <> 1 THEN
+        RAISE EXCEPTION 'Could not start activation behind the target loader';
+    END IF;
+    PERFORM pg_temp.wait_stamp_lock(activator_pid, ARRAY[loader_pid], 'new_client');
+    PERFORM dblink_exec('target_owner', 'COMMIT');
+    BEGIN
+        PERFORM FROM dblink_get_result('activator') AS r(generation bigint);
+        RAISE EXCEPTION 'Target activation accepted a changed copy';
+    EXCEPTION WHEN SQLSTATE '55000' THEN
+        IF SQLERRM <> 'Staged Stamp data does not match the source manifest' THEN RAISE; END IF;
+    END;
+    PERFORM FROM dblink_get_result('activator') AS r(generation bigint);
+    PERFORM pg_temp.check_stamp_access('verified');
+    PERFORM dblink_exec('target_owner', format('UPDATE saas_control.tenant_user_roles SET is_active = true
+        WHERE tenant_id = %L AND user_id = %L', tenant, member));
     PERFORM pg_temp.check_stamp_access('verified');
     PERFORM pg_temp.check_stamp_routes('verified');
 
@@ -429,4 +498,4 @@ END;
 $test$;
 
 SELECT pg_temp.run_stamp_cross_database(:'source_dsn', :'target_dsn');
-\echo [PASS] Cross-database Stamp cutover drains readers and writers, rejects premature activation and replay, and fails closed on handoff rollback.
+\echo [PASS] Cross-database Stamp cutover drains readers and writers, checks the staged tenant snapshot at activation, and fails closed on handoff rollback.

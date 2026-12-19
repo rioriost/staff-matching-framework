@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 171,
+  "theorems_count": 173,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -299,6 +299,8 @@
         "StampGeneration.CrossDatabase.target_open_requires_committed_source",
         "StampGeneration.CrossDatabase.source_fence_irrevocable",
         "StampGeneration.CrossDatabase.failed_handoff_does_not_reopen_source",
+        "StampGeneration.CrossDatabase.verify_copy_requires_receipt_and_manifest_match",
+        "StampGeneration.CrossDatabase.activation_requires_current_manifest_match",
         "StampGeneration.Routing.routed_generation_is_current", "StampGeneration.Routing.routed_claim_matches_stamp",
         "StampGeneration.Routing.shared_routes_only_without_dedication_or_activation",
         "StampGeneration.Routing.dedicated_routes_require_bound_authority_and_target"
@@ -308,10 +310,10 @@
       "requires_tls": true,
       "requires_database_fixture": "stamp-cutover",
       "requires_cutover_tls": true,
-      "description": "A one-way logical handoff drains source readers and writers, rejects target activation before a committed authenticated fence and verified-copy attestation, and rejects stale generations after cutover. Production BFFs use server-configured TLS endpoints and bind the signed generation and Stamp identity to a transaction-local DB authority and restrictive RLS. Data transport, physical isolation and replica promotion/PITR are separate operational evidence.",
+      "description": "A one-way logical handoff drains source readers and writers, rejects target activation before a committed authenticated fence and a matching staged tenant copy for new plans, and rejects stale generations after cutover. Production BFFs use server-configured TLS endpoints and bind the signed generation and Stamp identity to a transaction-local DB authority and restrictive RLS. Data transport, physical isolation and replica promotion/PITR are separate operational evidence.",
       "rust_target": "crates/api-bff/src/production.rs",
       "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router", "production::tests::lean4_dedicated_stamp_router_matches_cutover"],
-      "db_target": "db/migrations/031_bind_stamp_routing.sql",
+      "db_target": "db/migrations/032_verify_stamp_copy.sql",
       "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql", "db/tests/stamp_cutover_cross_database.sql", "db/tests/stamp_cutover_post_restart.sql", "db/tests/stamp_cutover_api_fixture.sql"],
       "ci_gates": ["G0", "G1"]
     },

@@ -154,7 +154,8 @@ inductive LocalPhase where
   deriving DecidableEq
 
 /-- The receipt is authenticated for this particular preconfigured plan.
-    Verification records an attestation; it does not model replication. -/
+    Verification and activation model fresh manifest comparisons, not fingerprint
+    computation or replication. -/
 structure State where
   source : LocalPhase := .waiting
   target : LocalPhase := .waiting
@@ -164,7 +165,9 @@ structure State where
 
 inductive Event where
   | acquire | release | beginFence | commitFence | exportReceipt
-  | verifyCopy | beginActivation | commitActivation | restartFromDurable
+  | verifyCopy (manifestsMatch : Bool)
+  | beginActivation (manifestsMatch : Bool)
+  | commitActivation | restartFromDurable
 
 def sourceOpen (s : State) : Bool := decide (s.source = .waiting)
 def targetOpen (s : State) : Bool := decide (s.target = .committed)
@@ -181,10 +184,10 @@ def advance (s : State) (event : Event) : Option State :=
       if s.source = .changing then some {s with source := .committed} else none
   | .exportReceipt =>
       if s.source = .committed then some {s with receipt := true} else none
-  | .verifyCopy =>
-      if s.receipt then some {s with verified := true} else none
-  | .beginActivation =>
-      if s.target = .waiting ∧ s.receipt = true ∧ s.verified = true then
+  | .verifyCopy manifestsMatch =>
+      if s.receipt && manifestsMatch then some {s with verified := true} else none
+  | .beginActivation manifestsMatch =>
+      if s.target = .waiting ∧ s.receipt = true ∧ s.verified = true ∧ manifestsMatch = true then
         some {s with target := .changing} else none
   | .commitActivation =>
       if s.target = .changing then some {s with target := .committed} else none
@@ -199,6 +202,28 @@ def safe (s : State) : Prop :=
   (s.verified = true → s.receipt = true) ∧
   (s.target ≠ .waiting → s.verified = true) ∧
   (s.holders > 0 → s.source = .waiting)
+
+theorem verify_copy_requires_receipt_and_manifest_match
+    (step : advance s (.verifyCopy manifestsMatch) = some next) :
+    s.receipt = true ∧ manifestsMatch = true ∧ next.verified = true := by
+  cases sReceipt : s.receipt <;> cases manifestsMatch <;> simp_all [advance]
+  cases step
+  rfl
+
+example : advance {} (.verifyCopy true) = none := rfl
+example : advance {source := .committed, receipt := true} (.verifyCopy false) = none := rfl
+
+theorem activation_requires_current_manifest_match
+    (step : advance s (.beginActivation manifestsMatch) = some next) :
+    s.receipt = true ∧ s.verified = true ∧ manifestsMatch = true := by
+  simp only [advance] at step
+  split at step
+  next ready => exact ready.2
+  next => contradiction
+
+example :
+    ([.beginFence, .commitFence, .exportReceipt, .verifyCopy true, .beginActivation false] : List Event).foldlM
+      advance {} = none := rfl
 
 theorem empty_safe : safe {} := by simp [safe]
 
