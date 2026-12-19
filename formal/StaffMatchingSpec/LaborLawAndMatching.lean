@@ -45,7 +45,7 @@ theorem minimum_wage_hard_constraint
   have h_not_ge : ¬ (inp.offeredWageYen ≥ inp.regionalMinWageYen) := Nat.not_le_of_gt h_low
   simp [h_not_ge]
 
-/-- Operator Personalized Weight Update in Fixed-Point Basis Points (10,000 = 1.0000) (INV-LEARN-04) -/
+/-- Unnormalized single-feature update model in fixed-point basis points (INV-LEARN-04). -/
 def scoreWithWeight (w : Int) (feature : Int) : Int :=
   w * feature
 
@@ -78,6 +78,46 @@ theorem feedback_monotone_shift_negative
   have h_prod_pos : 0 < (eta * feature) * feature :=
     Int.mul_pos (Int.mul_pos h_eta h_feat) h_feat
   omega
+
+inductive FeedbackVerdict where
+  | accept
+  | modify
+  | reject
+
+def updateWeightBp (current : Nat) (verdict : FeedbackVerdict) (step : Nat) : Nat :=
+  match verdict with
+  | .accept => min 3000 (current + step)
+  | .modify => max 500 (current - step / 2)
+  | .reject => max 500 (current - step)
+
+/-- Numerator and denominator of the normalized score in feature basis points.
+`otherWeight` sums the unchanged weights and `otherWeightedFeatures` sums their weighted features. -/
+def normalizedScoreParts (weight feature otherWeight otherWeightedFeatures : Int) : Int × Int :=
+  (weight * feature + otherWeightedFeatures, weight + otherWeight)
+
+/-- With positive denominators, the sign of this difference of cross-products gives the score direction. -/
+def normalizedScoreCrossDelta
+    (before after feature otherWeight otherWeightedFeatures : Int) : Int :=
+  let (beforeNum, beforeDen) := normalizedScoreParts before feature otherWeight otherWeightedFeatures
+  let (afterNum, afterDen) := normalizedScoreParts after feature otherWeight otherWeightedFeatures
+  afterNum * beforeDen - beforeNum * afterDen
+
+/-- Direction depends on the actual weight change and the feature relative to the other axes'
+weighted mean. Either factor is zero for an unchanged score. -/
+theorem normalized_single_axis_direction (before after feature otherWeight otherWeightedFeatures : Int) :
+    normalizedScoreCrossDelta before after feature otherWeight otherWeightedFeatures =
+      (after - before) * (feature * otherWeight - otherWeightedFeatures) := by
+  unfold normalizedScoreCrossDelta normalizedScoreParts
+  simp only [Int.add_mul, Int.mul_add, Int.sub_mul, Int.mul_sub]
+  simp only [Int.mul_assoc, Int.mul_comm, Int.mul_left_comm]
+  omega
+
+/-- Accept raises the weight of a 0.2 feature against four equally weighted 0.8 features,
+lowering the normalized score. -/
+theorem normalized_single_axis_accept_can_lower_score :
+    normalizedScoreCrossDelta 1500 (updateWeightBp 1500 .accept 180) 2000
+      (4 * 1500) (4 * 1500 * 8000) < 0 := by
+  decide
 
 /-- Wasm Plugin Score Adjustment Clamp in Basis Points [-1500, +1500] ([-0.15, +0.15]) (INV-WASM-05) -/
 def clampPluginDeltaBp (deltaBp : Int) : Int :=

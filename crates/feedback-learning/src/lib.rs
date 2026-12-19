@@ -7,7 +7,7 @@ pub const MIN_WEIGHT_BP: u32 = 500;
 pub const MAX_WEIGHT_BP: u32 = 3000;
 
 /// Exact Lean 4 `updateWeightBp` implementation (`INV-LEARN-04`).
-/// Proven monotone in `StaffMatchingSpec/LaborLawAndMatching.lean`:
+/// For an in-range initial weight:
 /// - `Accept` increases weight (up to `MAX_WEIGHT_BP = 3000`)
 /// - `Modify` decreases weight by `stepBp / 2` (down to `MIN_WEIGHT_BP = 500`)
 /// - `Reject` decreases weight by `stepBp` (down to `MIN_WEIGHT_BP = 500`)
@@ -443,7 +443,7 @@ fn axis_to_reason_code(axis_idx: usize, verdict: FeedbackVerdict) -> FeedbackRea
 }
 
 /// Maps a reason code + optional natural-language operator note to the 5 feature axes
-/// `[skill, graph, commute, tariff, retention]` and applies the Lean 4–verified weight update (`INV-LEARN-04`).
+/// `[skill, graph, commute, tariff, retention]` and applies the weight rule modeled in Lean (`INV-LEARN-04`).
 pub fn apply_operator_feedback_with_note(
     weights: &mut OperatorWeights,
     verdict: FeedbackVerdict,
@@ -563,7 +563,7 @@ pub fn apply_operator_feedback_with_note(
 }
 
 /// Maps a reason code to the primary feature axis in `[skill, graph, commute, tariff, retention]`
-/// and applies the Lean 4–verified weight update (`INV-LEARN-04`).
+/// and applies the single-axis weight rule modeled in Lean (`INV-LEARN-04`).
 pub fn apply_operator_feedback(
     weights: &mut OperatorWeights,
     verdict: FeedbackVerdict,
@@ -574,7 +574,7 @@ pub fn apply_operator_feedback(
     apply_operator_feedback_with_note(weights, verdict, reason_code, "", step_bp, sample_breakdown)
 }
 
-/// Exact Lean 4 fixed-point functions from `LaborLawAndMatching.lean` (`INV-LEARN-04`).
+/// Lean 4 unnormalized fixed-point model (`INV-LEARN-04`), not the personalized scorer.
 pub fn score_with_weight(w_bp: i64, feature_bp: i64) -> i64 {
     w_bp * feature_bp
 }
@@ -598,6 +598,7 @@ mod tests {
     #[derive(Debug, Deserialize)]
     struct LeanOracleFile {
         learning_vectors: Vec<LeanFeedbackVector>,
+        normalized_learning_vectors: Vec<LeanNormalizedFeedbackVector>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -612,13 +613,38 @@ mod tests {
         neg_score: i64,
     }
 
-    #[test]
-    fn lean4_oracle_feedback_vectors_match_100_percent() {
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum ScoreDirection {
+        Lower,
+        Equal,
+        Higher,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct LeanNormalizedFeedbackVector {
+        case_id: usize,
+        axis: usize,
+        verdict: FeedbackVerdict,
+        step_bp: u32,
+        weights_bp: [u32; 5],
+        features_bp: [u32; 5],
+        updated_weights_bp: [u32; 5],
+        previous_score_bp_ratio: [u32; 2],
+        updated_score_bp_ratio: [u32; 2],
+        expected_score_direction: ScoreDirection,
+    }
+
+    fn load_lean_oracle() -> LeanOracleFile {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
         let raw = fs::read_to_string(&oracle_path).expect("lean-oracle-vectors.json must exist");
-        let oracle: LeanOracleFile = serde_json::from_str(&raw).expect("valid JSON");
+        serde_json::from_str(&raw).expect("valid JSON")
+    }
 
+    #[test]
+    fn lean4_oracle_feedback_vectors_match_100_percent() {
+        let oracle = load_lean_oracle();
         assert_eq!(oracle.learning_vectors.len(), 18);
         for v in oracle.learning_vectors {
             let base = score_with_weight(v.w_bp, v.feature_bp);
@@ -634,6 +660,76 @@ mod tests {
             assert_eq!(s_neg, v.neg_score);
             // Strictly monotone: s_neg < base < s_pos
             assert!(s_neg < base && base < s_pos);
+        }
+    }
+
+    #[test]
+    fn lean4_normalized_feedback_vectors_match_apply_operator_feedback() {
+        const EPSILON: f64 = 1e-12;
+        let oracle = load_lean_oracle();
+        assert_eq!(oracle.normalized_learning_vectors.len(), 12);
+        for v in oracle.normalized_learning_vectors {
+            let case = v.case_id;
+            let reason = [
+                FeedbackReasonCode::SkillMismatch,
+                FeedbackReasonCode::PriorClientSuccess,
+                FeedbackReasonCode::CommuteTooFar,
+                FeedbackReasonCode::TariffGap,
+                FeedbackReasonCode::RetentionRisk,
+            ][v.axis];
+            let [skill, graph, commute, tariff, retention] =
+                v.features_bp.map(|bp| f64::from(bp) / 10_000.0);
+            let sample = ScoreBreakdown {
+                skill_similarity: skill,
+                graph_credential_fit: graph,
+                commute_ergonomics: commute,
+                tariff_margin_fit: tariff,
+                predicted_retention: retention,
+            };
+            let mut weights = OperatorWeights::default_for("tenant", "operator", "Operator", 90.0);
+            weights.weights_bp = v.weights_bp;
+            let update =
+                apply_operator_feedback(&mut weights, v.verdict, reason, v.step_bp, &sample);
+
+            assert_eq!(update.targeted_axis_index, v.axis, "case {case}");
+            assert_eq!(update.previous_weights_bp, v.weights_bp, "case {case}");
+            assert_eq!(
+                update.updated_weights_bp, v.updated_weights_bp,
+                "case {case}"
+            );
+            assert_eq!(weights.weights_bp, v.updated_weights_bp, "case {case}");
+            assert!(update.primary_weight_direction_verified, "case {case}");
+            for (actual, [num, den]) in [
+                (update.previous_score, v.previous_score_bp_ratio),
+                (update.updated_score, v.updated_score_bp_ratio),
+            ] {
+                let expected = f64::from(num) / (10_000.0 * f64::from(den));
+                assert!(
+                    (actual - expected).abs() <= EPSILON,
+                    "case {case}: expected score {expected}, got {actual}"
+                );
+            }
+            let delta = update.updated_score - update.previous_score;
+            let direction = if delta < -EPSILON {
+                ScoreDirection::Lower
+            } else if delta > EPSILON {
+                ScoreDirection::Higher
+            } else {
+                ScoreDirection::Equal
+            };
+            assert_eq!(direction, v.expected_score_direction, "case {case}");
+            assert_eq!(
+                update.score_changed_in_verdict_direction,
+                matches!(
+                    (v.verdict, v.expected_score_direction),
+                    (FeedbackVerdict::Accept, ScoreDirection::Higher)
+                        | (
+                            FeedbackVerdict::Modify | FeedbackVerdict::Reject,
+                            ScoreDirection::Lower
+                        )
+                ),
+                "case {case}"
+            );
         }
     }
 

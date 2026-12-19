@@ -12,6 +12,8 @@
     "minimum_wage_hard_constraint",
     "feedback_monotone_shift_positive",
     "feedback_monotone_shift_negative",
+    "normalized_single_axis_direction",
+    "normalized_single_axis_accept_can_lower_score",
     "wasm_delta_bounded_clamp"
   ],
   "pii_vectors_count": 1920,
@@ -2103,6 +2105,20 @@
     {"w_bp": 4000, "eta_bp": 250, "feature_bp": 50, "base_score": 200000, "pos_weight_bp": 16500, "pos_score": 825000, "neg_weight_bp": -8500, "neg_score": -425000},
     {"w_bp": 4000, "eta_bp": 250, "feature_bp": 80, "base_score": 320000, "pos_weight_bp": 24000, "pos_score": 1920000, "neg_weight_bp": -16000, "neg_score": -1280000},
     {"w_bp": 4000, "eta_bp": 250, "feature_bp": 100, "base_score": 400000, "pos_weight_bp": 29000, "pos_score": 2900000, "neg_weight_bp": -21000, "neg_score": -2100000}
+  ],
+  "normalized_learning_vectors": [
+    {"case_id": 0, "axis": 0, "verdict": "ACCEPT", "step_bp": 180, "weights_bp": [1500, 1500, 1500, 1500, 1500], "features_bp": [2000, 8000, 8000, 8000, 8000], "updated_weights_bp": [1680, 1500, 1500, 1500, 1500], "previous_score_bp_ratio": [51000000, 7500], "updated_score_bp_ratio": [51360000, 7680], "expected_score_direction": "lower"},
+    {"case_id": 1, "axis": 1, "verdict": "ACCEPT", "step_bp": 181, "weights_bp": [500, 1500, 2500, 1000, 2000], "features_bp": [10000, 6400, 4000, 4000, 8000], "updated_weights_bp": [500, 1681, 2500, 1000, 2000], "previous_score_bp_ratio": [44600000, 7500], "updated_score_bp_ratio": [45758400, 7681], "expected_score_direction": "higher"},
+    {"case_id": 2, "axis": 2, "verdict": "MODIFY", "step_bp": 181, "weights_bp": [2000, 800, 2900, 1200, 1000], "features_bp": [3500, 2500, 8500, 6500, 4500], "updated_weights_bp": [2000, 800, 2810, 1200, 1000], "previous_score_bp_ratio": [45950000, 7900], "updated_score_bp_ratio": [45185000, 7810], "expected_score_direction": "lower"},
+    {"case_id": 3, "axis": 3, "verdict": "REJECT", "step_bp": 181, "weights_bp": [2400, 1500, 1800, 1200, 800], "features_bp": [9000, 1500, 6000, 2000, 8000], "updated_weights_bp": [2400, 1500, 1800, 1019, 800], "previous_score_bp_ratio": [43450000, 7700], "updated_score_bp_ratio": [43088000, 7519], "expected_score_direction": "higher"},
+    {"case_id": 4, "axis": 4, "verdict": "REJECT", "step_bp": 181, "weights_bp": [2400, 1500, 1800, 1200, 800], "features_bp": [9000, 1500, 6000, 2000, 8000], "updated_weights_bp": [2400, 1500, 1800, 1200, 619], "previous_score_bp_ratio": [43450000, 7700], "updated_score_bp_ratio": [42002000, 7519], "expected_score_direction": "lower"},
+    {"case_id": 5, "axis": 2, "verdict": "ACCEPT", "step_bp": 960, "weights_bp": [600, 600, 1440, 600, 600], "features_bp": [0, 2500, 5000, 7500, 10000], "updated_weights_bp": [600, 600, 2400, 600, 600], "previous_score_bp_ratio": [19200000, 3840], "updated_score_bp_ratio": [24000000, 4800], "expected_score_direction": "equal"},
+    {"case_id": 6, "axis": 0, "verdict": "ACCEPT", "step_bp": 180, "weights_bp": [3000, 1500, 1500, 1500, 1500], "features_bp": [8500, 4500, 4500, 4500, 4500], "updated_weights_bp": [3000, 1500, 1500, 1500, 1500], "previous_score_bp_ratio": [52500000, 9000], "updated_score_bp_ratio": [52500000, 9000], "expected_score_direction": "equal"},
+    {"case_id": 7, "axis": 1, "verdict": "MODIFY", "step_bp": 181, "weights_bp": [1500, 500, 1500, 1500, 1500], "features_bp": [4500, 8500, 4500, 4500, 4500], "updated_weights_bp": [1500, 500, 1500, 1500, 1500], "previous_score_bp_ratio": [31250000, 6500], "updated_score_bp_ratio": [31250000, 6500], "expected_score_direction": "equal"},
+    {"case_id": 8, "axis": 2, "verdict": "REJECT", "step_bp": 181, "weights_bp": [1500, 1500, 500, 1500, 1500], "features_bp": [4500, 4500, 8500, 4500, 4500], "updated_weights_bp": [1500, 1500, 500, 1500, 1500], "previous_score_bp_ratio": [31250000, 6500], "updated_score_bp_ratio": [31250000, 6500], "expected_score_direction": "equal"},
+    {"case_id": 9, "axis": 3, "verdict": "ACCEPT", "step_bp": 200, "weights_bp": [1500, 1500, 1500, 2900, 1500], "features_bp": [4500, 4500, 4500, 8500, 4500], "updated_weights_bp": [1500, 1500, 1500, 3000, 1500], "previous_score_bp_ratio": [51650000, 8900], "updated_score_bp_ratio": [52500000, 9000], "expected_score_direction": "higher"},
+    {"case_id": 10, "axis": 4, "verdict": "REJECT", "step_bp": 200, "weights_bp": [1500, 1500, 1500, 1500, 600], "features_bp": [8500, 8500, 8500, 8500, 4500], "updated_weights_bp": [1500, 1500, 1500, 1500, 500], "previous_score_bp_ratio": [53700000, 6600], "updated_score_bp_ratio": [53250000, 6500], "expected_score_direction": "higher"},
+    {"case_id": 11, "axis": 0, "verdict": "MODIFY", "step_bp": 1, "weights_bp": [1500, 1500, 1500, 1500, 1500], "features_bp": [8500, 4500, 4500, 4500, 4500], "updated_weights_bp": [1500, 1500, 1500, 1500, 1500], "previous_score_bp_ratio": [39750000, 7500], "updated_score_bp_ratio": [39750000, 7500], "expected_score_direction": "equal"}
   ],
   "wasm_clamp_vectors": [
     {"raw_delta_bp": -5000, "expected_clamped_bp": -1500},

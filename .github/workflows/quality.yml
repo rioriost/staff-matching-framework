@@ -70,9 +70,9 @@ jobs:
           fi
       - name: Dynamically regenerate Oracle vectors & assert zero drift
         working-directory: formal
+        shell: bash
         run: |
-          lake env lean --run OracleGen.lean
-          git diff --exit-code ../contracts/lean-oracle-vectors.json
+          lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -
 
   # ===========================================================================
   # Stage 1 (PR Gate): Empirical PostgreSQL 17 RLS, Pool & PII Vault Tests
@@ -182,7 +182,7 @@ jobs:
   # Stage 1 (PR Gate): UI Contract, Static Fabric Config & Invariants Registry
   # ===========================================================================
   contracts-and-governance:
-    name: "G4/G5 local: Web UI Contract, Static Fabric Config & 12-Theorem Registry"
+    name: "G4/G5 local: Web UI Contract, Static Fabric Config & Lean Theorem Registry"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -200,7 +200,7 @@ jobs:
           if-no-files-found: error
       - name: Check Fabric definitions without reaching any live workspace
         run: bash scripts/gates/verify-gate.sh G5-local
-      - name: Verify 12-theorem synchronization in contracts/invariants.json
+      - name: Verify Lean theorem synchronization in contracts/invariants.json
         run: |
           node -e '
             const fs = require("fs");

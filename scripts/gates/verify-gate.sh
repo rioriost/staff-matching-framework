@@ -26,8 +26,10 @@ run_g0() {
     echo "[FAIL] Lean 4 theorem depends on sorryAx!"
     exit 1
   fi
-  lake env lean --run OracleGen.lean
-  git diff --exit-code ../contracts/lean-oracle-vectors.json
+  if ! lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -; then
+    echo "[FAIL] Lean oracle vectors are out of sync. Regenerate with lake env lean --run OracleGen.lean." >&2
+    return 1
+  fi
   cd "$ROOT_DIR"
   test -f contracts/openapi.yaml
   test -f contracts/plugin-abi.wit
@@ -46,7 +48,7 @@ run_g0() {
     }
     console.log(`[OK] All ${oracle.theorems_verified.length} Lean 4 theorems are mapped in contracts/invariants.json`);
   '
-  echo "[PASS] Gate G0 passed (12 Lean 4 theorems verified, 0 sorry, dynamic OracleGen sync verified)."
+  echo "[PASS] Gate G0 passed (Lean 4 theorems verified, 0 sorry, dynamic OracleGen sync verified)."
 }
 
 run_g1() {

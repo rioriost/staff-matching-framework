@@ -13,4 +13,6 @@ open StaffMatchingSpec
 #print axioms minimum_wage_hard_constraint
 #print axioms feedback_monotone_shift_positive
 #print axioms feedback_monotone_shift_negative
+#print axioms normalized_single_axis_direction
+#print axioms normalized_single_axis_accept_can_lower_score
 #print axioms wasm_delta_bounded_clamp
