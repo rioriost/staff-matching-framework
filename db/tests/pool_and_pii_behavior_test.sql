@@ -161,9 +161,61 @@ DECLARE
     tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
     target_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
     target_staff CONSTANT uuid := 'aaaaaaaa-0001-0001-0001-000000000001';
+    job_ai matching_core.job_order_ai_staging%ROWTYPE;
+    staff_ai matching_core.staff_ai_staging%ROWTYPE;
+    stage TEXT;
     test_case RECORD;
     similarity DOUBLE PRECISION;
 BEGIN
+    DELETE FROM matching_core.job_order_ai_staging
+     WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1
+     RETURNING * INTO STRICT job_ai;
+    DELETE FROM matching_core.staff_ai_staging
+     WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1
+     RETURNING * INTO STRICT staff_ai;
+
+    INSERT INTO matching_core.job_order_ai_staging
+        (tenant_id, order_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score)
+    VALUES (tenant, target_order, 1, job_ai.extracted_json, job_ai.embedding_vec, true, 0.95);
+    INSERT INTO matching_core.staff_ai_staging
+        (tenant_id, staff_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score)
+    VALUES (tenant, target_staff, 1, staff_ai.extracted_json, staff_ai.embedding_vec, true, 0.95);
+
+    FOREACH stage IN ARRAY ARRAY['unapproved', 'unvalidated schema', 'unscored', 'publishable'] LOOP
+        IF stage = 'unvalidated schema' THEN
+            UPDATE matching_core.job_order_ai_staging
+               SET gate_status = 'auto_approved', schema_valid = DEFAULT
+             WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+            UPDATE matching_core.staff_ai_staging
+               SET gate_status = 'human_approved', schema_valid = DEFAULT
+             WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+        ELSIF stage = 'unscored' THEN
+            UPDATE matching_core.job_order_ai_staging
+               SET schema_valid = true, confidence_score = DEFAULT
+             WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+            UPDATE matching_core.staff_ai_staging
+               SET schema_valid = true, confidence_score = DEFAULT
+             WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+        ELSIF stage = 'publishable' THEN
+            UPDATE matching_core.job_order_ai_staging SET confidence_score = 0.95
+             WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+            UPDATE matching_core.staff_ai_staging SET confidence_score = 0.95
+             WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM matching_core.v_published_job_order_ai
+             WHERE tenant_id = tenant AND order_id = target_order
+        ) IS DISTINCT FROM (stage = 'publishable') THEN
+            RAISE EXCEPTION 'Unexpected job AI publication result at % stage', stage;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM matching_core.v_published_staff_ai
+             WHERE tenant_id = tenant AND staff_id = target_staff
+        ) IS DISTINCT FROM (stage = 'publishable') THEN
+            RAISE EXCEPTION 'Unexpected staff AI publication result at % stage', stage;
+        END IF;
+    END LOOP;
+
     FOR test_case IN
         SELECT * FROM (VALUES
             ('lower boundary', 0.85::float8, 'false'::jsonb, 'human_approved', true, true),

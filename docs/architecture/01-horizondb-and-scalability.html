@@ -217,6 +217,9 @@ $$;</code></pre>
         <p>
           求人票の自由記述やスタッフの職務経歴書、オペレーターの面談メモからスキルタグや埋め込みベクトルを生成する処理は、HorizonDB の <strong>AI Pipelines (<code>ai.create_pipeline</code>)</strong> で宣言的に定義します。重要なのは、AIが出力した結果をそのまま本番テーブルに上書きせず、<strong>ステージングテーブル + Publication Gate</strong> を挟むことです。
         </p>
+        <p>
+          マイグレーション <code>020</code> 以降、求人・スタッフのステージング行で検証結果を省略すると、スキーマ検証は未通過、信頼度は 0、公開承認は <code>pending</code> になります。公開には有効な検証結果と明示的な承認の両方が必要です。移行前の行は書き換えないため、過去の承認の妥当性は別途確認が必要です。
+        </p>
 
         <pre><code>-- 1. 求人票更新に連動する宣言的 AI Pipeline の定義
 SELECT ai.create_pipeline(
