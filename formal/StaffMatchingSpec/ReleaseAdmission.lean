@@ -210,6 +210,26 @@ theorem wasm_passes_iff (o : WasmObservation) :
       1000000 ≤ o.iterations ∧ o.crashes = 0 ∧ o.leaks = 0 ∧ o.over_budget_calls = 0 := by
   simp [wasmPasses]
 
+structure WasmFuzzObservation where
+  iterations : Nat
+  progress_iterations : Nat
+  final_iterations : Nat
+  exit_code : Nat
+  complete_log : Bool
+  diagnostic_seen : Bool
+
+def wasmFuzzPasses (o : WasmFuzzObservation) : Bool :=
+  decide (1000000 ≤ o.iterations ∧ o.progress_iterations = o.iterations ∧
+    o.final_iterations = o.iterations ∧ o.exit_code = 0 ∧
+    o.complete_log = true ∧ o.diagnostic_seen = false)
+
+theorem wasm_fuzz_passes_iff (o : WasmFuzzObservation) :
+    wasmFuzzPasses o = true ↔
+      1000000 ≤ o.iterations ∧ o.progress_iterations = o.iterations ∧
+      o.final_iterations = o.iterations ∧ o.exit_code = 0 ∧
+      o.complete_log = true ∧ o.diagnostic_seen = false := by
+  simp [wasmFuzzPasses]
+
 structure WasmTimingObservation where
   samples_count : Nat
   observed_max_ns : Nat

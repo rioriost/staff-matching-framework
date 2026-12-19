@@ -335,7 +335,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence
 ```
 
-このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名付き報告書はスキーマ 3 を使用し、Linux・macOS の `hook_timing` JSON をそれぞれ同じ候補 SHA で提出します。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。添付証跡のハッシュと形式も検証しますが、クラウドの測定や収集は行わず、証跡の出所と集計の対応は署名者が確認します。通常の CI や合成テストをこの証跡の代わりにはできません。
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名付き報告書はスキーマ 4 を使用します。Linux・macOS それぞれについて、同じ候補 SHA の `hook_timing` JSON と、未加工のファジングログ・終了コードを提出します。ファジングは100万回以上の完了記録が集計と一致し、終了コードが0で、終了時も含めて異常報告がないことが必要です。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。証跡の出所、抑制なしでのサニタイザー実行、集計と原本の対応は署名者が確認します。通常の CI や合成テストを本番証跡の代わりにはできません。
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。
 
@@ -363,7 +363,7 @@ ASAN_OPTIONS=detect_leaks=1 cargo +nightly-2026-12-19 fuzz run \
   -- -seed=1 -runs=1000000 -max_len=512 -detect_leaks=1
 ```
 
-GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main` で同じクラッシュ・リーク検証を起動できます。同じジョブでファザーの終了後に実時間を別計測し、実行コミット、サニタイザーのログ、全時間サンプルを `wasm-boundary-linux-<commit SHA>` に保存します。ファザーの異常終了・反復数の不足・時間超過は失敗として扱います。合成コンポーネントに限った検証であり、G3-3 全体の合格ではありません。
+GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main` で同じクラッシュ・リーク検証を起動できます。同じジョブでファザーの終了後に実時間を別計測し、実行コミットと終了コード（`manifest.txt`）、標準出力・標準エラーをまとめた `fuzz.log`、全時間サンプルを `wasm-boundary-linux-<commit SHA>` に保存します。ファザーの異常終了・反復数の不足・時間超過は失敗として扱います。合成コンポーネントに限った検証であり、G3-3 全体の合格ではありません。
 
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 

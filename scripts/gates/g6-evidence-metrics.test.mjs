@@ -113,6 +113,9 @@ test("Wasm and Fabric prerequisites cannot pass with incomplete observations", (
   rejects((m) => { delete m.prerequisites.wasm.macos; }, /wasm\.macos/);
   rejects((m) => { m.prerequisites.wasm.linux.iterations -= 1; }, /linux\.iterations/);
   rejects((m) => { m.prerequisites.wasm.macos.over_budget_calls = 1; }, /macos\.over_budget_calls/);
+  rejects((m) => { delete m.prerequisites.wasm.macos.fuzz; }, /macos\.fuzz/);
+  rejects((m) => { m.prerequisites.wasm.macos.fuzz = m.prerequisites.wasm.linux.fuzz; }, /macos\.fuzz/);
+  rejects((m) => { m.prerequisites.wasm.linux.iterations += 1; }, /linux\.fuzz/);
   rejects((m) => { delete m.prerequisites.wasm.linux.timing; }, /linux\.timing/);
   rejects((m) => { m.prerequisites.wasm.macos.timing = m.prerequisites.wasm.linux.timing; }, /wasm\.macos\.timing/);
   rejects((m) => { m.prerequisites.wasm.linux.timing.commit = "2".repeat(40); }, /wasm\.linux\.timing/);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
-import { validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
 
@@ -51,8 +51,23 @@ check("horizondb", ({ resource_hierarchy_verified, ...fields }) => validates((m)
   Object.assign(m.horizondb, fields);
   if (!resource_hierarchy_verified) m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "another-cluster");
 }));
-check("wasm", (fields) => ["linux", "macos"].every((platform) =>
-  validates((m) => Object.assign(m.prerequisites.wasm[platform], fields))));
+for (const platform of ["linux", "macos"]) {
+  check(`wasm.${platform}`, (fields) => validates((m) => {
+    const stability = m.prerequisites.wasm[platform];
+    Object.assign(stability, fields);
+    stability.fuzz.log = syntheticWasmFuzzLog(fields.iterations);
+  }), oracle.wasm);
+  check(`wasm_fuzz.${platform}`, ({
+    iterations, progress_iterations, final_iterations, exit_code, complete_log, diagnostic_seen,
+  }) => validates((m) => {
+    const stability = m.prerequisites.wasm[platform];
+    const diagnostic = diagnostic_seen ? "==123==ERROR: LeakSanitizer: detected memory leaks\n" : "";
+    const trailer = complete_log ? "" : "partial extra output";
+    stability.iterations = iterations;
+    stability.fuzz.exit_code = exit_code;
+    stability.fuzz.log = diagnostic + syntheticWasmFuzzLog(progress_iterations, final_iterations) + trailer;
+  }), oracle.wasm_fuzz);
+}
 check("wasm_timing", ({
   samples_count, observed_max_ns, reported_max_ns, observed_over_5ms, reported_over_5ms,
   deadline_exceeded_including_warmup,

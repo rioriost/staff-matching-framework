@@ -1,5 +1,9 @@
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 
+export function syntheticWasmFuzzLog(progressIterations, finalIterations = progressIterations) {
+  return `#${progressIterations}\tDONE   cov: 1 ft: 1 corp: 1/1b lim: 512 exec/s: 1 rss: 1Mb\nDone ${finalIterations} runs in 277 second(s)\n`;
+}
+
 function wasmObservation(commit, os) {
   const workloads = Object.fromEntries(["score", "compliance", "fuel_trap", "compliance_fuel_trap"].map((name) => [name, {
     max_ns: 5_000_000,
@@ -9,6 +13,7 @@ function wasmObservation(commit, os) {
   }]));
   return {
     iterations: 1_000_000, crashes: 0, leaks: 0, over_budget_calls: 0,
+    fuzz: { commit, os, exit_code: 0, log: syntheticWasmFuzzLog(1_000_000) },
     timing: {
       commit, os, arch: "aarch64", logical_cpus: 4, rustc: "synthetic",
       profile: "release", precompiled_fixture: true, limit_ns: 5_000_000, warmup_per_workload: 3, workloads,

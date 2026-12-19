@@ -1,4 +1,5 @@
 import { verifyRustMutationEvidence } from "./verify-rust-mutations.mjs";
+import { verifyWasmFuzz } from "./verify-wasm-fuzz.mjs";
 import { verifyWasmTiming } from "./verify-wasm-timing.mjs";
 
 const SOURCE = "source_sha256";
@@ -296,10 +297,15 @@ function verifyPrerequisites(metrics, commit) {
   const wasm = record(prerequisites.wasm, `${path}.wasm`, ["linux", "macos"]);
   for (const os of ["linux", "macos"]) {
     const platformPath = `${path}.wasm.${os}`;
-    const stability = record(wasm[os], platformPath, ["iterations", "crashes", "leaks", "over_budget_calls", "timing"]);
+    const stability = record(wasm[os], platformPath, ["iterations", "crashes", "leaks", "over_budget_calls", "fuzz", "timing"]);
     integer(stability.iterations, `${platformPath}.iterations`, 1_000_000);
     for (const field of ["crashes", "leaks", "over_budget_calls"]) {
       exact(stability[field], `${platformPath}.${field}`, 0);
+    }
+    try {
+      verifyWasmFuzz(stability.fuzz, commit, os, stability.iterations);
+    } catch (error) {
+      fail(`${platformPath}.fuzz`, error.message);
     }
     try {
       verifyWasmTiming(stability.timing, commit, os);

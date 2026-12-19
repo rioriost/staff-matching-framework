@@ -189,6 +189,20 @@ private def wasmCases : List Json :=
     ("leaks", toJson o.leaks), ("over_budget_calls", toJson o.over_budget_calls),
     ("allowed", toJson (wasmPasses o))]
 
+private def wasmFuzzCases : List Json :=
+  let pass : WasmFuzzObservation := ⟨1000000, 1000000, 1000000, 0, true, false⟩
+  let cases := [
+    pass, { pass with iterations := 1000001, progress_iterations := 1000001, final_iterations := 1000001 },
+    { pass with iterations := 999999, progress_iterations := 999999, final_iterations := 999999 },
+    { pass with progress_iterations := 999999 }, { pass with final_iterations := 1000001 },
+    { pass with exit_code := 1 }, { pass with complete_log := false },
+    { pass with diagnostic_seen := true }]
+  cases.map fun o => Json.mkObj [
+    ("iterations", toJson o.iterations), ("progress_iterations", toJson o.progress_iterations),
+    ("final_iterations", toJson o.final_iterations), ("exit_code", toJson o.exit_code),
+    ("complete_log", toJson o.complete_log), ("diagnostic_seen", toJson o.diagnostic_seen),
+    ("allowed", toJson (wasmFuzzPasses o))]
+
 private def wasmTimingCases : List Json :=
   let pass : WasmTimingObservation := {
     samples_count := 10000, observed_max_ns := 5000000, reported_max_ns := 5000000,
@@ -240,7 +254,7 @@ def json : Json :=
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
-    ("wasm", toJson wasmCases), ("wasm_timing", toJson wasmTimingCases),
+    ("wasm", toJson wasmCases), ("wasm_fuzz", toJson wasmFuzzCases), ("wasm_timing", toJson wasmTimingCases),
     ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
     ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json)]
 

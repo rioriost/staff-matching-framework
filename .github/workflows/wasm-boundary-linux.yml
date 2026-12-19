@@ -42,10 +42,17 @@ jobs:
           evidence=target/wasm-boundary-evidence
           cargo +"$RUST_NIGHTLY" metadata --locked --format-version 1 \
             --manifest-path crates/wasm-plugin-host/fuzz/Cargo.toml > /dev/null
+          fuzz_exit=0
           cargo +"$RUST_NIGHTLY" fuzz run --fuzz-dir crates/wasm-plugin-host/fuzz \
             --target-dir target/wasm-boundary-fuzz --codegen-units 8 --sanitizer address \
             host_boundary -- -seed=1 -runs=1000000 -max_len=512 -timeout=10 -detect_leaks=1 \
-            2>&1 | tee "$evidence/fuzz.log"
+            2>&1 | tee "$evidence/fuzz.log" || {
+              statuses=("${PIPESTATUS[@]}")
+              fuzz_exit="${statuses[0]}"
+              test "${statuses[1]}" -eq 0
+            }
+          printf 'fuzz_exit_code=%s\n' "$fuzz_exit" >> "$evidence/manifest.txt"
+          test "$fuzz_exit" -eq 0
           grep -Eq '^Done 1000000 runs in ' "$evidence/fuzz.log"
           git diff --exit-code -- crates/wasm-plugin-host/fuzz/Cargo.lock
       - name: Measure hook latency without a concurrent fuzzer
