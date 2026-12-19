@@ -107,4 +107,46 @@ theorem audit_verified_prefix_remains_valid (digest : Digest Payload) (tenant : 
     verify digest tenant before = true :=
   ((verifyFrom_append_iff digest tenant before after 1 genesis).mp verified).1
 
+structure SqlEntry where
+  tenant : String
+  seq : Nat
+  id : Int
+  previousId : Option Int
+
+def sqlLinkConstraints (rows : List SqlEntry) : Prop :=
+  (∀ a ∈ rows, ∀ b ∈ rows, a.tenant = b.tenant → a.seq = b.seq → a = b) ∧
+    ∀ row ∈ rows, 0 < row.seq ∧
+      (row.seq = 1 ↔ row.previousId = none) ∧
+      (1 < row.seq → ∃ prev ∈ rows, prev.tenant = row.tenant ∧
+        prev.seq + 1 = row.seq ∧ row.previousId = some prev.id)
+
+theorem sql_predecessor_is_unique (rows : List SqlEntry) (row : SqlEntry)
+    (valid : sqlLinkConstraints rows) (present : row ∈ rows) (notGenesis : 1 < row.seq) :
+    ∃ prev ∈ rows, prev.tenant = row.tenant ∧ prev.seq + 1 = row.seq ∧
+      row.previousId = some prev.id ∧
+      ∀ other ∈ rows, other.tenant = row.tenant → other.seq + 1 = row.seq → other = prev := by
+  obtain ⟨prev, member, sameTenant, previousSeq, previousId⟩ := (valid.2 row present).2.2 notGenesis
+  refine ⟨prev, member, sameTenant, previousSeq, previousId, ?_⟩
+  intro other otherMember otherTenant otherSeq
+  exact valid.1 other otherMember prev member (otherTenant.trans sameTenant.symm) (by omega)
+
+theorem sql_retained_entry_has_gap_free_prefix (rows : List SqlEntry)
+    (valid : sqlLinkConstraints rows) (row : SqlEntry) (present : row ∈ rows)
+    (position : Nat) (positive : 0 < position) (withinPrefix : position ≤ row.seq) :
+    ∃ earlier ∈ rows, earlier.tenant = row.tenant ∧ earlier.seq = position := by
+  have descend : ∀ (gap : Nat) (current : SqlEntry), current ∈ rows → current.seq = position + gap →
+      ∃ earlier ∈ rows, earlier.tenant = current.tenant ∧ earlier.seq = position := by
+    intro gap
+    induction gap with
+    | zero =>
+      intro current member distance
+      exact ⟨current, member, rfl, by omega⟩
+    | succ n ih =>
+      intro current member distance
+      obtain ⟨prev, prevMember, sameTenant, previousSeq, _, _⟩ :=
+        sql_predecessor_is_unique rows current valid member (by omega)
+      obtain ⟨earlier, earlierMember, earlierTenant, earlierSeq⟩ := ih prev prevMember (by omega)
+      exact ⟨earlier, earlierMember, earlierTenant.trans sameTenant, earlierSeq⟩
+  exact descend (row.seq - position) row present (by omega)
+
 end StaffMatchingSpec.AuditChain

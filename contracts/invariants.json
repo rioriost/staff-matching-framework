@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 125,
+  "theorems_count": 127,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -252,12 +252,14 @@
       "lean_theorem": "AuditChain.audit_verified_position_has_sequence_and_predecessor",
       "lean_definitions": [
         "AuditChain.Digest", "AuditChain.Ledger", "AuditChain.genesis", "AuditChain.recordDigest",
-        "AuditChain.tip", "AuditChain.verify", "AuditChain.nextRecord", "AuditChain.append", "AuditChain.appendFor"
+        "AuditChain.tip", "AuditChain.verify", "AuditChain.nextRecord", "AuditChain.append", "AuditChain.appendFor",
+        "AuditChain.sqlLinkConstraints"
       ],
       "sub_theorems": [
         "AuditChain.audit_next_record_uses_sequence_and_tip", "AuditChain.audit_append_verifies_iff",
         "AuditChain.audit_append_preserves_other_tenant", "AuditChain.audit_append_preserves_ledger_integrity",
-        "AuditChain.audit_verified_prefix_remains_valid"
+        "AuditChain.audit_verified_prefix_remains_valid", "AuditChain.sql_predecessor_is_unique",
+        "AuditChain.sql_retained_entry_has_gap_free_prefix"
       ],
       "proof_suites": ["audit-chain"],
       "requires_postgres": true,
