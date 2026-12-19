@@ -283,10 +283,11 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 ### Step 5: 本番疎通確認とリリースゲート
 
-`production-smoke` は、HTTPS 経由の本番 readiness、無認証の拒否、署名済み試験テナントの求人参照と 1 件以上の割当を確認します。試験用支店には割当可能な求人とスタッフの組を用意します。G6 の合格とは別です。負荷・無停止 Stamp 移行・PITR・実リソース・カバレッジの証跡がない限り、`G6` は未検証として失敗します。
+`production-smoke` は、HTTPS 経由で本番 readiness と無認証の拒否を確認し、指定した試験テナント・求人の参照と、その求人への割当を照合します。試験用支店には割当可能な求人とスタッフの組を用意します。他テナントの応答や別求人への割当だけでは合格しません。各リクエストは接続に最大 5 秒、応答完了まで最大 30 秒で、リダイレクトには従いません。G6 の合格とは別です。負荷・無停止 Stamp 移行・PITR・実リソース・カバレッジの証跡がない限り、`G6` は未検証として失敗します。
 
 ```bash
 export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
+# BFF_SMOKE_TENANT_ID と BFF_SMOKE_JOB_ID には承認済み試験データの小文字 UUID を設定
 # BFF_SMOKE_TOKEN は署名済みの短命な試験用トークンをシークレット経由で設定
 ./scripts/gates/verify-gate.sh production-smoke
 ```

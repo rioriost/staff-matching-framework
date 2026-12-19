@@ -269,6 +269,8 @@ jobs:
           if-no-files-found: error
       - name: Check Fabric definitions without reaching any live workspace
         run: bash scripts/gates/verify-gate.sh G5-local
+      - name: Check fixture-bound production smoke against loopback HTTPS
+        run: python3 scripts/gates/test-production-smoke.py
       - name: Verify Lean theorem synchronization in contracts/invariants.json
         run: |
           node -e '

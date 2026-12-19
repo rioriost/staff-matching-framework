@@ -213,19 +213,51 @@ run_g5() {
 run_production_smoke() {
   local url="${SERVICE_API_BFF_URI:?Set SERVICE_API_BFF_URI to the production API base URL}"
   local token="${BFF_SMOKE_TOKEN:?Set BFF_SMOKE_TOKEN to a signed test-tenant operator token}"
+  local tenant="${BFF_SMOKE_TENANT_ID:?Set BFF_SMOKE_TENANT_ID to the approved fixture tenant UUID}"
+  local job="${BFF_SMOKE_JOB_ID:?Set BFF_SMOKE_JOB_ID to the approved fixture job UUID}"
+  local uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   url="${url%/}"
   if [[ "$url" != https://* ]]; then
     echo "[FAIL] The production smoke check requires HTTPS." >&2
     return 1
   fi
-  curl -fsS "$url/api/v1/readyz" | jq -e \
-    '.ready and .execution_mode == "production" and .db_connected and .schemas_verified and (.demo_fallback_active | not)' >/dev/null
-  test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/v1/jobs")" = 401
-  curl -fsS --header @- "$url/api/v1/jobs" <<< "Authorization: Bearer $token" |
-    jq -e '.jobs | type == "array"' >/dev/null
-  curl -fsS --header @- -H 'Content-Type: application/json' -d '{}' \
+  if [[ ! "$tenant" =~ $uuid || ! "$job" =~ $uuid ]]; then
+    echo "[FAIL] BFF_SMOKE_TENANT_ID and BFF_SMOKE_JOB_ID must be canonical lowercase UUIDs." >&2
+    return 1
+  fi
+
+  local -a request=(curl -q -sS --proto '=https' --connect-timeout 5 --max-time 30)
+  local -a json_response=(-f -w '\n%{http_code}\n')
+  local job_url="$url/api/v1/jobs/$job?tenant_id=$tenant"
+  local unauthenticated_status
+  if ! "${request[@]}" "${json_response[@]}" "$url/api/v1/readyz" | jq -es '
+    length == 2 and .[1] == 200 and (.[0] |
+      .ready == true and .execution_mode == "production" and .db_connected == true
+      and .schemas_verified == true and .demo_fallback_active == false)' >/dev/null; then
+    echo "[FAIL] Production readiness did not confirm a live database without demo fallback." >&2
+    return 1
+  fi
+  if ! unauthenticated_status="$("${request[@]}" -o /dev/null -w '%{http_code}' "$job_url")" ||
+    [[ "$unauthenticated_status" != 401 ]]; then
+    echo "[FAIL] Unauthenticated fixture job access did not return HTTP 401." >&2
+    return 1
+  fi
+  if ! "${request[@]}" "${json_response[@]}" --header @- "$job_url" <<< "Authorization: Bearer $token" |
+    jq -es --arg tenant "$tenant" --arg job "$job" '
+      length == 2 and .[1] == 200 and (.[0].job | .tenant_id == $tenant and .job_id == $job)' >/dev/null; then
+    echo "[FAIL] Authenticated job response did not match the configured fixture tenant and job." >&2
+    return 1
+  fi
+  if ! "${request[@]}" "${json_response[@]}" --header @- -H 'Content-Type: application/json' \
+    --data-binary "{\"tenant_id\":\"$tenant\",\"delta_job_id\":\"$job\"}" \
     "$url/api/v1/matching/global-mcmf" <<< "Authorization: Bearer $token" |
-    jq -e '.result | (.assignments | type == "array" and length > 0) and .optimality_scope == "all_eligible_candidates"' >/dev/null
+    jq -es --arg tenant "$tenant" --arg job "$job" --arg uuid "$uuid" '
+      length == 2 and .[1] == 200 and (.[0] | .tenant_id == $tenant and (.result |
+        .tenant_id == $tenant and .optimality_scope == "all_eligible_candidates" and
+        (.assignments | type == "array" and any(.[]; .job_id == $job and (.staff_id | type == "string" and test($uuid))))))' >/dev/null; then
+    echo "[FAIL] Allocation did not assign the configured fixture job within the configured tenant." >&2
+    return 1
+  fi
   echo "[PASS] Production smoke check only; this does not certify G6."
 }
 
