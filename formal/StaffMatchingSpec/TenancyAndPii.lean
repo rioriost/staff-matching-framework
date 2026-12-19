@@ -54,6 +54,14 @@ def canRevealPii (mode : IsolationMode) (ctx : PrincipalContext) (res : StaffRes
   decide (ctx.remainingVelocityTokens > 0) &&
   isRoleAuthorizedForPii ctx
 
+/-- Quota remaining in the short window after an otherwise authorized reveal. -/
+def piiRevealQuotaAfter (used15m used24h : Nat) : Option Nat :=
+  if used15m < 15 ∧ used24h < 60 then some (14 - used15m) else none
+
+theorem pii_quota_allows_iff (used15m used24h : Nat) :
+    (piiRevealQuotaAfter used15m used24h).isSome = true ↔ used15m < 15 ∧ used24h < 60 := by
+  by_cases h : used15m < 15 ∧ used24h < 60 <;> simp [piiRevealQuotaAfter, h]
+
 /-- Theorem 1 (INV-TENANT-01): Cross-Tenant Zero Leakage across both SharedPoolRls and DeploymentStamp -/
 theorem cross_tenant_zero_leakage
     (mode : IsolationMode)

@@ -1,10 +1,10 @@
 \set tenant_1 '11111111-1111-1111-1111-111111111111'
 \set tenant_2 '22222222-2222-2222-2222-222222222222'
 \set branch 'b0000000-0000-0000-0000-000000000001'
-\set oracle `jq -ce '{pii_vectors_count, pii_vectors}' contracts/lean-oracle-vectors.json`
+\set oracle `jq -ce '{pii_vectors_count, pii_vectors, pii_quota_vectors_count, pii_quota_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN ISOLATION LEVEL READ COMMITTED;
-SELECT plan(1291);
+SELECT plan(1361);
 
 CREATE TEMP TABLE oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_vectors') AS v(
@@ -20,6 +20,13 @@ SELECT results_eq(
     'The oracle contains 640 SharedPoolRls vectors and 1280 DeploymentStamp vectors (not run here)'
 );
 
+CREATE TEMP TABLE oracle_quota_vectors AS
+SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_quota_vectors') AS v(
+    case_id integer, role text, used_15m integer, used_24h integer, expected_remaining_15m_quota integer
+);
+SELECT is(count(*), (:'oracle'::jsonb ->> 'pii_quota_vectors_count')::bigint, 'PII quota vector count matches the oracle manifest')
+FROM oracle_quota_vectors;
+
 CREATE TEMP TABLE oracle_tenants AS
 SELECT tenant_no, tenant_id, md5('tap-oracle-staff-' || tenant_no)::uuid AS staff_id,
        md5('tap-oracle-order-' || tenant_no)::uuid AS order_id,
@@ -27,6 +34,17 @@ SELECT tenant_no, tenant_id, md5('tap-oracle-staff-' || tenant_no)::uuid AS staf
 FROM (VALUES (1, :'tenant_1'::uuid), (2, :'tenant_2'::uuid)) AS t(tenant_no, tenant_id);
 
 CREATE TEMP TABLE oracle_cases AS
+WITH inputs AS (
+    SELECT case_id, principal_tenant, resource_tenant, role, consent, jit_ticket, velocity_tokens,
+           15 - velocity_tokens AS used_15m, 15 - velocity_tokens AS used_24h, expected_isolation_ok,
+           CASE WHEN expected_pii_reveal_ok THEN velocity_tokens - 1 END AS expected_remaining_15m_quota,
+           false AS is_quota_case
+    FROM oracle_vectors WHERE mode = 'SharedPoolRls'
+    UNION ALL
+    SELECT case_id, 1, 1, role, role = 'Operator', role <> 'Operator', NULL, used_15m, used_24h,
+           true, expected_remaining_15m_quota, true
+    FROM oracle_quota_vectors
+)
 SELECT v.*, p.tenant_id AS principal_id, r.tenant_id AS resource_id, r.staff_id, r.order_id,
        md5('tap-oracle-actor-' || case_id)::uuid AS actor_id,
        md5('tap-oracle-proposal-' || case_id)::uuid AS proposal_id,
@@ -38,18 +56,21 @@ SELECT v.*, p.tenant_id AS principal_id, r.tenant_id AS resource_id, r.staff_id,
            WHEN 'SecurityAdmin' THEN 'tenant_security_admin'
            WHEN 'Viewer' THEN 'tenant_analyst'
        END AS role_code
-FROM oracle_vectors v
+FROM inputs v
 JOIN oracle_tenants p ON p.tenant_no = v.principal_tenant
-JOIN oracle_tenants r ON r.tenant_no = v.resource_tenant
-WHERE v.mode = 'SharedPoolRls';
+JOIN oracle_tenants r ON r.tenant_no = v.resource_tenant;
 ALTER TABLE oracle_cases
     ADD PRIMARY KEY (case_id),
-    ALTER COLUMN velocity_tokens SET NOT NULL,
-    ADD CHECK (velocity_tokens BETWEEN 0 AND 15);
-SELECT is(count(*), 640::bigint, 'All SharedPoolRls vectors have runnable fixtures') FROM oracle_cases;
+    ALTER COLUMN used_15m SET NOT NULL,
+    ALTER COLUMN used_24h SET NOT NULL,
+    ADD CHECK (used_15m BETWEEN 0 AND used_24h);
+SELECT is(count(*), 640::bigint, 'All SharedPoolRls isolation vectors have runnable fixtures')
+FROM oracle_cases WHERE NOT is_quota_case;
+SELECT is(count(*), 72::bigint, 'All dual-window quota vectors have runnable fixtures')
+FROM oracle_cases WHERE is_quota_case;
 SELECT results_eq(
     $$SELECT velocity_tokens, count(DISTINCT (principal_tenant, resource_tenant, role, consent, jit_ticket))
-      FROM oracle_cases GROUP BY velocity_tokens ORDER BY velocity_tokens$$,
+      FROM oracle_cases WHERE NOT is_quota_case GROUP BY velocity_tokens ORDER BY velocity_tokens$$,
     $$SELECT balance, 40::bigint FROM generate_series(0, 15) AS s(balance)$$,
     'Each exact balance has 40 distinct SharedPoolRls inputs without counting stamps'
 );
@@ -96,12 +117,16 @@ WHERE a.present;
 INSERT INTO pii_vault.pii_access_audit_ledger
     (tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, revealed_at)
 SELECT c.principal_id, c.actor_id, 'Operator', t.staff_id, t.history_proposal_id,
-       'candidate_offer_call', statement_timestamp() - interval '1 minute'
+       'candidate_offer_call', statement_timestamp() - CASE
+           WHEN event_no <= c.used_15m THEN interval '1 minute'
+           WHEN event_no <= c.used_24h THEN interval '1 hour'
+           ELSE interval '25 hours'
+       END
 FROM oracle_cases c
 JOIN oracle_tenants t ON t.tenant_id = c.principal_id
-CROSS JOIN LATERAL generate_series(1, 15 - c.velocity_tokens);
+CROSS JOIN LATERAL generate_series(1, c.used_24h + c.is_quota_case::integer) AS events(event_no);
 
-SELECT is(count(*), 0::bigint, 'Each actor starts at the exact oracle balance with daily headroom')
+SELECT is(count(*), 0::bigint, 'Each actor starts at the exact oracle count in each rolling window')
 FROM oracle_cases c
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE revealed_at >= statement_timestamp() - interval '15 minutes') AS used_15m,
@@ -110,7 +135,7 @@ CROSS JOIN LATERAL (
     WHERE tenant_id = c.principal_id AND operator_id = c.actor_id
       AND revealed_at >= statement_timestamp() - interval '24 hours'
 ) AS history
-WHERE history.used_15m <> 15 - c.velocity_tokens OR history.used_24h >= 60;
+WHERE history.used_15m <> c.used_15m OR history.used_24h <> c.used_24h;
 
 CREATE FUNCTION pg_temp.oracle_reveal(staff uuid, proposal uuid, jit uuid)
 RETURNS integer LANGUAGE plpgsql AS $$
@@ -138,6 +163,10 @@ GRANT SELECT ON matching_core.staff_profiles TO staffmatch_pgtap_pii_oracle;
 GRANT EXECUTE ON FUNCTION pii_vault.reveal_staff_contact(uuid, uuid, text, uuid) TO staffmatch_pgtap_pii_oracle;
 SET LOCAL app.branch_id = :'branch';
 
+SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
+SELECT ok(row_security_active('matching_core.staff_profiles'), 'The oracle role is subject to profile RLS');
+RESET ROLE;
+
 SELECT format($$
     SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
     SET LOCAL app.current_tenant_id = %1$L;
@@ -149,56 +178,17 @@ SELECT format($$
               %8$L::integer, 'SharedPoolRls case %9$s: contact denied or revealed with exact remaining quota');
     RESET ROLE;
 $$, principal_id, actor_id, role, staff_id, proposal_id, jit_id, expected_isolation_ok,
-    CASE WHEN expected_pii_reveal_ok THEN velocity_tokens - 1 END, case_id)
-FROM oracle_cases ORDER BY case_id
+    expected_remaining_15m_quota, case_id)
+FROM oracle_cases WHERE NOT is_quota_case ORDER BY case_id
 \gexec
-
--- Supplemental histories reuse existing vectors. pii_reveal.sql already probes the Operator's daily boundary.
-CREATE TEMP TABLE oracle_daily_cases AS
-SELECT c.*, d.used_15m, d.used_24h
-FROM (VALUES
-    ('BranchManager', 13, 59),
-    ('BranchManager', 13, 60),
-    ('ComplianceOfficer', 7, 59),
-    ('ComplianceOfficer', 7, 60)
-) AS d(role, used_15m, used_24h)
-JOIN oracle_cases c ON c.role = d.role AND c.principal_id = c.resource_id
-    AND NOT c.consent AND c.jit_ticket
-    AND c.velocity_tokens = least(15 - d.used_15m, 60 - d.used_24h);
-SELECT is(count(*), 4::bigint, 'Four supplemental daily histories reuse shared-RLS Lean vectors')
-FROM oracle_daily_cases;
-
--- Reset these fixture actors' short-window histories before testing the independent daily states.
-DELETE FROM pii_vault.pii_access_audit_ledger a USING oracle_daily_cases c
-WHERE a.tenant_id = c.principal_id AND a.operator_id = c.actor_id;
-INSERT INTO pii_vault.pii_access_audit_ledger
-    (tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, revealed_at)
-SELECT c.principal_id, c.actor_id, 'Operator', t.staff_id, t.history_proposal_id, 'candidate_offer_call',
-       statement_timestamp() - CASE WHEN event_no <= c.used_15m THEN interval '1 minute'
-           ELSE interval '1 hour' + (event_no - c.used_15m - 1) * interval '2 minutes' END
-FROM oracle_daily_cases c
-JOIN oracle_tenants t ON t.tenant_id = c.principal_id
-CROSS JOIN LATERAL generate_series(1, c.used_24h) AS history(event_no);
-
-SELECT is(count(*), 0::bigint, 'Daily history matches both window counts and leaves strictly less headroom')
-FROM oracle_daily_cases c
-CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE revealed_at >= statement_timestamp() - interval '15 minutes') AS used_15m,
-           count(*) AS used_24h
-    FROM pii_vault.pii_access_audit_ledger
-    WHERE tenant_id = c.principal_id AND operator_id = c.actor_id
-      AND revealed_at >= statement_timestamp() - interval '24 hours'
-) AS history
-WHERE history.used_15m <> c.used_15m OR history.used_24h <> c.used_24h
-   OR 60 - history.used_24h >= 15 - history.used_15m;
 
 WITH probes AS (
     SELECT c.*,
            format('SELECT remaining_15m_quota FROM pii_vault.reveal_staff_contact(%L, %L, %L, %L)',
                   staff_id, proposal_id, 'candidate_offer_call', jit_id) AS rpc,
-           format('Daily history for %s (%s used in 15m, %s in 24h) matches Lean case %s (%s effective tokens)',
-                  role, used_15m, used_24h, case_id, velocity_tokens) AS label
-    FROM oracle_daily_cases c
+           format('Dual-window quota for %s (%s used in 15m, %s in 24h) matches Lean case %s',
+                  role, used_15m, used_24h, case_id) AS label
+    FROM oracle_cases c WHERE is_quota_case
 )
 SELECT format($$
     SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
@@ -210,9 +200,21 @@ SELECT format($$
         ELSE throws_ok(%5$L, '54000', 'PII_RATE_LIMIT_EXCEEDED: Reveal quota exceeded', %7$L)
     END;
     RESET ROLE;
-$$, principal_id, actor_id, role, expected_pii_reveal_ok, rpc, format('VALUES (%s)', 14 - used_15m), label)
-FROM probes ORDER BY role, used_24h
+$$, principal_id, actor_id, role, expected_remaining_15m_quota IS NOT NULL, rpc,
+    format('VALUES (%L::integer)', expected_remaining_15m_quota), label)
+FROM probes ORDER BY case_id
 \gexec
+
+SELECT is(count(*), 0::bigint, 'Each quota success writes one authorized audit row and each denial writes none')
+FROM oracle_cases c
+CROSS JOIN LATERAL (
+    SELECT count(*) AS reveals, count(authorization_id) AS authorized
+    FROM pii_vault.pii_access_audit_ledger
+    WHERE tenant_id = c.principal_id AND operator_id = c.actor_id AND proposal_id = c.proposal_id
+) AS audit
+WHERE c.is_quota_case AND (
+    audit.reveals <> (c.expected_remaining_15m_quota IS NOT NULL)::integer OR audit.authorized <> audit.reveals
+);
 
 SELECT * FROM finish();
 ROLLBACK;

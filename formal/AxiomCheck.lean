@@ -8,6 +8,7 @@ open StaffMatchingSpec
 #print axioms security_admin_cannot_reveal_pii
 #print axioms viewer_cannot_reveal_pii
 #print axioms zero_velocity_tokens_blocks_pii
+#print axioms pii_quota_allows_iff
 #print axioms labour_law_conflict_hard_constraint
 #print axioms individual_conflict_date_hard_constraint
 #print axioms minimum_wage_hard_constraint

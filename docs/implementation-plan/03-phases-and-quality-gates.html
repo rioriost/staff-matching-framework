@@ -201,7 +201,7 @@
             <li><strong>G2-3 (セキュリティクレート高カバレッジ &amp; 変異テスト):</strong> <code>crates/security-guard</code> の <code>cargo-llvm-cov</code> が <strong>Line &ge; 95%, Branch &ge; 90%</strong>、かつ <code>cargo-mutants</code> の Mutation Score が <strong>&ge; 90%</strong> であること。</li>
             <li><strong>G2-4 (動的テナント追加・削除 E2E):</strong> <code>shared_rls</code> テナントと <code>deployment_stamp</code> テナントを各2社プロビジョニングし、分離動作確認後に削除して Azure 上の孤児リソースが <strong>0件</strong> であることを確認。</li>
           </ul>
-          <p><strong>G2-1 の検証範囲:</strong> Rust は PII オラクル1,920件を検証します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、Stamp で重複させない共有 RLS の640件（15分枠の残数0〜15件に対し各40件）を制限ロールで実行し、行可視性、開示可否、開示成功後の残数を照合します。補足4ケースでは、15分の枠を残したまま24時間の履歴を59件と60件に変え、支店長・コンプライアンス担当の判定を既存ベクタと照合します。新規ベクタには数えず、Rust の24時間窓の検証でもありません。Deployment Stamp の1,280件は SQL 未検証で、5,000ベクタの基準も未達です。</p>
+          <p><strong>G2-1 の検証範囲:</strong> Rust は PII ポリシー1,920件と開示上限72件を Lean オラクルと照合します。隔離 PostgreSQL 17 の <code>db/tests/pgtap/pii_oracle.sql</code> は、共有 RLS の640件と開示上限72件を制限ロールで実行します。後者は承認済み3ロールについて、15分の履歴0・7・13・14・15・16件と24時間の履歴58〜61件を独立に組み合わせ、残数または <code>SQLSTATE 54000</code> と監査行の有無を検証します。24時間を過ぎた履歴は枠に加算されません。Deployment Stamp の1,280件は SQL 未検証で、5,000ベクタの基準も未達です。本番 PII 開示の検証ではありません。</p>
         </div>
       </section>
 

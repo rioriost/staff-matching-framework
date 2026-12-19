@@ -16,6 +16,15 @@ def modeToString : IsolationMode → String
 def boolJson (b : Bool) : String :=
   if b then "true" else "false"
 
+private def piiQuotaRow (caseId : Nat) (role : TenantRole) (used15m used24h : Nat) : String :=
+  let remaining := (piiRevealQuotaAfter used15m used24h).map toString |>.getD "null"
+  s!"    \{\"case_id\": {caseId}, \"role\": \"{roleToString role}\", \"used_15m\": {used15m}, \"used_24h\": {used24h}, \"expected_remaining_15m_quota\": {remaining}}"
+
+private def piiQuotaCases : List (TenantRole × Nat × Nat) :=
+  [TenantRole.Operator, TenantRole.BranchManager, TenantRole.ComplianceOfficer].flatMap fun role =>
+    [0, 7, 13, 14, 15, 16].flatMap fun used15m =>
+      [58, 59, 60, 61].map fun used24h => (role, used15m, used24h)
+
 private def laborMinWage : Nat := 1163
 
 private def laborCase (endDay orgDay indDay : Nat) (wage : Nat := laborMinWage)
@@ -172,6 +181,8 @@ def main (args : List String) : IO Unit := do
     wasmRows := row :: wasmRows
 
   let piiJoined := String.intercalate ",\n" piiRows.reverse
+  let piiQuotaJoined := String.intercalate ",\n" (piiQuotaCases.enum.map
+    (fun (index, role, used15m, used24h) => piiQuotaRow (caseId + index) role used15m used24h))
   let laborJoined := String.intercalate ",\n" (laborCases.enum.map (fun (caseId, inp) => laborRow caseId inp))
   let learnJoined := String.intercalate ",\n" learnRows.reverse
   let normalizedJoined := String.intercalate ",\n" (normalizedFeedbackCases.enum.map
@@ -179,10 +190,10 @@ def main (args : List String) : IO Unit := do
       normalizedFeedbackRow caseId axis verdict step weights features))
   let wasmJoined := String.intercalate ",\n" wasmRows.reverse
 
-  let jsonOut := s!"\{\n  \"generator\": \"Lean 4.15.0 StaffMatchingSpec OracleGen\",\n  \"theorems_verified\": [\n    \"cross_tenant_zero_leakage\",\n    \"cross_stamp_zero_leakage\",\n    \"pii_reveal_authorized\",\n    \"security_admin_cannot_reveal_pii\",\n    \"viewer_cannot_reveal_pii\",\n    \"zero_velocity_tokens_blocks_pii\",\n    \"labour_law_conflict_hard_constraint\",\n    \"individual_conflict_date_hard_constraint\",\n    \"minimum_wage_hard_constraint\",\n    \"feedback_monotone_shift_positive\",\n    \"feedback_monotone_shift_negative\",\n    \"normalized_single_axis_direction\",\n    \"normalized_single_axis_accept_can_lower_score\",\n    \"wasm_delta_bounded_clamp\"\n  ],\n  \"pii_vectors_count\": {caseId},\n  \"labor_vectors_count\": {lCaseId},\n  \"pii_vectors\": [\n{piiJoined}\n  ],\n  \"labor_vectors\": [\n{laborJoined}\n  ],\n  \"learning_vectors\": [\n{learnJoined}\n  ],\n  \"normalized_learning_vectors\": [\n{normalizedJoined}\n  ],\n  \"wasm_clamp_vectors\": [\n{wasmJoined}\n  ]\n}\n"
+  let jsonOut := s!"\{\n  \"generator\": \"Lean 4.15.0 StaffMatchingSpec OracleGen\",\n  \"theorems_verified\": [\n    \"cross_tenant_zero_leakage\",\n    \"cross_stamp_zero_leakage\",\n    \"pii_reveal_authorized\",\n    \"security_admin_cannot_reveal_pii\",\n    \"viewer_cannot_reveal_pii\",\n    \"zero_velocity_tokens_blocks_pii\",\n    \"pii_quota_allows_iff\",\n    \"labour_law_conflict_hard_constraint\",\n    \"individual_conflict_date_hard_constraint\",\n    \"minimum_wage_hard_constraint\",\n    \"feedback_monotone_shift_positive\",\n    \"feedback_monotone_shift_negative\",\n    \"normalized_single_axis_direction\",\n    \"normalized_single_axis_accept_can_lower_score\",\n    \"wasm_delta_bounded_clamp\"\n  ],\n  \"pii_vectors_count\": {caseId},\n  \"pii_quota_vectors_count\": {piiQuotaCases.length},\n  \"labor_vectors_count\": {lCaseId},\n  \"pii_vectors\": [\n{piiJoined}\n  ],\n  \"pii_quota_vectors\": [\n{piiQuotaJoined}\n  ],\n  \"labor_vectors\": [\n{laborJoined}\n  ],\n  \"learning_vectors\": [\n{learnJoined}\n  ],\n  \"normalized_learning_vectors\": [\n{normalizedJoined}\n  ],\n  \"wasm_clamp_vectors\": [\n{wasmJoined}\n  ]\n}\n"
   match args with
   | ["--stdout"] => IO.print jsonOut
   | [] =>
     IO.FS.writeFile "../contracts/lean-oracle-vectors.json" jsonOut
-    IO.println s!"[OK] Lean 4 Oracle generated {caseId} PII, {lCaseId} Labor Law and {normalizedFeedbackCases.length} normalized feedback vectors -> ../contracts/lean-oracle-vectors.json"
+    IO.println s!"[OK] Lean 4 Oracle generated {caseId} PII, {piiQuotaCases.length} PII quota, {lCaseId} Labor Law and {normalizedFeedbackCases.length} normalized feedback vectors -> ../contracts/lean-oracle-vectors.json"
   | _ => throw (IO.userError "Usage: lean --run OracleGen.lean [-- --stdout]")

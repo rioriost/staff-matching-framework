@@ -341,6 +341,11 @@ pub fn can_reveal_pii_lean(
         && is_role_authorized_for_pii_lean(ctx)
 }
 
+/// Short-window balance after an otherwise authorized reveal, or `None` if either window is full.
+pub fn pii_reveal_quota_after(used_15m: u32, used_24h: u32) -> Option<u32> {
+    (used_15m < 15 && used_24h < 60).then(|| 14 - used_15m)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -354,6 +359,8 @@ mod tests {
     struct LeanOracleFile {
         pii_vectors_count: usize,
         pii_vectors: Vec<LeanPiiVector>,
+        pii_quota_vectors_count: usize,
+        pii_quota_vectors: Vec<LeanPiiQuotaVector>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -372,14 +379,26 @@ mod tests {
         expected_pii_reveal_ok: bool,
     }
 
-    #[test]
-    fn lean4_oracle_pii_vectors_match() {
+    #[derive(Debug, Deserialize)]
+    struct LeanPiiQuotaVector {
+        case_id: usize,
+        role: String,
+        used_15m: u32,
+        used_24h: u32,
+        expected_remaining_15m_quota: Option<u32>,
+    }
+
+    fn load_lean_pii_oracle() -> LeanOracleFile {
         let mut oracle_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         oracle_path.push("../../contracts/lean-oracle-vectors.json");
         let raw = fs::read_to_string(&oracle_path)
             .expect("contracts/lean-oracle-vectors.json must exist (generated in Phase 0)");
-        let oracle: LeanOracleFile =
-            serde_json::from_str(&raw).expect("valid lean-oracle-vectors.json");
+        serde_json::from_str(&raw).expect("valid lean-oracle-vectors.json")
+    }
+
+    #[test]
+    fn lean4_oracle_pii_vectors_match() {
+        let oracle = load_lean_pii_oracle();
 
         assert_eq!(
             oracle.pii_vectors.len(),
@@ -468,6 +487,36 @@ mod tests {
             1280,
             "DeploymentStamp PII vectors"
         );
+    }
+
+    #[test]
+    fn lean4_oracle_pii_quota_vectors_match() {
+        let oracle = load_lean_pii_oracle();
+        assert_eq!(oracle.pii_quota_vectors_count, 72);
+        assert_eq!(
+            oracle.pii_quota_vectors.len(),
+            oracle.pii_quota_vectors_count
+        );
+
+        let mut case_ids: HashSet<_> = oracle.pii_vectors.iter().map(|v| v.case_id).collect();
+        let mut inputs = HashSet::new();
+        for v in &oracle.pii_quota_vectors {
+            let role = AppRole::from_lean_str(&v.role).expect("valid role");
+            assert!(matches!(
+                role,
+                AppRole::Operator | AppRole::BranchManager | AppRole::ComplianceOfficer
+            ));
+            assert!(matches!(v.used_15m, 0 | 7 | 13 | 14 | 15 | 16));
+            assert!((58..=61).contains(&v.used_24h));
+            assert!(case_ids.insert(v.case_id), "Duplicate case #{}", v.case_id);
+            assert!(inputs.insert((role.to_lean_str(), v.used_15m, v.used_24h)));
+            assert_eq!(
+                pii_reveal_quota_after(v.used_15m, v.used_24h),
+                v.expected_remaining_15m_quota,
+                "PII quota vector #{}",
+                v.case_id
+            );
+        }
     }
 
     fn operator_contact_context() -> AccessContext {

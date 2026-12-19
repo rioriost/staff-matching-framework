@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 14,
+  "theorems_count": 15,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -38,12 +38,14 @@
         "pii_reveal_authorized",
         "security_admin_cannot_reveal_pii",
         "viewer_cannot_reveal_pii",
-        "zero_velocity_tokens_blocks_pii"
+        "zero_velocity_tokens_blocks_pii",
+        "pii_quota_allows_iff"
       ],
-      "description": "Unmasked PII access succeeds if and only if tenant matches, velocity tokens > 0, and role is authorized (Operator with candidate consent OR BranchManager/ComplianceOfficer with active unexpired JIT ticket). SecurityAdmin and Viewer are unconditionally denied raw PII reveal.",
-      "rust_target": "crates/security-guard::can_reveal_pii_lean",
+      "description": "The abstract PII guard requires tenant/stamp isolation, positive velocity tokens and an authorized role (Operator with candidate consent OR BranchManager/ComplianceOfficer with active JIT). SecurityAdmin and Viewer are denied. For an otherwise authorized reveal, the separate quota model permits it only below both 15 reveals in 15 minutes and 60 reveals in 24 hours.",
+      "rust_target": "crates/security-guard::{can_reveal_pii_lean,pii_reveal_quota_after}",
       "rust_tests": [
         "crates/security-guard::tests::lean4_oracle_pii_vectors_match",
+        "crates/security-guard::tests::lean4_oracle_pii_quota_vectors_match",
         "crates/security-guard::tests::velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies",
         "crates/security-guard::tests::proptests::prop_tenancy_and_pii_lean_theorems_hold_for_all_inputs"
       ],
