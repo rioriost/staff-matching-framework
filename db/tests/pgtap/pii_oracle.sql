@@ -4,7 +4,7 @@
 \set oracle `jq -ce '{pii_vectors_count, pii_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN ISOLATION LEVEL READ COMMITTED;
-SELECT plan(1285);
+SELECT plan(1291);
 
 CREATE TEMP TABLE oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'pii_vectors') AS v(
@@ -151,6 +151,67 @@ SELECT format($$
 $$, principal_id, actor_id, role, staff_id, proposal_id, jit_id, expected_isolation_ok,
     CASE WHEN expected_pii_reveal_ok THEN velocity_tokens - 1 END, case_id)
 FROM oracle_cases ORDER BY case_id
+\gexec
+
+-- Supplemental histories reuse existing vectors. pii_reveal.sql already probes the Operator's daily boundary.
+CREATE TEMP TABLE oracle_daily_cases AS
+SELECT c.*, d.used_15m, d.used_24h
+FROM (VALUES
+    ('BranchManager', 13, 59),
+    ('BranchManager', 13, 60),
+    ('ComplianceOfficer', 7, 59),
+    ('ComplianceOfficer', 7, 60)
+) AS d(role, used_15m, used_24h)
+JOIN oracle_cases c ON c.role = d.role AND c.principal_id = c.resource_id
+    AND NOT c.consent AND c.jit_ticket
+    AND c.velocity_tokens = least(15 - d.used_15m, 60 - d.used_24h);
+SELECT is(count(*), 4::bigint, 'Four supplemental daily histories reuse shared-RLS Lean vectors')
+FROM oracle_daily_cases;
+
+-- Reset these fixture actors' short-window histories before testing the independent daily states.
+DELETE FROM pii_vault.pii_access_audit_ledger a USING oracle_daily_cases c
+WHERE a.tenant_id = c.principal_id AND a.operator_id = c.actor_id;
+INSERT INTO pii_vault.pii_access_audit_ledger
+    (tenant_id, operator_id, operator_role, staff_id, proposal_id, purpose_code, revealed_at)
+SELECT c.principal_id, c.actor_id, 'Operator', t.staff_id, t.history_proposal_id, 'candidate_offer_call',
+       statement_timestamp() - CASE WHEN event_no <= c.used_15m THEN interval '1 minute'
+           ELSE interval '1 hour' + (event_no - c.used_15m - 1) * interval '2 minutes' END
+FROM oracle_daily_cases c
+JOIN oracle_tenants t ON t.tenant_id = c.principal_id
+CROSS JOIN LATERAL generate_series(1, c.used_24h) AS history(event_no);
+
+SELECT is(count(*), 0::bigint, 'Daily history matches both window counts and leaves strictly less headroom')
+FROM oracle_daily_cases c
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE revealed_at >= statement_timestamp() - interval '15 minutes') AS used_15m,
+           count(*) AS used_24h
+    FROM pii_vault.pii_access_audit_ledger
+    WHERE tenant_id = c.principal_id AND operator_id = c.actor_id
+      AND revealed_at >= statement_timestamp() - interval '24 hours'
+) AS history
+WHERE history.used_15m <> c.used_15m OR history.used_24h <> c.used_24h
+   OR 60 - history.used_24h >= 15 - history.used_15m;
+
+WITH probes AS (
+    SELECT c.*,
+           format('SELECT remaining_15m_quota FROM pii_vault.reveal_staff_contact(%L, %L, %L, %L)',
+                  staff_id, proposal_id, 'candidate_offer_call', jit_id) AS rpc,
+           format('Daily history for %s (%s used in 15m, %s in 24h) matches Lean case %s (%s effective tokens)',
+                  role, used_15m, used_24h, case_id, velocity_tokens) AS label
+    FROM oracle_daily_cases c
+)
+SELECT format($$
+    SET LOCAL ROLE staffmatch_pgtap_pii_oracle;
+    SET LOCAL app.current_tenant_id = %1$L;
+    SET LOCAL app.user_id = %2$L;
+    SET LOCAL app."current_role" = %3$L;
+    SELECT CASE WHEN %4$L::boolean
+        THEN results_eq(%5$L, %6$L, %7$L)
+        ELSE throws_ok(%5$L, '54000', 'PII_RATE_LIMIT_EXCEEDED: Reveal quota exceeded', %7$L)
+    END;
+    RESET ROLE;
+$$, principal_id, actor_id, role, expected_pii_reveal_ok, rpc, format('VALUES (%s)', 14 - used_15m), label)
+FROM probes ORDER BY role, used_24h
 \gexec
 
 SELECT * FROM finish();
