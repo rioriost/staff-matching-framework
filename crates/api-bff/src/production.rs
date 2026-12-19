@@ -75,6 +75,9 @@ fn authorize(
     let claims = state
         .authenticate(headers, tenant)
         .map_err(IntoResponse::into_response)?;
+    if claims.stamp_id != "shared" {
+        return Err(forbidden());
+    }
     if claims.role == AppRole::FabricAnalyticsReader {
         return Err(crate::auth::AuthError::InsufficientRole.into_response());
     }
@@ -540,6 +543,50 @@ mod tests {
             assert_eq!(response["error"], code);
             if expected == StatusCode::SERVICE_UNAVAILABLE {
                 assert_eq!(response, json!({"error": "DATABASE_UNAVAILABLE"}));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_shared_signed_stamp_is_rejected_before_database_setup() {
+        let app = app_without_database();
+        let dedicated_stamp_token = issue_signed_principal_token(
+            SECRET,
+            ACTOR,
+            TENANT,
+            "stamp-jpe-01",
+            AppRole::Operator,
+            u64::MAX / 2,
+        );
+        for (authorization, status, error) in [
+            (
+                format!("Bearer {dedicated_stamp_token}"),
+                StatusCode::FORBIDDEN,
+                "TENANT_MEMBERSHIP_REQUIRED",
+            ),
+            (
+                bearer(AppRole::Operator),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DATABASE_UNAVAILABLE",
+            ),
+        ] {
+            let read = Request::get(format!("/api/v1/jobs?tenant_id={TENANT}"))
+                .header("authorization", &authorization)
+                .header("x-stamp-id", "shared")
+                .body(Body::empty())
+                .unwrap();
+            let allocation = Request::post(ALLOCATION)
+                .header("authorization", &authorization)
+                .header("x-stamp-id", "shared")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"tenant_id": TENANT, "operator_id": ACTOR}).to_string(),
+                ))
+                .unwrap();
+
+            for request in [read, allocation] {
+                let response = error_response(&app, request, status).await;
+                assert_eq!(response, json!({"error": error}));
             }
         }
     }

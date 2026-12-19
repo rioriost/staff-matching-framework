@@ -237,7 +237,7 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `--migrate-only` を使う場合は管理者専用の `HORIZONDB_MIGRATION_URL` を指定します。必要なマスタ・所属支店・求人データは承認済みのデータソースから登録してください。求人の派遣可否、就業場所、休息時間、勤務地の最低賃金が確認できなければ割当に含めません。
 
-本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、稼働中テナントに有効な所属ロールが必要です。現時点では共有 RLS テナントのみ対応し、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
+本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、署名済みの `stamp_id` が `shared` でなければデータベースに接続せず拒否します。さらに稼働中の共有 RLS テナントに有効な所属ロールが必要です。専用 Stamp へのルーティング、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
 デモの PII 開示ではテナント ID の完全一致が必要です。Deployment Stamp のスタッフは、スタッフに設定された Stamp ID が呼び出し元の Stamp ID と一致する場合に限り開示判定を続けます。Stamp ID が欠けている場合は既定値で補いません。
 

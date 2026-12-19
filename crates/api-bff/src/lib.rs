@@ -3948,10 +3948,7 @@ mod tests {
                 .is_err()
         );
         let state = AppState::new_production(
-            HorizonDbRepository::with_connection_config(
-                Some("host=127.0.0.1 port=1 user=fixture".into()),
-                "require",
-            ),
+            HorizonDbRepository::with_connection_config(None, "require"),
             SECRET,
         )
         .unwrap();
@@ -3991,12 +3988,12 @@ mod tests {
             .unwrap();
         assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
 
-        // 3. Issue a valid HMAC-SHA256 signed token for Tenant 1, Operator
+        // 3. Issue a valid shared-RLS HMAC-SHA256 signed token for Tenant 1, Operator
         let token = auth::issue_signed_principal_token(
             SECRET,
             "00000000-0000-0000-0000-000000000001",
             "11111111-1111-1111-1111-111111111111",
-            "stamp-jpe-01",
+            "shared",
             AppRole::Operator,
             u64::MAX / 2,
         );
