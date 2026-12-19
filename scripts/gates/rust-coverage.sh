@@ -29,13 +29,20 @@ jq -er '
       {label: $label, covered: $counts.covered, count: $counts.count, minimum: $minimum,
        pass: ($counts.covered * 100 >= $minimum * $counts.count)}
     end;
-  .data[0] as $data
-  | ([$data.files[] | select(.filename | test("(^|/)crates/security-guard/src/")) | .summary.lines]
-     | {count: (map(.count) | add), covered: (map(.covered) | add)}) as $security
+  def measure_crate($crate; $metric; $minimum):
+    [.files[] | select(.filename | test("(^|/)crates/\($crate)/src/")) | .summary[$metric]]
+    | measure("\($crate) \($metric)";
+        {count: (map(.count) | add), covered: (map(.covered) | add)}; $minimum);
+  .data[0]
   | [
-      measure("Workspace Rust lines"; $data.totals.lines; 90),
-      measure("Workspace Rust branches"; $data.totals.branches; 85),
-      measure("Security guard lines"; $security; 95)
+      measure("Workspace Rust lines"; .totals.lines; 90),
+      measure("Workspace Rust branches"; .totals.branches; 85),
+      measure_crate("security-guard"; "lines"; 95),
+      measure_crate("security-guard"; "branches"; 90),
+      measure_crate("matching-solver"; "lines"; 92),
+      measure_crate("matching-solver"; "branches"; 88),
+      measure_crate("api-bff"; "lines"; 88),
+      measure_crate("api-bff"; "branches"; 82)
     ]
   | (.[] | "\(if .pass then "[PASS]" else "[FAIL]" end) \(.label): \(.covered)/\(.count) (minimum \(.minimum)%)"),
     (if all(.[]; .pass) then empty else error("Rust coverage thresholds not met") end)
