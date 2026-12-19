@@ -485,7 +485,7 @@ impl HorizonDbRepository {
                         FROM unnest(ARRAY[
                             'saas_control.tenant_user_roles', 'saas_control.tenant_placements',
                             'industry_master.m_jis_prefectures', 'industry_master.m_jis_municipalities',
-                            'industry_master.m_station_travel_matrix',
+                            'industry_master.m_station_travel_matrix', 'industry_master.m_mhlw_occupations',
                             'matching_core.job_orders', 'matching_core.staff_profiles',
                             'matching_core.job_order_ai_staging', 'matching_core.staff_ai_staging',
                             'matching_core.v_published_job_order_ai', 'matching_core.v_published_staff_ai',

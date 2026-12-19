@@ -25,6 +25,26 @@ UPDATE matching_core.job_orders
 SET branch_id = 'b0000000-0000-0000-0000-000000000002'
 WHERE order_id = 'cccccccc-0001-0001-0001-000000000002';
 
+-- Match the first order in all other eligibility inputs.
+INSERT INTO industry_master.m_mhlw_occupations (
+    occupation_cd, major_category_name, middle_category_name, minor_category_name,
+    is_dispatch_prohibited, agreement_std_hourly_yen
+) VALUES ('FIXTURE-PROHIBITED', 'Fixture', 'Fixture', 'Fixture', true, 2450);
+
+INSERT INTO matching_core.job_orders (
+    tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title,
+    work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate,
+    start_date, end_date, contract_days, required_qual_codes, search_query_text, workplace_id,
+    dispatch_permitted, minimum_shift_rest_hours
+)
+SELECT o.tenant_id, 'cccccccc-0001-0001-0001-000000000003', o.branch_id, o.client_id, o.org_unit_id,
+       'FIXTURE-PROHIBITED', 'Prohibited occupation fixture', o.work_station_cd,
+       'FIXTURE-PROHIBITED', o.min_pay_rate, o.max_pay_rate, o.bill_rate,
+       o.start_date, o.end_date, o.contract_days, o.required_qual_codes, o.search_query_text,
+       o.workplace_id, o.dispatch_permitted, o.minimum_shift_rest_hours
+FROM matching_core.job_orders o
+WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001';
+
 -- Branches 3 and 4 each yield 12,500 edges; branch 5 adds one more than branch 4.
 -- Branch 6 adds one open, unverified order without adding any eligible edges.
 -- Branch 7 yields 1,000,000 edges to exercise rejection without scoring.

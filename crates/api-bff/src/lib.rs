@@ -2211,6 +2211,7 @@ mod tests {
     #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
     async fn production_reads_and_allocates_via_tls_and_rls() {
         const ALLOWED_JOB: &str = "cccccccc-0001-0001-0001-000000000001";
+        const PROHIBITED_JOB: &str = "cccccccc-0001-0001-0001-000000000003";
         let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
         let token = production_fixture_token(FIXTURE_OPERATOR);
         let send = |uri: &str, body: Option<&str>| {
@@ -2260,11 +2261,23 @@ mod tests {
         let body = to_bytes(matched.into_body(), 65536).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
         let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["result"]["total_jobs"], 2);
+        assert_eq!(result["result"]["feasible_edges"], 1);
         let assignments = result["result"]["assignments"].as_array().unwrap();
-        assert!(!assignments.is_empty());
-        assert!(assignments
-            .iter()
-            .all(|assignment| assignment["job_id"] == ALLOWED_JOB));
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0]["job_id"], ALLOWED_JOB);
+
+        let delta = send(
+            "/api/v1/matching/global-mcmf",
+            Some(&format!(r#"{{"delta_job_id":"{PROHIBITED_JOB}"}}"#)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(delta.status(), StatusCode::OK);
+        let body = to_bytes(delta.into_body(), 65536).await.unwrap();
+        let delta: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(delta["result"]["solved_components"], 0);
+        assert_eq!(delta["result"]["assignments"], serde_json::json!([]));
     }
 
     #[tokio::test]

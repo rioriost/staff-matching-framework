@@ -223,6 +223,16 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
         RAISE EXCEPTION 'Verified dispatch fixture must produce an eligible edge';
     END IF;
+
+    UPDATE industry_master.m_mhlw_occupations SET is_dispatch_prohibited = true WHERE occupation_cd = 'ISCO-2512';
+    IF COALESCE(cardinality(matching_core.verified_dispatch_order_ids(tenant, branch, ARRAY[target_order])), 0) <> 0 THEN
+        RAISE EXCEPTION 'Prohibited occupation reached the verified order set';
+    END IF;
+    IF EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
+        RAISE EXCEPTION 'Prohibited occupation reached allocation scoring';
+    END IF;
+    UPDATE industry_master.m_mhlw_occupations SET is_dispatch_prohibited = false WHERE occupation_cd = 'ISCO-2512';
+
     UPDATE matching_core.job_orders j SET min_pay_rate = 500 WHERE j.order_id = target_order;
     IF EXISTS (SELECT 1 FROM matching_core.verified_dispatch_edges(tenant, branch, actor, ARRAY[target_order])) THEN
         RAISE EXCEPTION 'A rate below the regional floor must not reach the allocation graph';

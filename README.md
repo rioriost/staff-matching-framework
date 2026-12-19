@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`009`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`010`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -223,8 +223,8 @@ export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
 export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜009)
-for f in db/migrations/00*.sql; do
+# 1. DDL マイグレーション (001〜010)
+for f in db/migrations/*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
 
@@ -256,9 +256,11 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番 BFF はインスタンスごとに、DBから候補を読み込んで割当を計算する処理を同時に1件だけ受け付けます。全体割当と差分割当は同じ枠を使い、空きがなければ待ち行列に入れず `503 ALLOCATION_BUSY` と `Retry-After: 1` を返します。求人・スタッフ参照にはこの制限を適用しません。
 
-本番の割当では、所属支店全体で未充足の求人（`open`）が1,000件、または適格な求人・スタッフの組が25,000件を超えると、候補を切り捨てず `422 ALLOCATION_GRAPH_LIMIT_EXCEEDED` を返します。候補の採点前に、同じDBスナップショットで適格な組を最大25,001件まで確認します。通常 CI は、この境界と大幅超過時の拒否を TLS PostgreSQL と実行用の制限ロールで検証します。既存環境の更新では、新しい BFF を起動する前に `008` を適用し、実行用ロールの権限を再付与してください。
+本番の割当では、所属支店全体で未充足の求人（`open`）が1,000件、または適格な求人・スタッフの組が25,000件を超えると、候補を切り捨てず `422 ALLOCATION_GRAPH_LIMIT_EXCEEDED` を返します。候補の採点前に、同じDBスナップショットで適格な組を最大25,001件まで確認します。通常 CI は、この境界と大幅超過時の拒否を TLS PostgreSQL と実行用の制限ロールで検証します。
 
 `009` は AI ステージングの公開ビューを更新します。承認済みデータの信頼度は `0.85`〜`1.0` の範囲に限り、求人の差別表現フラグは JSON の真偽値 `false` の場合のみ許可します。不正なステージング行は公開せず、割当の必須条件を満たす候補の採点は、該当する埋め込みなしで続けます。既存の DB にも `009` を適用してください。
+
+`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では新しい BFF の起動前に `010` までの未適用マイグレーションを適用し、職業マスタの参照権限を含む `db/grants/production_runtime.sql` を再実行してください。
 
 ---
 
