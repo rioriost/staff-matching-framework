@@ -72,12 +72,14 @@ export function validateCoverage(registry, audited) {
       /^[a-z][a-z0-9-]*$/.test(crate) && Array.isArray(tests) && tests.length > 0 && new Set(tests).size === tests.length &&
       tests.every((test) => /^[a-z0-9_]+(?:::[a-z0-9_]+)+$/.test(test))),
     `${name}: expected exact, nonempty Rust test selectors`);
-    requireCheck(suite.tls === undefined || (suite.tls === true && !suite.oracle && !suite.postgres),
+    requireCheck(suite.tls === undefined || (suite.tls === true && !suite.postgres),
       `${name}: TLS suites use the provisioned TLS fixture, not the differential SQL fixture`);
     if (suite.oracle) {
       requireCheck(Array.isArray(suite.oracle) && suite.oracle.length > 0 &&
         (rust.length > 0 ? /^STAFFMATCH_[A-Z0-9_]+_ORACLE_PATH$/.test(suite.oracle_env) : suite.oracle_env === undefined),
       `${name}: oracle has an invalid input binding`);
+    } else {
+      requireCheck(suite.oracle_env === undefined, `${name}: oracle input has no generator`);
     }
     if (suite.postgres) {
       const { file, variable, assertions } = suite.postgres;
@@ -225,15 +227,12 @@ function verifyImplementation(suites, dir, tls) {
     for (const [name, suite] of Object.entries(suites)) {
       if (Boolean(suite.tls) !== tls) continue;
       console.log(`[CHECK] ${name}`);
-      const env = { ...process.env };
+      const env = { ...process.env, STAFFMATCH_REQUIRE_LEAN_ORACLES: "1" };
       let oracle;
       if (suite.oracle) {
         oracle = join(dir, `${name}.json`);
         JSON.parse(readFileSync(oracle, "utf8"));
-        if (suite.oracle_env) {
-          env.STAFFMATCH_REQUIRE_LEAN_ORACLES = "1";
-          env[suite.oracle_env] = oracle;
-        }
+        if (suite.oracle_env) env[suite.oracle_env] = oracle;
       }
       for (const [crate, tests] of Object.entries(suite.rust ?? {})) {
         console.log(`[CHECK] Rust: ${crate} (${tests.length} exact tests)`);
@@ -258,13 +257,13 @@ function main([mode, dir]) {
   if (mode === "audit") audit(registry);
   else if (mode === "generate" && dir) generate(suites, resolve(dir));
   else if (mode === "implementation" && dir) verifyImplementation(suites, resolve(dir), false);
-  else if (mode === "tls") verifyImplementation(suites, null, true);
+  else if (mode === "tls" && dir) verifyImplementation(suites, resolve(dir), true);
   else if (mode === "scope" && (dir === undefined || dir === "--require-full")) {
     const { covered, total, uncovered } = scope;
     console.log(`Lean-eligible policies with proof and test bindings: ${covered}/${total} (${(100 * covered / total).toFixed(1)}%)`);
     if (uncovered.length) console.log(`Not covered: ${uncovered.join(", ")}`);
     if (dir === "--require-full") requireFullScope(scope);
-  } else throw new Error("Usage: verify-lean-coverage.mjs {audit|generate DIR|implementation DIR|tls|scope [--require-full]}");
+  } else throw new Error("Usage: verify-lean-coverage.mjs {audit|generate DIR|implementation DIR|tls DIR|scope [--require-full]}");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

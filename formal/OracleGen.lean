@@ -442,6 +442,106 @@ private def productionPolicyOracle : Json := Id.run do
             ("allowed", toJson (signedScopeAllowed signed header query role))])
   return Json.mkObj [("privileges", Json.arr privileges), ("auth", Json.arr auth)]
 
+private def productionRoles : List TenantRole :=
+  [.Operator, .BranchManager, .ComplianceOfficer, .SecurityAdmin, .Viewer]
+
+private def demoPiiClassName : DemoPiiClass → String
+  | .classA => "ClassA"
+  | .classB => "ClassB"
+  | .classC => "ClassC"
+
+private def demoPiiDecisionName : DemoPiiDecision → String
+  | .allow => "ALLOW"
+  | .crossTenant => "DENY_CROSS_TENANT"
+  | .wrongStamp => "DENY_STAMP_MISMATCH"
+  | .insufficientRole => "DENY_INSUFFICIENT_ROLE"
+  | .missingJit => "DENY_MISSING_JIT_TICKET"
+  | .velocityLimit => "DENY_VELOCITY_LIMIT"
+  | .fabricProhibited => "DENY_FABRIC_PII_PROHIBITED"
+
+open Lean in
+private def demoPiiOracle : Json := Id.run do
+  let mut cases := #[]
+  for mode in [IsolationMode.SharedPoolRls, .DeploymentStamp] do
+    for sameTenant in [false, true] do
+      for sameStamp in [false, true] do
+        for role in productionRoles do
+          for piiClass in [DemoPiiClass.classA, .classB, .classC] do
+            for jit in [false, true] do
+              for (used, cap) in [(0, 0), (0, 1), (1, 1), (2, 1)] do
+                let raw := demoPiiDecision mode role piiClass sameTenant sameStamp jit (decide (used < cap))
+                let (decision, count) := demoDisclosure mode role piiClass sameTenant sameStamp jit used cap
+                cases := cases.push (Json.mkObj [
+                  ("mode", toJson (modeToString mode)), ("same_tenant", toJson sameTenant),
+                  ("same_stamp", toJson sameStamp), ("role", toJson (roleToString role)),
+                  ("pii_class", toJson (demoPiiClassName piiClass)), ("jit", toJson jit),
+                  ("used", toJson used), ("cap", toJson cap),
+                  ("policy_decision", toJson (demoPiiDecisionName raw)),
+                  ("service_decision", toJson (demoPiiDecisionName decision)), ("count", toJson count)])
+  return Json.arr cases
+
+open Lean in
+private def runtimeMembershipOracle : Json := Id.run do
+  let contexts : List (Nat × Bool × Option IsolationMode) := [
+    (1, true, some .SharedPoolRls), (2, false, some .SharedPoolRls),
+    (3, false, some .SharedPoolRls), (4, false, some .SharedPoolRls),
+    (5, true, some .DeploymentStamp), (6, true, none), (7, true, some .SharedPoolRls)]
+  let mut cases := #[]
+  for (tenant, active, placement) in contexts do
+    let mut actors := ((List.range productionRoles.length).zip productionRoles).map fun (idx, role) =>
+      (idx + 1, some (role, true), [1])
+    if tenant == 1 then
+      actors := actors ++ [
+        (6, some (.Operator, false), [1]), (7, none, []), (8, some (.Operator, true), []),
+        (9, some (.Operator, true), [1, 2]), (10, some (.Operator, true), [2]), (11, none, [])]
+    if tenant == 7 then
+      actors := actors ++ [(11, some (.Operator, true), [1])]
+    for (actor, membership, assigned) in actors do
+      for role in if tenant == 1 then productionRoles else [.Operator] do
+        for sharedStamp in if tenant == 1 && actor == 1 then [true, false] else [true] do
+          let allowed := productionMembershipAllowed sharedStamp active placement role membership
+          let visibleBranches := if allowed then
+            [1, 2].filter (fun branch => productionBranchVisible tenant tenant branch assigned)
+            else []
+          cases := cases.push (Json.mkObj [
+            ("tenant", toJson tenant), ("actor", toJson actor), ("role", toJson (roleToString role)),
+            ("shared_stamp", toJson sharedStamp), ("allowed", toJson allowed),
+            ("allocation_allowed", toJson (allowed && productionCanAllocate role)),
+            ("visible_branches", toJson visibleBranches)])
+  return Json.arr cases
+
+private def tokenDecisionName : TokenClaimDecision → String
+  | .malformed => "AUTH_MALFORMED_BEARER_TOKEN"
+  | .invalidSignature => "AUTH_INVALID_SIGNATURE"
+  | .expired => "AUTH_EXPIRED_TOKEN"
+  | .invalidRole => "AUTH_INVALID_ROLE_CLAIM"
+  | .accepted => "accepted"
+
+open Lean in
+private def tokenClaimsOracle : Json := Id.run do
+  let expiryCases : List (String × Option Nat) := [
+    ("0", some 0), ("99", some 99), ("100", some 100), ("101", some 101),
+    ("  +0100  ", some 100), ("18446744073709551615", some 18446744073709551615),
+    ("18446744073709551616", none), ("-1", none), ("", none), ("1_00", none)]
+  let roleCases := productionRoles.map (fun role => (roleToString role, true)) ++
+    [(" FabricAnalyticsReader ", true), ("operator", false), ("", false)]
+  let mut cases := #[]
+  for shape in ["v1", "wrong_version", "missing_field", "extra_field"] do
+    for (principal, tenant, stamp) in [
+      (" actor ", " tenant ", " shared "), (" ", "tenant", "shared"),
+      ("actor", " ", "shared"), ("actor", "tenant", " ")] do
+      let required := !(principal.trim.isEmpty || tenant.trim.isEmpty || stamp.trim.isEmpty)
+      for (rawExpiry, expiry) in expiryCases do
+        for (rawRole, known) in roleCases do
+          for valid in if shape == "missing_field" then [false] else [true, false] do
+            let expected := tokenClaimDecision (shape == "v1") required valid known expiry 100
+            cases := cases.push (Json.mkObj [
+              ("shape", toJson shape), ("principal", toJson principal), ("tenant", toJson tenant),
+              ("stamp", toJson stamp), ("raw_expiry", toJson rawExpiry),
+              ("signed_expiry", toJson (expiry.getD 0)), ("raw_role", toJson rawRole),
+              ("valid_signature", toJson valid), ("expected", toJson (tokenDecisionName expected))])
+  return Json.arr cases
+
 open Lean in
 private def aiReviewOracle : Json := Id.run do
   let bits := [false, true]
@@ -534,6 +634,9 @@ def main (args : List String) : IO Unit := do
   | ["--short-dispatch"] => IO.println shortDispatchOracle.compress
   | ["--feedback-batch"] => IO.println feedbackBatchOracle.compress
   | ["--production-policy"] => IO.println productionPolicyOracle.compress
+  | ["--runtime-membership"] => IO.println runtimeMembershipOracle.compress
+  | ["--token-claims"] => IO.println tokenClaimsOracle.compress
+  | ["--demo-pii"] => IO.println demoPiiOracle.compress
   | ["--ai-review"] => IO.println aiReviewOracle.compress
   | ["--allocation"] => IO.println allocationOracle.compress
   | ["--demo-placement"] => IO.println demoPlacementOracle.compress
@@ -541,4 +644,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --production-policy | --runtime-membership | --token-claims | --demo-pii | --ai-review | --allocation | --demo-placement]")

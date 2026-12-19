@@ -182,7 +182,7 @@ jobs:
           export STAFFMATCH_TEST_DB_AI_SOURCE_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_source_grant password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_AI_STAGING_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_staging_grant password=$runtime_password sslmode=require"
           export STAFFMATCH_TEST_DB_AI_EXECUTE_GRANT_URL="host=localhost port=5432 dbname=staffmatch_ci user=staffmatch_runtime_ai_execute_grant password=$runtime_password sslmode=require"
-          node scripts/gates/verify-lean-coverage.mjs tls
+          node scripts/gates/verify-lean-coverage.mjs tls target/differential-oracles
 
   release-formal-coverage:
     name: "Release gate: Lean proof and implementation coverage"

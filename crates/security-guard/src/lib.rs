@@ -626,6 +626,86 @@ mod tests {
     }
 
     #[test]
+    fn lean4_demo_pii_matches_policy_and_disclosure_service() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            mode: IsolationMode,
+            same_tenant: bool,
+            same_stamp: bool,
+            role: String,
+            pii_class: String,
+            jit: bool,
+            used: u32,
+            cap: u32,
+            policy_decision: String,
+            service_decision: String,
+            count: u32,
+        }
+        const ENV: &str = "STAFFMATCH_DEMO_PII_ORACLE_PATH";
+        let Some(path) = std::env::var_os(ENV) else {
+            assert!(
+                std::env::var_os("STAFFMATCH_REQUIRE_LEAN_ORACLES").is_none(),
+                "required generated Lean oracle: set {ENV}"
+            );
+            return;
+        };
+        let cases: Vec<Case> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut seen = HashSet::new();
+        for case in cases {
+            let role = AppRole::from_lean_str(&case.role).unwrap();
+            let pii_class = PiiClass::from_lean_str(&case.pii_class).unwrap();
+            assert!(seen.insert((
+                case.mode.as_str(),
+                case.same_tenant,
+                case.same_stamp,
+                role.to_lean_str(),
+                case.pii_class.clone(),
+                case.jit,
+                case.used,
+                case.cap,
+            )));
+            let ctx = AccessContext {
+                caller_tenant: u32::from(case.same_tenant),
+                target_tenant: 1,
+                isolation_mode: case.mode,
+                caller_stamp: u32::from(case.same_stamp),
+                target_stamp: 1,
+                role,
+                pii_class,
+                has_jit_ticket: case.jit,
+                reveals_in_15m: case.used,
+                velocity_cap: case.cap,
+            };
+            assert_eq!(
+                evaluate_pii_access(&ctx).to_lean_str(),
+                case.policy_decision,
+                "{case:?}"
+            );
+            let limiter = VelocityLimiter::new(case.cap);
+            let now = Instant::now();
+            for count in 1..=case.used {
+                let prior = AccessContext {
+                    role: AppRole::ComplianceOfficer,
+                    has_jit_ticket: true,
+                    ..operator_contact_context()
+                };
+                assert_eq!(
+                    limiter.evaluate_reveal_with_clock("tenant", "actor", prior, || now),
+                    (Decision::Allow, count)
+                );
+            }
+            let (decision, count) =
+                limiter.evaluate_reveal_with_clock("tenant", "actor", ctx, || now);
+            assert_eq!(
+                (decision.to_lean_str(), count),
+                (case.service_decision.as_str(), case.count),
+                "{case:?}"
+            );
+        }
+        assert_eq!(seen.len(), 960);
+    }
+
+    #[test]
     fn velocity_limiter_blocks_21st_class_b_reveal_and_audit_chain_verifies() {
         let limiter = VelocityLimiter::new(20);
         let ledger = AuditLedger::new();

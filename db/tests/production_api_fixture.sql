@@ -207,3 +207,5 @@ CROSS JOIN (VALUES
 ) AS fixture(branch_id, staff_count, general_count)
 CROSS JOIN LATERAL generate_series(1, fixture.staff_count) AS staff(n)
 WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
+
+\ir production_membership_fixture.sql

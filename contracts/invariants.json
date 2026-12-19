@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 31,
+  "theorems_count": 40,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -203,6 +203,56 @@
       "ci_gates": ["G4"]
     },
     {
+      "id": "INV-PII-13",
+      "name": "demo_pii_class_disclosure_policy",
+      "lean_module": "StaffMatchingSpec.TenancyAndPii",
+      "lean_theorem": "demo_class_a_requires_isolation_role_and_jit",
+      "lean_definitions": ["demoPiiDecision", "demoDisclosure"],
+      "sub_theorems": [
+        "demo_class_b_requires_isolation_and_quota_or_privileged_jit",
+        "demo_class_c_requires_only_isolation",
+        "demo_disclosure_enforces_separation_of_duties",
+        "demo_disclosure_only_counts_allowed_contacts"
+      ],
+      "proof_suites": ["demo-pii"],
+      "description": "Lean specifies the demo class A/B/C decision, including tenant and Stamp isolation, role and JIT conditions, the disclosure service's separate SecurityAdmin denial and when the service counts an authorized contact. The actual Rust class policy and stateful disclosure service agree with generated cases. This model does not authorize production unmasking.",
+      "rust_target": "crates/security-guard::{evaluate_pii_access,VelocityLimiter::evaluate_reveal}",
+      "rust_tests": ["crates/security-guard::tests::lean4_demo_pii_matches_policy_and_disclosure_service"],
+      "ci_gates": ["G0", "G1", "G4"]
+    },
+    {
+      "id": "INV-AUTH-11",
+      "name": "production_shared_membership_and_branch_scope",
+      "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
+      "lean_theorem": "production_membership_requires_active_matching_shared_scope",
+      "lean_definitions": ["productionMembershipAllowed", "productionBranchVisible", "productionCanAllocate"],
+      "sub_theorems": [
+        "production_branch_visibility_requires_tenant_and_assignment",
+        "production_allocation_requires_operator_or_manager"
+      ],
+      "proof_suites": ["runtime-membership"],
+      "requires_tls": true,
+      "description": "Lean specifies admission under an active tenant and matching active role on shared placement, and limits visibility to an assigned branch of the authenticated tenant. Lean also specifies the narrower allocation role set. The production router is exercised over TLS with actual tenant, membership, placement, job and staff rows, including reused resource IDs across tenants.",
+      "rust_target": "crates/api-bff::production::{tenant_transaction,read,load_allocation_graph}",
+      "rust_tests": ["crates/api-bff::tests::lean4_production_membership_matches_tls_router"],
+      "db_target": "db/migrations/006_horizon_5schemas_and_pipelines.sql",
+      "sql_tests": ["db/tests/production_membership_fixture.sql"],
+      "ci_gates": ["G0", "G1", "G4"]
+    },
+    {
+      "id": "INV-AUTH-12",
+      "name": "signed_token_claim_validation",
+      "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
+      "lean_theorem": "token_claims_require_valid_scope_signature_and_lifetime",
+      "lean_definitions": ["tokenClaimDecision"],
+      "sub_theorems": [],
+      "proof_suites": ["token-claims"],
+      "description": "Acceptance requires the v1 envelope, nonempty trimmed identity/scope, parseable expiry, valid signature, unexpired lifetime and a supported role (including Viewer as a compatibility alias). Generated boundary vectors exercise the actual Rust verifier, including the error ordering and exact expiry second. Cryptographic primitives are not formally proved.",
+      "rust_target": "crates/api-bff::auth::verify_signed_principal_token",
+      "rust_tests": ["crates/api-bff::auth::tests::lean4_token_claims_match_verifier"],
+      "ci_gates": ["G0", "G4"]
+    },
+    {
       "id": "INV-AI-08",
       "name": "production_ai_privileges_stay_read_only",
       "lean_module": "StaffMatchingSpec.ImplementationBoundaries",
@@ -261,6 +311,11 @@
       "oracle_env": "STAFFMATCH_SHARED_PII_ORACLE_PATH",
       "rust": {"staff-matching-security-guard": ["tests::lean4_shared_pii_policy_and_quota_match"]},
       "postgres": { "file": "db/tests/pgtap/joint/pii_oracle.sql", "variable": "joint_pii_cases_file", "assertions": 16327 }
+    },
+    "demo-pii": {
+      "oracle": ["--demo-pii"],
+      "oracle_env": "STAFFMATCH_DEMO_PII_ORACLE_PATH",
+      "rust": {"staff-matching-security-guard": ["tests::lean4_demo_pii_matches_policy_and_disclosure_service"]}
     },
     "dispatch": {
       "oracle": ["--dispatch"],
@@ -329,6 +384,17 @@
           "tests::production_mode_enforces_bearer_auth_blocks_spoofing_and_reports_honest_readiness"
         ]
       }
+    },
+    "token-claims": {
+      "oracle": ["--token-claims"],
+      "oracle_env": "STAFFMATCH_TOKEN_CLAIMS_ORACLE_PATH",
+      "rust": {"staff-matching-api-bff": ["auth::tests::lean4_token_claims_match_verifier"]}
+    },
+    "runtime-membership": {
+      "tls": true,
+      "oracle": ["--runtime-membership"],
+      "oracle_env": "STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH",
+      "rust": {"staff-matching-api-bff": ["tests::lean4_production_membership_matches_tls_router"]}
     },
     "production-ai": {
       "rust": {"staff-matching-api-bff": ["horizondb_repo::tests::lean4_production_ai_privileges_match"]}

@@ -465,6 +465,83 @@ mod tests {
         }
         assert_eq!(seen.len(), 16);
     }
+
+    #[test]
+    fn lean4_token_claims_match_verifier() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Case {
+            shape: String,
+            principal: String,
+            tenant: String,
+            stamp: String,
+            raw_expiry: String,
+            signed_expiry: u64,
+            raw_role: String,
+            valid_signature: bool,
+            expected: String,
+        }
+        const ENV: &str = "STAFFMATCH_TOKEN_CLAIMS_ORACLE_PATH";
+        let Some(oracle) = std::env::var_os(ENV) else {
+            assert!(
+                std::env::var_os("STAFFMATCH_REQUIRE_LEAN_ORACLES").is_none(),
+                "required generated Lean oracle: set {ENV}"
+            );
+            return;
+        };
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let secret = "isolated-oracle-test-token-claim-key";
+        for case in cases {
+            let signature = if case.valid_signature {
+                compute_hmac_sha256_hex(
+                    secret,
+                    &format!(
+                        "v1|{}|{}|{}|{}|{}",
+                        case.principal.trim(),
+                        case.tenant.trim(),
+                        case.stamp.trim(),
+                        case.raw_role.trim(),
+                        case.signed_expiry
+                    ),
+                )
+            } else {
+                "invalid".into()
+            };
+            let version = if case.shape == "wrong_version" {
+                "v2"
+            } else {
+                "v1"
+            };
+            let canonical_fields = format!(
+                "{version}|{}|{}|{}|{}|{}",
+                case.principal, case.tenant, case.stamp, case.raw_role, case.raw_expiry
+            );
+            let token = match case.shape.as_str() {
+                "v1" | "wrong_version" => format!("{canonical_fields}|{signature}"),
+                "missing_field" => canonical_fields,
+                "extra_field" => format!("{canonical_fields}|{signature}|extra"),
+                shape => panic!("unexpected Lean token envelope {shape}"),
+            };
+            assert!(seen.insert(token.clone()), "{case:?}");
+            match verify_signed_principal_token(secret, &token, 100) {
+                Ok(principal) => {
+                    assert_eq!(case.expected, "accepted", "{case:?}");
+                    assert_eq!(principal.principal_id, case.principal.trim());
+                    assert_eq!(principal.tenant_id, case.tenant.trim());
+                    assert_eq!(principal.stamp_id, case.stamp.trim());
+                    let role = match case.raw_role.trim() {
+                        "Viewer" => "FabricAnalyticsReader",
+                        other => other,
+                    };
+                    assert_eq!(principal.role.to_lean_str(), role);
+                    assert_eq!(principal.auth_source, AuthSource::SignedBearerToken);
+                }
+                Err(error) => assert_eq!(error.code_str(), case.expected, "{case:?}"),
+            }
+        }
+        assert_eq!(seen.len(), 2240);
+    }
+
     use axum::http::HeaderValue;
 
     #[test]

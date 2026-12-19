@@ -145,6 +145,10 @@ cd staff-matching-framework
 
 割当ソルバは、2 人 × 2 案件の 2,304 グラフで、Lean の全探索による最大割当件数・最大効用と照合します。SQL の AI 公開判定は、実際の承認関数と公開ビューを使って、現行リビジョン・JSON/埋め込みの一致・隔離状態・承認の種類・差別表現フラグ・信頼度境界の 512 ケースを照合します。並行更新は別の実 DB テストが検証します。
 
+本番 BFF では、テナント状態・共有配置・所属ロール・支店範囲を変えた 91 ケースを、隔離 PostgreSQL への TLS 接続で求人・スタッフの取得と割当 API に照合します。署名付きトークンは実際の Rust 検証器で 2,240 ケースを照合し、有効期限の同秒境界と拒否理由の優先順位も検証します。
+
+デモの PII 開示は、本番用の開示条件とは別に、クラス A/B/C、ロール、JIT、残枠の 960 ケースを Rust の判定と状態付き開示サービスの両方に照合します。
+
 ローカルでは、通常 CI と同じ PostgreSQL 17 の使い捨て DB に全移行・シードと pgTAP を適用して `TEST_DATABASE_URL` を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` も用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
@@ -345,7 +349,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意します。[CI の TLS 統合テスト](.github/workflows/quality.yml) と同じ接続先変数（最新 DB の通常ロールと誤設定ロール6種、010 までの DB の通常ロール）と `HORIZONDB_CA_CERT` を設定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意します。[CI の TLS 統合テスト](.github/workflows/quality.yml) と同じ接続先変数（最新 DB の通常ロールと誤設定ロール6種、010 までの DB の通常ロール）と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成し、`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH` に `target/differential-oracles/runtime-membership.json` を指定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。計測時のテスト並列実行で DB 接続のタイムアウトを誘発しないよう、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 

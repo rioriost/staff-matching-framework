@@ -1,3 +1,5 @@
+import StaffMatchingSpec.TenancyAndPii
+
 namespace StaffMatchingSpec
 
 def productionAiPrivilegesAllowed (canWrite canApprove : Bool) : Bool :=
@@ -43,6 +45,64 @@ theorem signed_scope_requires_verified_claims
     signedScopeAllowed signed headerTenantMatches queryTenantMatches roleMatches = true ↔
       signed = true ∧ headerTenantMatches = true ∧ queryTenantMatches = true ∧ roleMatches = true := by
   cases signed <;> cases headerTenantMatches <;> cases queryTenantMatches <;> cases roleMatches <;> decide
+
+def productionMembershipAllowed (sharedStamp tenantActive : Bool) (placement : Option IsolationMode)
+    (role : TenantRole) (membership : Option (TenantRole × Bool)) : Bool :=
+  sharedStamp && tenantActive && decide (placement = some .SharedPoolRls) &&
+    decide (role ≠ .Viewer) && decide (membership = some (role, true))
+
+theorem production_membership_requires_active_matching_shared_scope
+    (sharedStamp tenantActive : Bool) (placement : Option IsolationMode)
+    (role : TenantRole) (membership : Option (TenantRole × Bool)) :
+    productionMembershipAllowed sharedStamp tenantActive placement role membership = true ↔
+      sharedStamp = true ∧ tenantActive = true ∧ placement = some .SharedPoolRls ∧
+      role ≠ .Viewer ∧ membership = some (role, true) := by
+  simp [productionMembershipAllowed, Bool.and_eq_true, and_assoc]
+
+def productionBranchVisible (tenant resourceTenant branch : Nat) (assigned : List Nat) : Bool :=
+  decide (resourceTenant = tenant ∧ branch ∈ assigned)
+
+theorem production_branch_visibility_requires_tenant_and_assignment
+    (tenant resourceTenant branch : Nat) (assigned : List Nat) :
+    productionBranchVisible tenant resourceTenant branch assigned = true ↔
+      resourceTenant = tenant ∧ branch ∈ assigned := by
+  simp [productionBranchVisible]
+
+def productionCanAllocate (role : TenantRole) : Bool :=
+  decide (role = .Operator ∨ role = .BranchManager)
+
+theorem production_allocation_requires_operator_or_manager (role : TenantRole) :
+    productionCanAllocate role = true ↔ role = .Operator ∨ role = .BranchManager := by
+  simp [productionCanAllocate]
+
+inductive TokenClaimDecision where
+  | malformed
+  | invalidSignature
+  | expired
+  | invalidRole
+  | accepted
+  deriving DecidableEq
+
+def tokenClaimDecision (validEnvelope requiredClaims signatureValid roleKnown : Bool)
+    (expiresAt : Option Nat) (now : Nat) : TokenClaimDecision :=
+  if !validEnvelope || !requiredClaims then .malformed
+  else match expiresAt with
+  | none => .malformed
+  | some expiry =>
+    if !signatureValid then .invalidSignature
+    else if now > expiry then .expired
+    else if !roleKnown then .invalidRole
+    else .accepted
+
+theorem token_claims_require_valid_scope_signature_and_lifetime
+    (validEnvelope requiredClaims signatureValid roleKnown : Bool)
+    (expiresAt : Option Nat) (now : Nat) :
+    tokenClaimDecision validEnvelope requiredClaims signatureValid roleKnown expiresAt now = .accepted ↔
+      validEnvelope = true ∧ requiredClaims = true ∧ signatureValid = true ∧ roleKnown = true ∧
+      ∃ expiry, expiresAt = some expiry ∧ now ≤ expiry := by
+  cases validEnvelope <;> cases requiredClaims <;> cases signatureValid <;> cases roleKnown <;>
+    cases expiresAt <;> simp [tokenClaimDecision, Nat.not_lt] <;>
+    split <;> simp_all [Nat.not_lt]
 
 def assignmentLoadsAllowed (staffLoads : List Nat) (jobLoadsAndCaps : List (Nat × Nat)) : Bool :=
   staffLoads.all (fun load => load ≤ 1) &&

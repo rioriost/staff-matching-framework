@@ -134,7 +134,8 @@ async fn tenant_transaction<'a>(
         .await
         .map_err(unavailable)?
         .ok_or_else(forbidden)?;
-    Ok((tx, membership.get(0)))
+    let assigned: Vec<Option<Uuid>> = membership.try_get(0).map_err(unavailable)?;
+    Ok((tx, assigned.into_iter().flatten().collect()))
 }
 
 #[derive(Deserialize)]

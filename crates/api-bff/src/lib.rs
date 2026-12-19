@@ -2349,6 +2349,151 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the generated Lean oracle and disposable production TLS fixture"]
+    async fn lean4_production_membership_matches_tls_router() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            tenant: u8,
+            actor: u8,
+            role: String,
+            shared_stamp: bool,
+            allowed: bool,
+            allocation_allowed: bool,
+            visible_branches: Vec<u8>,
+        }
+
+        fn id(kind: u8, number: u8) -> String {
+            format!("fa00000{kind}-0000-0000-0000-{number:012}")
+        }
+
+        let oracle = std::env::var_os("STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH")
+            .expect("set STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH to the generated Lean oracle");
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+        let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
+        let mut seen = std::collections::HashSet::new();
+        for case in cases {
+            let role = AppRole::from_lean_str(&case.role).unwrap();
+            assert!(seen.insert((
+                case.tenant,
+                case.actor,
+                case.role.clone(),
+                case.shared_stamp
+            )));
+            let tenant = id(0, case.tenant);
+            let token = auth::issue_signed_principal_token(
+                FIXTURE_SIGNING_SECRET,
+                &id(1, case.actor),
+                &tenant,
+                if case.shared_stamp {
+                    "shared"
+                } else {
+                    "dedicated"
+                },
+                role,
+                u64::MAX / 2,
+            );
+            let send = |uri: String, post: Option<serde_json::Value>| {
+                let mut request = Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"));
+                let body = if let Some(post) = post {
+                    request = request
+                        .method("POST")
+                        .header("content-type", "application/json");
+                    Body::from(post.to_string())
+                } else {
+                    Body::empty()
+                };
+                app.clone().oneshot(request.body(body).unwrap())
+            };
+            let list_status = if case.allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            let expected: Vec<_> = case
+                .visible_branches
+                .iter()
+                .map(|&branch| (id(2, branch), id(3, branch)))
+                .collect();
+            for (path, list, detail, field) in [
+                ("jobs", "jobs", "job", "job_id"),
+                ("staff", "staff", "staff", "staff_id"),
+            ] {
+                let route = format!("/api/v1/{path}");
+                let response = send(route.clone(), None).await.unwrap();
+                assert_eq!(response.status(), list_status, "{route}: {case:?}");
+                if !case.allowed {
+                    continue;
+                }
+                let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let rows: Vec<_> = body[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| {
+                        assert_eq!(row["tenant_id"], tenant, "{route}: {case:?}");
+                        (
+                            row[field].as_str().unwrap().to_owned(),
+                            row["branch_id"].as_str().unwrap().to_owned(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(rows, expected, "{route}: {case:?}");
+                for branch in 1..=2 {
+                    let resource = id(2, branch);
+                    let allowed = case.visible_branches.contains(&branch);
+                    let response = send(format!("{route}/{resource}"), None).await.unwrap();
+                    assert_eq!(
+                        response.status(),
+                        if allowed {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::NOT_FOUND
+                        },
+                        "{route}/{resource}: {case:?}"
+                    );
+                    if allowed {
+                        let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+                        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(body[detail]["tenant_id"], tenant);
+                        assert_eq!(body[detail]["branch_id"], id(3, branch));
+                        assert_eq!(body[detail][field], resource);
+                    }
+                }
+            }
+            for branch in 1..=2 {
+                let response = send(
+                    "/api/v1/matching/global-mcmf".into(),
+                    Some(serde_json::json!({"delta_job_id": id(2, branch)})),
+                )
+                .await
+                .unwrap();
+                let status = if !case.allocation_allowed {
+                    StatusCode::FORBIDDEN
+                } else if case.visible_branches.contains(&branch) {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                assert_eq!(
+                    response.status(),
+                    status,
+                    "allocation branch {branch}: {case:?}"
+                );
+                if status == StatusCode::OK {
+                    let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+                    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(body["tenant_id"], tenant);
+                    assert_eq!(body["result"]["total_jobs"], expected.len());
+                }
+            }
+        }
+        assert_eq!(seen.len(), 91);
+    }
+
+    #[tokio::test]
     #[ignore = "requires db/tests/production_api_fixture.sql and a TLS connection"]
     async fn production_checks_allocation_limits_across_assigned_branches() {
         let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");

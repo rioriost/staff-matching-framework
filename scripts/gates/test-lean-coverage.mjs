@@ -71,6 +71,12 @@ test("required PostgreSQL and TLS coverage cannot silently disappear", () => {
   assert.throws(() => validateCoverage(withoutTls), /missing TLS implementation check/);
 });
 
+test("Rust suites cannot declare generated inputs without a generator", () => {
+  const registry = loadRegistry();
+  delete registry.proof_suites["runtime-membership"].oracle;
+  assert.throws(() => validateCoverage(registry), /runtime-membership: oracle input has no generator/);
+});
+
 test("SQL-only policies need an executable check without a made-up Rust binding", () => {
   const registry = loadRegistry();
   validateCoverage(registry);
