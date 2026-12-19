@@ -62,8 +62,15 @@
       (i32.store offset=4 (local.get $addr) (local.get $len)))
 
     ;; Both signatures exceed the canonical ABI flat parameter and result limits.
-    (func (export "score") (param i32) (result i32)
-      ;; extra score work
+    (func (export "score") (param $params i32) (result i32)
+      (local $remaining i32)
+      ;; The commute-minutes field of the indirectly passed candidate is at offset 16.
+      (if (i32.eq (i32.load offset=16 (local.get $params)) (i32.const -1))
+        (then
+          (local.set $remaining (i32.const 1000000))
+          (loop $consume
+            (local.set $remaining (i32.sub (local.get $remaining) (i32.const 1)))
+            (br_if $consume (local.get $remaining)))))
       (if (global.get $scored) (then unreachable))
       (global.set $scored (i32.const 1))
       ;; The ok discriminant is followed by an aligned score-adjustment.

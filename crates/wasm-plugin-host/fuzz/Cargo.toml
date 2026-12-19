@@ -1,0 +1,25 @@
+[package]
+name = "staff-matching-wasm-plugin-host-fuzz"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+sha2 = "0.10.9"
+staff-matching-wasm-plugin-host = { path = ".." }
+wat = "1.264.0"
+
+[[bin]]
+name = "host_boundary"
+path = "fuzz_targets/host_boundary.rs"
+test = false
+doc = false
+bench = false

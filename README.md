@@ -289,6 +289,23 @@ BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" RA
 ./scripts/gates/verify-gate.sh G3-4 allocation-benchmark.json
 ```
 
+Wasm ホストの実時間は、クリーンな checkout で下記のコマンドから採取できます。コンパイル後の採点・コンプライアンス判定・燃料枯渇を各1万回測り、全サンプルを JSON に保存します。各呼び出しは新しい Store の作成から結果の返却までを含み、1件でも 5 ms を超過すれば終了コードが非ゼロになります。この計測は合成コンポーネントに限り、ファジングやメモリリークの検査を代替しません。
+
+```bash
+BENCHMARK_COMMIT="$(git rev-parse HEAD)" BENCHMARK_RUSTC="$(rustc --version)" \
+  cargo run --locked --release --quiet -p staff-matching-wasm-plugin-host \
+  --example hook_timing -- 10000 > wasm-hook-timing.json
+```
+
+境界ファジングは通常の Rust ビルドと分離しています。下記は LeakSanitizer が利用できる Linux で、クリーンな checkout から検証する例です。既存の合成コンポーネントを使い、欠損ヘッダー・ダイジェスト不一致、入力の長さと数値、燃料上限を検証します。ファザーの完走だけでは、任意のプラグインで 5 ms を超過しないことは証明できません。
+
+```bash
+cargo install cargo-fuzz --locked --version 0.13.2
+ASAN_OPTIONS=detect_leaks=1 cargo +nightly-2026-12-19 fuzz run \
+  --fuzz-dir crates/wasm-plugin-host/fuzz host_boundary \
+  -- -seed=1 -runs=1000000 -max_len=512 -detect_leaks=1
+```
+
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 
 Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、または v24 以降で `npm --prefix apps/web-portal ci --ignore-scripts` を実行し、続けて `npm --prefix apps/web-portal run test:ui:coverage:vitest` を実行します。ポータルの行 85%・分岐 80% のどちらかに届かない場合は終了コードが非ゼロになり、通常の push・PR CI も失敗します。結果は `apps/web-portal/coverage/coverage-summary.json` に保存され、CI では `portal-coverage-<commit SHA>` アーティファクトから取得できます。この結果だけでは G6-1 の他レイヤーの基準を満たしたことにはなりません。
@@ -350,7 +367,7 @@ Lean 4 の PII オラクルは Rust で480件すべてを検証し、そのう�
 
 - **Wasm プラグインによるスコアリング拡張**:
   - [`crates/wasm-plugin-host`](./crates/wasm-plugin-host/src/lib.rs) は、[`contracts/plugin-abi.wit`](./contracts/plugin-abi.wit) の採点・コンプライアンス関数を呼び出す独立した Wasmtime ホストです。信頼済みメタデータの SHA-256 と一致する自己完結型コンポーネントのみ受け付けます。WASI を含むホストインポートは許可しません。呼び出しごとに燃料 500,000、線形メモリ 16 MiB、入出力サイズに上限を適用し、採点補正を `[-0.15, +0.15]` に制限します。Rust 1.95 以上で `cargo test --locked -p staff-matching-wasm-plugin-host` を実行できます。
-  - コンポーネントのコンパイルは採点処理から分離しています。本番 BFF には接続しておらず、テナントによる登録・実行、5 ms 以下の保証、G3-3 のファジング基準は未検証です。
+  - コンポーネントのコンパイルは採点処理から分離しています。本番 BFF には接続しておらず、テナントによる登録・実行、5 ms 以下の保証、G3-3 全体の合格は未検証です。
   - BFF の [`crates/wasm-plugins`](./crates/wasm-plugins/src/lib.rs) は引き続き組み込みモジュールのデモ専用です。資格欄によるデモ加点は、資格、講習履歴、通勤・夜勤適性を検証したことを示しません。
   - `POST /api/v1/plugins/simulate` の `raw_delta_bp` は結果がない場合（未登録または実行中断）に `null` です。実際の `0 bp` 出力や、実行中断時に適用される `0 bp` の補正とは区別します。
 - **Headless API によるフロントエンドの差し替え**:

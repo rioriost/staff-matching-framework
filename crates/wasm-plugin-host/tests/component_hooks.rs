@@ -1,35 +1,9 @@
 use sha2::{Digest, Sha256};
-use staff_matching_wasm_plugin_host::{CandidateContext, JobOrderContext, PluginError, PluginHost};
+use staff_matching_wasm_plugin_host::{PluginError, PluginHost};
 use wasmtime::Trap;
 
-const FIXTURE: &str = include_str!("fixtures/tenant-extension.wat");
-
-fn fixture_binary(source: &str) -> (Vec<u8>, [u8; 32]) {
-    let binary = wat::parse_str(source).expect("valid fixture WAT");
-    let digest = Sha256::digest(&binary).into();
-    (binary, digest)
-}
-
-fn contexts() -> (CandidateContext, JobOrderContext) {
-    (
-        CandidateContext {
-            staff_id: "staff-fixture".into(),
-            skill_score: 0.75,
-            commute_minutes: 22,
-            hourly_wage_expectation: 1600,
-            certifications: vec!["first-aid".into(), "training".into()],
-            shift_preference_match: 0.5,
-        },
-        JobOrderContext {
-            job_id: "job-fixture".into(),
-            category_code: "warehouse".into(),
-            offered_hourly_wage: 1800,
-            required_certifications: vec!["license".into()],
-            hazard_level: 2,
-            night_shift_required: true,
-        },
-    )
-}
+mod support;
+use support::{contexts, fixture_binary, FIXTURE};
 
 #[test]
 fn calls_real_component_hooks_and_lifts_results() {
@@ -84,17 +58,10 @@ fn rejects_even_an_unused_declared_import() {
 
 #[test]
 fn finite_scoring_loop_runs_out_of_fuel() {
-    let source = FIXTURE.replace(
-        ";; extra score work",
-        "(local $remaining i32)
-        (local.set $remaining (i32.const 1000000))
-        (loop $consume
-          (local.set $remaining (i32.sub (local.get $remaining) (i32.const 1)))
-          (br_if $consume (local.get $remaining)))",
-    );
-    let (binary, digest) = fixture_binary(&source);
+    let (binary, digest) = fixture_binary(FIXTURE);
     let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
-    let (candidate, job) = contexts();
+    let (mut candidate, job) = contexts();
+    candidate.commute_minutes = u32::MAX;
 
     let error = plugin
         .score(&candidate, &job)
@@ -158,6 +125,12 @@ fn requires_the_pinned_artifact_and_both_hooks() {
     assert!(matches!(
         host.load(&[], [0; 32]),
         Err(PluginError::ArtifactSize)
+    ));
+
+    let text = FIXTURE.as_bytes();
+    assert!(matches!(
+        host.load(text, Sha256::digest(text).into()),
+        Err(PluginError::InvalidComponent(_))
     ));
 
     let (binary, digest) = fixture_binary("(component)");

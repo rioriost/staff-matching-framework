@@ -12,4 +12,5 @@ sha2.workspace = true
 wasmtime = { version = "48.0.12", default-features = false, features = ["component-model", "cranelift", "runtime"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 wat = "1"

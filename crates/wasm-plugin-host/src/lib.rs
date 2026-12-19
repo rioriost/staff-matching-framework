@@ -92,7 +92,7 @@ impl PluginHost {
         }
 
         let component =
-            Component::new(&self.engine, bytes).map_err(PluginError::InvalidComponent)?;
+            Component::from_binary(&self.engine, bytes).map_err(PluginError::InvalidComponent)?;
         if component
             .component_type()
             .imports(&self.engine)
