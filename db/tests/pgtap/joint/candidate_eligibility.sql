@@ -84,6 +84,7 @@ GRANT SELECT ON candidate_cases TO staffmatch_pgtap_candidate;
 SET LOCAL ROLE staffmatch_pgtap_candidate;
 SET LOCAL app.current_tenant_id = :'tenant';
 SET LOCAL app.placement_generation = '1';
+SET LOCAL app.current_stamp_id = 'shared';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 SELECT ok(current_user = 'staffmatch_pgtap_candidate'

@@ -244,4 +244,63 @@ theorem failed_handoff_does_not_reopen_source (closed : s.source = .committed)
 
 end CrossDatabase
 
+namespace Routing
+
+structure Authority where
+  stampId : String
+  dedicatedTenant : Option String
+
+structure ActiveTarget where
+  tenant : String
+  authority : String
+  generation : Nat
+
+def canonicalAuthorityId (stamp : String) : Bool :=
+  let chars := stamp.toList
+  chars.length == 36 && chars.enum.all (fun (index, char) =>
+    if index ∈ [8, 13, 18, 23] then char == '-' else "0123456789abcdef".contains char)
+
+def stampMatches (config : Option Authority) (active : List ActiveTarget)
+    (tenant stamp : String) (generation : Nat) : Bool :=
+  if stamp = "shared" then
+    ((config.bind (·.dedicatedTenant)).isNone) && active.isEmpty
+  else
+    match config with
+    | none => false
+    | some a =>
+      canonicalAuthorityId stamp && decide (a.dedicatedTenant = some tenant ∧ a.stampId = stamp) &&
+      active.any (fun p => decide (p.tenant = tenant ∧ p.authority = stamp ∧ p.generation = generation))
+
+/-- A dedicated target still uses its local RLS relation fence; its distinct
+    identity and tenant come from its database authority and active plan. -/
+def allows (placement : Option Placement) (config : Option Authority) (active : List ActiveTarget)
+    (tenant stamp : String) (generation : Nat) : Bool :=
+  admits placement generation && stampMatches config active tenant stamp generation
+
+theorem routed_generation_is_current (allowed : allows placement config active tenant stamp generation = true) :
+    placement = some ⟨generation, true⟩ ∧ 0 < generation := by
+  simp only [allows, Bool.and_eq_true] at allowed
+  exact (admitted_generation placement generation).mp allowed.1
+
+theorem routed_claim_matches_stamp (allowed : allows placement config active tenant stamp generation = true) :
+    stampMatches config active tenant stamp generation = true := by
+  simp only [allows, Bool.and_eq_true] at allowed
+  exact allowed.2
+
+theorem shared_routes_only_without_dedication_or_activation :
+    allows placement config active tenant "shared" generation = true ↔
+      admits placement generation = true ∧
+      config.bind (·.dedicatedTenant) = none ∧ active = [] := by
+  cases config <;> cases active <;> simp [allows, stampMatches]
+
+theorem dedicated_routes_require_bound_authority_and_target (dedicated : stamp ≠ "shared") :
+    allows placement config active tenant stamp generation = true ↔
+      admits placement generation = true ∧ canonicalAuthorityId stamp = true ∧
+      ∃ a, config = some a ∧ a.dedicatedTenant = some tenant ∧ a.stampId = stamp ∧
+        ∃ p ∈ active, p.tenant = tenant ∧ p.authority = stamp ∧ p.generation = generation := by
+  cases config <;>
+    simp [allows, stampMatches, dedicated, List.any_eq_true, and_assoc]
+
+end Routing
+
 end StaffMatchingSpec.StampGeneration

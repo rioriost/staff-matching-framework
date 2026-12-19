@@ -214,6 +214,7 @@ GRANT SELECT ON dispatch_oracle_cases TO staffmatch_pgtap_dispatch_oracle;
 SET LOCAL ROLE staffmatch_pgtap_dispatch_oracle;
 SET LOCAL app.current_tenant_id = :'tenant';
 SET LOCAL app.placement_generation = '1';
+SET LOCAL app.current_stamp_id = 'shared';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app."current_role" = 'Operator';
 

@@ -110,6 +110,12 @@ test("the Stamp cutover fixture and its generated trace cannot be omitted", () =
   assert.throws(() => validateCoverage(registry), /INV-STAMP-24: missing stamp-cutover database fixture/);
 });
 
+test("a single shared TLS fixture cannot substitute for TLS across a cutover", () => {
+  const registry = loadRegistry();
+  delete registry.proof_suites["stamp-routing"].cutover_tls;
+  assert.throws(() => validateCoverage(registry), /INV-STAMP-24: missing production TLS cutover evidence/);
+});
+
 test("an eligible but unmodeled behavior stays in the release denominator", () => {
   const registry = loadRegistry();
   const scope = loadScope();

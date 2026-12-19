@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 167,
+  "theorems_count": 171,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -285,7 +285,8 @@
       "lean_definitions": [
         "StampGeneration.admits", "StampGeneration.routes", "StampGeneration.holdersAdmitted", "StampGeneration.synchronized",
         "StampGeneration.CrossDatabase.sourceOpen", "StampGeneration.CrossDatabase.targetOpen",
-        "StampGeneration.CrossDatabase.advance", "StampGeneration.CrossDatabase.safe"
+        "StampGeneration.CrossDatabase.advance", "StampGeneration.CrossDatabase.safe",
+        "StampGeneration.Routing.canonicalAuthorityId", "StampGeneration.Routing.stampMatches", "StampGeneration.Routing.allows"
       ],
       "sub_theorems": [
         "StampGeneration.admitted_generation", "StampGeneration.legacy_only_initial",
@@ -297,17 +298,21 @@
         "StampGeneration.CrossDatabase.reachable_safe", "StampGeneration.CrossDatabase.fence_waits_for_holders",
         "StampGeneration.CrossDatabase.target_open_requires_committed_source",
         "StampGeneration.CrossDatabase.source_fence_irrevocable",
-        "StampGeneration.CrossDatabase.failed_handoff_does_not_reopen_source"
+        "StampGeneration.CrossDatabase.failed_handoff_does_not_reopen_source",
+        "StampGeneration.Routing.routed_generation_is_current", "StampGeneration.Routing.routed_claim_matches_stamp",
+        "StampGeneration.Routing.shared_routes_only_without_dedication_or_activation",
+        "StampGeneration.Routing.dedicated_routes_require_bound_authority_and_target"
       ],
-      "proof_suites": ["stamp-generation", "stamp-generation-sql", "stamp-cutover"],
+      "proof_suites": ["stamp-generation", "stamp-generation-sql", "stamp-cutover", "stamp-routing"],
       "requires_postgres": true,
       "requires_tls": true,
       "requires_database_fixture": "stamp-cutover",
-      "description": "A shared PostgreSQL authority accepts a positive matching signed generation and holds a row lock across the authorized transaction. A one-way logical handoff drains source readers and writers, rejects target activation before a committed authenticated fence and verified-copy attestation, and rejects stale generations after cutover. Dedicated production routing, data transport and replica promotion/PITR are not covered by this binding.",
+      "requires_cutover_tls": true,
+      "description": "A one-way logical handoff drains source readers and writers, rejects target activation before a committed authenticated fence and verified-copy attestation, and rejects stale generations after cutover. Production BFFs use server-configured TLS endpoints and bind the signed generation and Stamp identity to a transaction-local DB authority and restrictive RLS. Data transport, physical isolation and replica promotion/PITR are separate operational evidence.",
       "rust_target": "crates/api-bff/src/production.rs",
-      "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router"],
-      "db_target": "db/migrations/030_logical_stamp_cutover.sql",
-      "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql", "db/tests/stamp_cutover_cross_database.sql", "db/tests/stamp_cutover_post_restart.sql"],
+      "rust_tests": ["production::tests::lean4_shared_stamp_generation_matches_tls_router", "production::tests::lean4_dedicated_stamp_router_matches_cutover"],
+      "db_target": "db/migrations/031_bind_stamp_routing.sql",
+      "sql_tests": ["db/tests/pgtap/joint/stamp_generation_concurrency.sql", "db/tests/stamp_cutover_cross_database.sql", "db/tests/stamp_cutover_post_restart.sql", "db/tests/stamp_cutover_api_fixture.sql"],
       "ci_gates": ["G0", "G1"]
     },
     {
@@ -772,6 +777,13 @@
     "stamp-cutover": {
       "oracle": ["--stamp-cutover"],
       "database_fixture": "stamp-cutover"
+    },
+    "stamp-routing": {
+      "tls": true,
+      "cutover_tls": true,
+      "oracle": ["--stamp-routing"],
+      "oracle_env": "STAFFMATCH_STAMP_ROUTING_ORACLE_PATH",
+      "rust": {"staff-matching-api-bff": ["production::tests::lean4_dedicated_stamp_router_matches_cutover"]}
     },
     "production-auth": {
       "rust": {

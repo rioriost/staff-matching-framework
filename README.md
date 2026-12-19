@@ -161,7 +161,7 @@ cd staff-matching-framework
 
 採点は、デモの Rust と本番用 PostgreSQL で異なる特徴量・合成式をそれぞれ照合します。移行 026 は負の移動時間・乗換回数・徒歩時間を拒否し、通勤時間の合算を上限確認の前に桁あふれさせません。既存行が新しい制約を満たさない場合、元データを修正してから移行を再実行します。
 
-ローカルでは、通常 CI と同じ使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[TLS テストの現行スキーマ用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。`G6` はこのチェックを先に必須実行しますが、実環境の残りの証跡がそろうまでは合格しません。
+ローカルでは、通常 CI と同じ使い捨ての PostgreSQL 17 サーバーを用意し、メインのテスト DB に全移行・シードと pgTAP を適用します。`TEST_DATABASE_URL` に PostgreSQL URI（データベースはパスで指定）を設定し、[CI と同じ TLS 用接続先](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT`、Azure CLI と Bicep CLI（CI は 0.49.2）を用意して `./scripts/gates/verify-gate.sh G0-proof-coverage` を実行します。`STAFFMATCH_TEST_STAMP_RUNTIME_URL` は同サーバーの制限付き `staffmatch_runtime` ロールの TLS URI です。監査・Stamp 切替テストは同サーバーに別の使い捨て DB とロールを作成します。`G6` はこのチェックを先に必須実行しますが、実環境の証跡がそろうまでは合格しません。
 
 Publication Gate の状態モデルは、Java と [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) を用意して `./scripts/gates/verify-gate.sh G0-2` で検証します。`apalache-mc` が `PATH` にない場合は `APALACHE_MC` で指定できます。単一成果物・最大3リビジョン・12遷移までの検証で、判定を通過していない成果物の公開、旧リビジョンの誤公開、遷移不能な状態がないことを確認します。`pg_durable` の実行、障害復旧や並行処理を検証するものではありません。
 
@@ -269,7 +269,7 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番 BFF の接続ロールは、テナントの状態・配置・所属を参照するだけにします。`saas_control.tenants`、`tenant_placements`、`tenant_user_roles` の所有ロール所属や、テーブルまたは列への書き込み権限がある場合、準備確認と DB を使う API は接続を拒否します。配置の変更は管理用の別資格情報で行います。
 
-本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。Bearer トークンの主体とテナントは UUID で、署名済みの `stamp_id` が `shared` でなければデータベースに接続せず拒否します。さらに稼働中の共有 RLS テナントに有効な所属ロールが必要です。移行 028 と実行用ロールの再付与後、DB は署名付き v2 トークンの配置世代を照合し、共有配置の行ロックを参照トランザクションの終了まで保持します。従来の v1 トークンは世代 1 に固定され、配置変更後は再発行が必要です。専用 Stamp へのルーティング、テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
+本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。BFF は起動時に運用者が指定した TLS 接続先だけを使い、署名付きトークンから接続先を選びません。DB は、有効なテナント・所属ロールに加えて、署名済みの `stamp_id`（共有では `shared`、専用では移行先の正規 UUID）と配置世代を照合し、参照トランザクション終了までロックを保持します。専用 DB は有効化済みの対象テナントだけを受け付けます。従来の v1 トークンは世代 1 に固定され、配置変更後は再発行が必要です。テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
 
 デモの PII 開示ではテナント ID の完全一致が必要です。Deployment Stamp のスタッフは、スタッフに設定された Stamp ID が呼び出し元の Stamp ID と一致する場合に限り開示判定を続けます。Stamp ID が欠けている場合は既定値で補いません。
 
@@ -299,7 +299,7 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 `015` は入力の検証とノルムの計算を候補ペアごとではなく、求人・スタッフの有効な埋め込みごとに1度行います。コサイン類似度、順位付けの方式、適格性判定とタイムアウトは変更しません。最新の BFF の readiness は、新しいノルム計算関数の実行権限も確認します。
 
-`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では BFF の起動前に未適用マイグレーションを適用し、`db/grants/production_runtime.sql` を再実行してください。`028` は共有 DB 内の世代フェンス、`030` は 2 DB 間の一方向の論理切替を追加します。`030` は移行元のトランザクションが完了してから移行元を閉鎖し、コミット・永続化済みの受領証と信頼された検証者のデータ確認がそろうまで移行先も閉鎖します。Lean の遷移を隔離 PostgreSQL と照合しますが、完全なデータ移送・専用 Stamp の本番ルーティングは実装していないため、この項目はカバー率の分子に含めません。無停止切替、実クラスタの分離、レプリカ昇格・PITR は別に実証が必要です。
+`010` では、求人が派遣可と登録されていても、職業マスタで派遣禁止に分類されていれば割当候補に含めません。既存環境では BFF の起動前に `031` までの未適用マイグレーションを適用し、`db/grants/production_runtime.sql` を再実行してください。`028` は共有 DB 内の世代フェンス、`030` は一方向の論理切替、`031` は専用 Stamp の照合を追加します。切替では移行元のトランザクション完了を待ってから移行元を閉鎖し、永続化済みの受領証と信頼された検証者のデータ確認がそろうまで移行先も閉鎖します。専用 BFF の接続先と DB の専用テナントは運用者が構成します。この検証は完全なデータ移送、無停止切替、物理分離、レプリカ昇格・PITR を実証するものではありません。
 
 `011` では、契約日数と開始日・終了日を両端込みで数えた日数の双方が31日以上でない限り、職業マスタの例外指定か、スタッフの例外要件を確認した記録が必要です。日付が逆転しているなど無効な契約期間は例外があっても除外します。既存のスタッフ例外フラグだけでは許可しません。承認済みの根拠を確認して `day_dispatch_exception_eligible` と `day_dispatch_exception_verified` を両方 `true` として登録します。DB はその根拠自体を検証しません。確認用カラムがない旧スキーマでは、本番 BFF の readiness・求人とスタッフの参照・割当は `503` を返します。
 
@@ -361,7 +361,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには、通常 CI と同じ `db/tests/production_api_fixture.sql` を使って最新と 010 までの隔離 DB を用意します。[CI の TLS 統合テスト](.github/workflows/quality.yml) と同じ接続先変数（最新 DB の通常ロールと誤設定ロール6種、010 までの DB の通常ロール）と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成し、`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH` と `STAFFMATCH_STAMP_GENERATION_ORACLE_PATH` にそれぞれ生成した `runtime-membership.json` と `stamp-generation.json` を指定して `bash scripts/gates/rust-coverage.sh --with-tls` を実行します。DB 接続のタイムアウトを避けるため、TLS を含む場合はテストを直列に実行します。別系統の共有 RLS の Lean PII 照合は、`STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合だけこの計測に含めます。本番 DB は使用せず、この計測は SQL・UI・Lean や実環境の証跡とは別です。
+TLS 統合テストも計測するには `db/tests/production_api_fixture.sql` で最新と 010 までの隔離 DB を用意し、[CI の接続先変数](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成します。`bash scripts/gates/verify-database-fixture.sh stamp-cutover target/differential-oracles/stamp-cutover.json --with-tls` で作成した移行元・移行先の制限付き接続先を `STAFFMATCH_TEST_STAMP_SOURCE_URL` と `STAFFMATCH_TEST_STAMP_TARGET_URL` に設定します。`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH`、`STAFFMATCH_STAMP_GENERATION_ORACLE_PATH`、`STAFFMATCH_STAMP_ROUTING_ORACLE_PATH` に対応する JSON を指定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。共有 RLS の PII 照合は `STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合のみ含まれます。この計測に本番 DB は使用しません。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と `jq` を用意して判定します。
 

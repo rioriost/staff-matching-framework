@@ -19,6 +19,7 @@ BEGIN
     receipt := saas_control.export_stamp_fence_receipt(transfer);
     SET LOCAL ROLE staffmatch_cutover_data_fixture;
     PERFORM set_config('app.current_tenant_id', tenant::text, true);
+    PERFORM set_config('app.current_stamp_id', 'shared', true);
     PERFORM set_config('app.placement_generation', '1', true);
     IF EXISTS (SELECT FROM matching_core.job_orders WHERE tenant_id = tenant) THEN
         RAISE EXCEPTION 'Source reopened at the old generation after restart';
@@ -33,6 +34,7 @@ BEGIN
     PERFORM dblink_exec('durable_target', 'SET ROLE staffmatch_cutover_data_fixture');
     PERFORM dblink_exec('durable_target', format('SET app.current_tenant_id = %L', tenant));
     PERFORM dblink_exec('durable_target', 'SET app.placement_generation = ''3''');
+    PERFORM dblink_exec('durable_target', 'SET app.current_stamp_id = ''fcd00000-0000-0000-0000-000000000002''');
     SELECT value INTO STRICT title FROM dblink('durable_target',
         'SELECT title FROM matching_core.job_orders WHERE order_id = ''cccccccc-0001-0001-0001-000000000001'''
     ) AS result(value text);

@@ -74,7 +74,9 @@ fn authorize(
     let claims = state
         .authenticate(headers, tenant)
         .map_err(IntoResponse::into_response)?;
-    if claims.stamp_id != "shared" {
+    if claims.stamp_id != "shared"
+        && !matches!(Uuid::parse_str(&claims.stamp_id), Ok(id) if id.to_string() == claims.stamp_id)
+    {
         return Err(forbidden());
     }
     if claims.role == AppRole::FabricAnalyticsReader {
@@ -117,20 +119,26 @@ async fn tenant_transaction<'a>(
                 set_config('app.user_id', $2, true), \
                 set_config('app.current_role', $3, true), \
                 set_config('app.placement_generation', $4::bigint::text, true), \
+                set_config('app.current_stamp_id', $5, true), \
                 set_config('statement_timeout', '5000', true)",
         &[
             &principal.claims.tenant_id,
             &principal.claims.principal_id,
             &principal.claims.role.to_lean_str(),
             &principal.generation,
+            &principal.claims.stamp_id,
         ],
     )
     .await
     .map_err(unavailable)?;
     let locked: bool = tx
         .query_one(
-            "SELECT saas_control.lock_shared_placement($1, $2)",
-            &[&principal.tenant, &principal.generation],
+            "SELECT saas_control.lock_routed_placement($1, $2, $3)",
+            &[
+                &principal.tenant,
+                &principal.generation,
+                &principal.claims.stamp_id,
+            ],
         )
         .await
         .map_err(unavailable)?
@@ -610,6 +618,88 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the generated routing oracle and both disposable TLS cutover databases"]
+    async fn lean4_dedicated_stamp_router_matches_cutover() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            database: String,
+            tenant: String,
+            stamp: String,
+            generation: i64,
+            allowed: bool,
+        }
+
+        let oracle = std::env::var_os("STAFFMATCH_STAMP_ROUTING_ORACLE_PATH")
+            .expect("set STAFFMATCH_STAMP_ROUTING_ORACLE_PATH");
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+        let connect = |variable: &str| {
+            let url = std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}"));
+            let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+            build_app(AppState::new_production(repo, SECRET).unwrap())
+        };
+        let source = connect("STAFFMATCH_TEST_STAMP_SOURCE_URL");
+        let target = connect("STAFFMATCH_TEST_STAMP_TARGET_URL");
+        let mut seen = std::collections::HashSet::new();
+        let mut admitted = 0;
+        for case in cases {
+            assert!(seen.insert((
+                case.database.clone(),
+                case.tenant.clone(),
+                case.stamp.clone(),
+                case.generation,
+            )));
+            let app = match case.database.as_str() {
+                "source" => &source,
+                "target" => &target,
+                other => panic!("unexpected oracle database: {other}"),
+            };
+            let tenant = match case.tenant.as_str() {
+                "primary" => TENANT,
+                "other" => "fcd20000-0000-0000-0000-000000000003",
+                other => panic!("unexpected oracle tenant: {other}"),
+            };
+            let token = crate::auth::issue_signed_placement_token(
+                SECRET,
+                ACTOR,
+                tenant,
+                &case.stamp,
+                AppRole::Operator,
+                u64::MAX,
+                case.generation,
+            )
+            .unwrap();
+            let request = Request::get(format!(
+                "/api/v1/jobs/cccccccc-0001-0001-0001-000000000001?tenant_id={tenant}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+            let expected = if case.allowed {
+                admitted += 1;
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            let body = error_response(app, request, expected).await;
+            if case.allowed {
+                assert_eq!(body["job"]["tenant_id"], tenant, "{case:?}");
+                let title = if case.tenant == "primary" {
+                    assert_eq!(case.database, "target");
+                    "Stamp fixture target active"
+                } else {
+                    assert_eq!(case.database, "source");
+                    "Synthetic neighbor"
+                };
+                assert_eq!(body["job"]["title"], title, "{case:?}");
+            } else {
+                assert_eq!(body["error"], "TENANT_MEMBERSHIP_REQUIRED", "{case:?}");
+            }
+        }
+        assert_eq!(seen.len(), 13);
+        assert_eq!(admitted, 2);
+    }
+
+    #[tokio::test]
     async fn staff_directory_distinguishes_role_denial_from_database_failure() {
         let app = app_without_database();
         for (role, expected, code) in [
@@ -639,7 +729,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_shared_signed_stamp_is_rejected_before_database_setup() {
+    async fn noncanonical_signed_stamp_is_rejected_before_database_setup() {
         let app = app_without_database();
         let dedicated_stamp_token = issue_signed_principal_token(
             SECRET,

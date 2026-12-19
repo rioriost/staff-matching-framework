@@ -70,6 +70,7 @@ BEGIN
     SELECT pid INTO STRICT cutover_pid FROM dblink('stamp_cutover', 'SELECT pg_backend_pid()') AS r(pid integer);
     PERFORM dblink_exec('stamp_data', 'SET ROLE staffmatch_stamp_write_fixture');
     PERFORM dblink_exec('stamp_data', format('SET app.current_tenant_id = %L', tenant));
+    PERFORM dblink_exec('stamp_data', 'SET app.current_stamp_id = ''shared''');
 
     -- The SQL policy itself enforces the generation; no BFF/helper call precedes the read.
     SELECT n INTO STRICT count_rows FROM dblink('stamp_data', job_read) AS r(n bigint);
@@ -189,6 +190,7 @@ $$;
 SELECT pass('Replacement cannot revive a deleted generation or lower a current one');
 SET LOCAL ROLE staffmatch_stamp_write_fixture;
 SET LOCAL app.current_tenant_id = 'fc000000-0000-0000-0000-000000000001';
+SET LOCAL app.current_stamp_id = 'shared';
 DO $$
 DECLARE
     affected bigint;

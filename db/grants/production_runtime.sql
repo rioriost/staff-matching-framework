@@ -9,8 +9,8 @@
 \else
 DO $$
 BEGIN
-    IF to_regprocedure('saas_control.lock_shared_placement(uuid,bigint)') IS NULL THEN
-        RAISE EXCEPTION 'Apply migration 028 in this database before granting production runtime access';
+    IF to_regprocedure('saas_control.lock_routed_placement(uuid,bigint,text)') IS NULL THEN
+        RAISE EXCEPTION 'Apply migration 031 in this database before granting production runtime access';
     END IF;
 END;
 $$;

@@ -34,6 +34,42 @@ private def cutoverScenarios : List (String × List CrossDatabase.Event) :=
    ("restarted", [.beginFence, .commitFence, .exportReceipt, .verifyCopy,
       .beginActivation, .commitActivation, .restartFromDurable])]
 
+private def sourceId := "fcd00000-0000-0000-0000-000000000001"
+private def targetId := "fcd00000-0000-0000-0000-000000000002"
+private def routedTenant := "11111111-1111-1111-1111-111111111111"
+private def neighborTenant := "fcd20000-0000-0000-0000-000000000003"
+
+private def routeCases (state : CrossDatabase.State) (includeEmptyStamp : Bool) : List Json :=
+  let sourceOpen := CrossDatabase.sourceOpen state
+  let targetOpen := CrossDatabase.targetOpen state
+  let requests : List (Bool × String × String × Nat) :=
+    [(true, routedTenant, "shared", 1), (true, routedTenant, "shared", 3),
+     (true, routedTenant, sourceId, 1), (true, neighborTenant, "shared", 1),
+     (false, routedTenant, targetId, 3), (false, routedTenant, "shared", 3),
+     (false, routedTenant, sourceId, 3),
+     (false, routedTenant, "FCD00000-0000-0000-0000-000000000002", 3),
+     (false, routedTenant, "", 3), (false, routedTenant, targetId, 1),
+     (false, routedTenant, targetId, 2), (false, routedTenant, targetId, 4),
+     (false, neighborTenant, "shared", 1), (false, neighborTenant, targetId, 1)]
+  (requests.filter fun (_, _, stamp, _) => includeEmptyStamp || !stamp.isEmpty).map fun (source, tenant, stamp, generation) =>
+    let endpoint := if source then "source" else "target"
+    let config : Routing.Authority := if source then ⟨sourceId, none⟩ else ⟨targetId, some routedTenant⟩
+    let active : List Routing.ActiveTarget := if !source && targetOpen then [⟨routedTenant, targetId, 3⟩] else []
+    let placement : Placement :=
+      if tenant = neighborTenant then ⟨1, true⟩
+      else if source then (if sourceOpen then ⟨1, true⟩ else ⟨3, false⟩)
+      else if targetOpen then ⟨3, true⟩ else ⟨2, false⟩
+    Json.mkObj [("database", toJson endpoint), ("tenant", toJson (if tenant = routedTenant then "primary" else "other")),
+      ("stamp", toJson stamp),
+      ("generation", toJson generation), ("allowed", toJson (Routing.allows (some placement) (some config) active tenant stamp generation))]
+
+def mainRouting : IO Unit := do
+  let some (_, events) := cutoverScenarios.find? fun (name, _) => name = "target_committed" |
+    throw (IO.userError "Missing terminal routing checkpoint")
+  let some terminal := events.foldlM CrossDatabase.advance {} |
+    throw (IO.userError "Invalid terminal routing checkpoint")
+  IO.println (toJson (routeCases terminal false)).compress
+
 def mainCutover : IO Unit := do
   let mut cases := []
   for (name, events) in cutoverScenarios do
@@ -41,7 +77,8 @@ def mainCutover : IO Unit := do
       throw (IO.userError s!"Invalid cutover oracle trace: {name}")
     cases := cases ++ [Json.mkObj [
       ("case", toJson name), ("source_open", toJson (CrossDatabase.sourceOpen state)),
-      ("target_open", toJson (CrossDatabase.targetOpen state))]]
+      ("target_open", toJson (CrossDatabase.targetOpen state)),
+      ("route_cases", toJson (routeCases state true))]]
   IO.println (toJson cases).compress
 
 end StampGenerationOracle

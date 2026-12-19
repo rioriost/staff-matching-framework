@@ -15,7 +15,8 @@ DO $$ BEGIN RAISE EXCEPTION 'STAMP_TARGET_DATABASE_URL is required'; END $$;
 
 CREATE EXTENSION IF NOT EXISTS dblink;
 CREATE TEMP TABLE stamp_checkpoints AS
-SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb) AS o("case" text, source_open boolean, target_open boolean);
+SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb)
+AS o("case" text, source_open boolean, target_open boolean, route_cases jsonb);
 
 CREATE FUNCTION pg_temp.reject_stamp(
     link text, command text, expected_state text DEFAULT '55000', query boolean DEFAULT true
@@ -72,7 +73,9 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION pg_temp.configure_stamp_link(link text, role_name text, generation bigint DEFAULT NULL)
+CREATE FUNCTION pg_temp.configure_stamp_link(
+    link text, role_name text, generation bigint DEFAULT NULL, stamp text DEFAULT 'shared'
+)
 RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM dblink_exec(link, format('SET ROLE %I', role_name));
@@ -80,6 +83,51 @@ BEGIN
     IF generation IS NOT NULL THEN
         PERFORM dblink_exec(link, 'SET app.current_tenant_id = ''11111111-1111-1111-1111-111111111111''');
         PERFORM dblink_exec(link, format('SET app.placement_generation = %L', generation));
+        PERFORM dblink_exec(link, format('SET app.current_stamp_id = %L', stamp));
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION pg_temp.check_stamp_routes(scenario text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    vector record;
+    link text;
+    tenant uuid;
+    routed boolean;
+    visible boolean;
+    checked integer := 0;
+BEGIN
+    FOR vector IN
+        SELECT v.* FROM stamp_checkpoints
+        CROSS JOIN LATERAL jsonb_to_recordset(route_cases)
+            AS v("database" text, tenant text, stamp text, generation bigint, allowed boolean)
+        WHERE "case" = scenario
+    LOOP
+        link := CASE vector."database" WHEN 'source' THEN 'route_source' WHEN 'target' THEN 'route_target' END;
+        tenant := CASE vector.tenant
+            WHEN 'primary' THEN '11111111-1111-1111-1111-111111111111'
+            WHEN 'other' THEN 'fcd20000-0000-0000-0000-000000000003'
+        END;
+        IF link IS NULL OR tenant IS NULL OR vector.stamp IS NULL OR vector.allowed IS NULL THEN
+            RAISE EXCEPTION 'Invalid routing vector: %', vector;
+        END IF;
+        PERFORM dblink_exec(link, format('SET app.current_tenant_id = %L', tenant));
+        PERFORM dblink_exec(link, format('SET app.placement_generation = %L', vector.generation));
+        PERFORM dblink_exec(link, format('SET app.current_stamp_id = %L', vector.stamp));
+        SELECT allowed INTO STRICT routed FROM dblink(link, format(
+            'SELECT saas_control.lock_routed_placement(%L,%L,%L)', tenant, vector.generation, vector.stamp
+        )) AS result(allowed boolean);
+        SELECT allowed INTO STRICT visible FROM dblink(link, format(
+            'SELECT EXISTS (SELECT FROM matching_core.job_orders WHERE tenant_id = %L)', tenant
+        )) AS result(allowed boolean);
+        IF routed IS DISTINCT FROM vector.allowed OR visible IS DISTINCT FROM vector.allowed THEN
+            RAISE EXCEPTION 'Routed lock/RLS diverges for % / %: %/%', scenario, vector, routed, visible;
+        END IF;
+        checked := checked + 1;
+    END LOOP;
+    IF checked <> 14 THEN
+        RAISE EXCEPTION 'Expected 14 route cases for %, found %', scenario, checked;
     END IF;
 END;
 $$;
@@ -93,6 +141,7 @@ DECLARE
     unrelated_transfer CONSTANT uuid := 'fcd10000-0000-0000-0000-000000000002';
     tenant CONSTANT uuid := '11111111-1111-1111-1111-111111111111';
     other_tenant CONSTANT uuid := '22222222-2222-2222-2222-222222222222';
+    neighbor CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000003';
     sample_order CONSTANT uuid := 'cccccccc-0001-0001-0001-000000000001';
     fixture_key CONSTANT bytea := sha256(convert_to('local disposable fixture only', 'UTF8'));
     request_seal CONSTANT text := format('SELECT saas_control.seal_stamp_source(%L)::text', transfer);
@@ -110,6 +159,7 @@ DECLARE
     target_generation bigint;
     link text;
     setup_link text;
+    visible boolean;
 BEGIN
     PERFORM dblink_connect('source_owner', source_dsn);
     PERFORM dblink_connect('target_owner', target_dsn);
@@ -130,6 +180,24 @@ BEGIN
             'GRANT USAGE ON SCHEMA saas_control, matching_core TO staffmatch_cutover_data_fixture');
         PERFORM dblink_exec(setup_link,
             'GRANT SELECT, UPDATE (title) ON matching_core.job_orders TO staffmatch_cutover_data_fixture');
+        PERFORM dblink_exec(setup_link, format($neighbor$
+            INSERT INTO saas_control.tenants (tenant_id, tenant_slug, company_legal_name, dispatch_license_no,
+                license_valid_until, plan_tier, status)
+            VALUES (%1$L, 'stamp-neighbor-fixture', 'Routing fixture', 'Fixture',
+                DATE '2099-01-01', 'standard', 'active');
+            INSERT INTO saas_control.tenant_placements (tenant_id, isolation_mode, horizondb_writer_host,
+                horizondb_reader_host, horizondb_database_name, blob_account_url, blob_container_prefix,
+                servicebus_namespace, keyvault_key_uri, entra_uami_client_id)
+            SELECT %1$L, 'shared_rls', horizondb_writer_host, horizondb_reader_host, horizondb_database_name,
+                blob_account_url, 'neighbor-fixture', servicebus_namespace, keyvault_key_uri, %1$L
+            FROM saas_control.tenant_placements WHERE tenant_id = %2$L;
+            INSERT INTO matching_core.job_orders (tenant_id, order_id, branch_id, client_id, org_unit_id, job_code,
+                title, work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate,
+                start_date, end_date, contract_days)
+            SELECT %1$L, order_id, branch_id, client_id, org_unit_id, 'ROUTING-NEIGHBOR', 'Synthetic neighbor',
+                work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days
+            FROM matching_core.job_orders WHERE tenant_id = %2$L AND order_id = %3$L
+        $neighbor$, neighbor, tenant, sample_order));
     END LOOP;
     PERFORM dblink_exec('source_owner', 'GRANT EXECUTE ON FUNCTION saas_control.seal_stamp_source(uuid),
         saas_control.export_stamp_fence_receipt(uuid) TO staffmatch_cutover_orchestrator_fixture');
@@ -137,7 +205,8 @@ BEGIN
         TO staffmatch_cutover_orchestrator_fixture');
 
     PERFORM dblink_exec('source_owner', format('INSERT INTO saas_control.stamp_cutover_authority (authority_id) VALUES (%L)', source_id));
-    PERFORM dblink_exec('target_owner', format('INSERT INTO saas_control.stamp_cutover_authority (authority_id) VALUES (%L)', target_id));
+    PERFORM dblink_exec('target_owner', format(
+        'INSERT INTO saas_control.stamp_cutover_authority (authority_id, dedicated_tenant_id) VALUES (%L,%L)', target_id, tenant));
     PERFORM dblink_exec('target_owner', format(
         'UPDATE saas_control.tenant_placements SET isolation_mode = ''deployment_stamp'' WHERE tenant_id = %L', tenant));
     FOREACH setup_link IN ARRAY ARRAY['source_owner', 'target_owner'] LOOP
@@ -154,15 +223,30 @@ BEGIN
     PERFORM dblink_connect('old_client', source_dsn);
     PERFORM dblink_connect('old_writer', source_dsn);
     PERFORM dblink_connect('new_client', target_dsn);
+    PERFORM dblink_connect('route_source', source_dsn);
+    PERFORM dblink_connect('route_target', target_dsn);
     PERFORM dblink_connect('sealer', source_dsn);
     PERFORM dblink_connect('activator', target_dsn);
     PERFORM pg_temp.configure_stamp_link('old_client', 'staffmatch_cutover_data_fixture', 1);
     PERFORM pg_temp.configure_stamp_link('old_writer', 'staffmatch_cutover_data_fixture', 1);
-    PERFORM pg_temp.configure_stamp_link('new_client', 'staffmatch_cutover_data_fixture', 3);
+    PERFORM pg_temp.configure_stamp_link('new_client', 'staffmatch_cutover_data_fixture', 3, target_id::text);
+    PERFORM pg_temp.configure_stamp_link('route_source', 'staffmatch_cutover_data_fixture');
+    PERFORM pg_temp.configure_stamp_link('route_target', 'staffmatch_cutover_data_fixture');
     PERFORM pg_temp.configure_stamp_link('sealer', 'staffmatch_cutover_orchestrator_fixture');
     PERFORM pg_temp.configure_stamp_link('activator', 'staffmatch_cutover_orchestrator_fixture');
 
     PERFORM pg_temp.check_stamp_access('staged');
+    PERFORM pg_temp.check_stamp_routes('staged');
+    PERFORM pg_temp.reject_stamp('new_client',
+        format('SELECT saas_control.lock_shared_placement(%L,3)', tenant), '42501');
+    PERFORM pg_temp.reject_stamp('new_client',
+        'SELECT dedicated_tenant_id FROM saas_control.stamp_cutover_authority', '42501');
+    PERFORM pg_temp.reject_stamp('new_client',
+        'UPDATE saas_control.stamp_cutover_authority SET dedicated_tenant_id = NULL', '42501', false);
+    PERFORM pg_temp.reject_stamp('new_client',
+        'DELETE FROM saas_control.stamp_cutover_plans', '42501', false);
+    PERFORM pg_temp.reject_stamp('new_client',
+        'SELECT singleton FROM saas_control.stamp_routing_guard', '42501');
     PERFORM pg_temp.reject_stamp('sealer', export_receipt);
     PERFORM pg_temp.reject_stamp('activator', format(
         'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, fake_receipt, fake_receipt));
@@ -184,6 +268,7 @@ BEGIN
     PERFORM pg_temp.reject_stamp('source_owner', export_receipt);
     PERFORM dblink_exec('sealer', 'ROLLBACK');
     PERFORM pg_temp.check_stamp_access('source_aborted');
+    PERFORM pg_temp.check_stamp_routes('source_aborted');
 
     SELECT pid INTO STRICT read_pid FROM dblink('old_client', 'SELECT pg_backend_pid()') AS r(pid integer);
     SELECT pid INTO STRICT write_pid FROM dblink('old_writer', 'SELECT pg_backend_pid()') AS r(pid integer);
@@ -210,6 +295,7 @@ BEGIN
     PERFORM dblink_exec('sealer', 'SET LOCAL synchronous_commit = off');
     PERFORM dblink_exec('sealer', 'COMMIT');
     PERFORM pg_temp.check_stamp_access('source_committed');
+    PERFORM pg_temp.check_stamp_routes('source_committed');
 
     -- Reconnect the orchestrator after losing the seal acknowledgment; the
     -- durable source can only re-export the same proof, never resume access.
@@ -232,6 +318,7 @@ BEGIN
         'DELETE FROM saas_control.stamp_cutover_plans WHERE transfer_id = %L', transfer), '55000', false);
     PERFORM dblink_exec('old_client', 'SET app.placement_generation = ''3''');
     PERFORM pg_temp.check_stamp_access('awaiting_verification');
+    PERFORM pg_temp.check_stamp_routes('awaiting_verification');
     IF dblink_exec('old_writer', format(
         'UPDATE matching_core.job_orders SET title = ''Stale'' WHERE order_id = %L', sample_order
     )) <> 'UPDATE 0' THEN
@@ -266,6 +353,7 @@ BEGIN
     PERFORM pg_temp.reject_stamp('activator', format(
         'SELECT saas_control.activate_stamp_target(%L,%L,%L)', transfer, source_receipt, fake_receipt));
     PERFORM pg_temp.check_stamp_access('verified');
+    PERFORM pg_temp.check_stamp_routes('verified');
 
     PERFORM dblink_exec('activator', 'BEGIN');
     PERFORM FROM dblink('activator', activate) AS r(generation bigint);
@@ -273,11 +361,13 @@ BEGIN
     -- activation rolls back without undoing the source's committed fence.
     PERFORM dblink_disconnect('activator');
     PERFORM pg_temp.check_stamp_access('target_aborted');
+    PERFORM pg_temp.check_stamp_routes('target_aborted');
     PERFORM dblink_connect('activator', target_dsn);
     PERFORM pg_temp.configure_stamp_link('activator', 'staffmatch_cutover_orchestrator_fixture');
     SELECT generation INTO STRICT target_generation FROM dblink('activator', activate) AS r(generation bigint);
     IF target_generation <> 3 THEN RAISE EXCEPTION 'Wrong generation was activated'; END IF;
     PERFORM pg_temp.check_stamp_access('target_committed');
+    PERFORM pg_temp.check_stamp_routes('target_committed');
 
     PERFORM dblink_disconnect('activator');
     PERFORM dblink_connect('activator', target_dsn);
@@ -285,6 +375,7 @@ BEGIN
     SELECT generation INTO STRICT target_generation FROM dblink('activator', activate) AS r(generation bigint);
     IF target_generation <> 3 THEN RAISE EXCEPTION 'Replay changed the activated generation'; END IF;
     PERFORM pg_temp.check_stamp_access('restarted');
+    PERFORM pg_temp.check_stamp_routes('restarted');
     PERFORM dblink_exec('new_client', 'SET app.placement_generation = ''1''');
     IF dblink_exec('new_client', format(
         'UPDATE matching_core.job_orders SET title = ''Stale'' WHERE order_id = %L', sample_order
@@ -292,12 +383,46 @@ BEGIN
         RAISE EXCEPTION 'Target admitted an old-generation write';
     END IF;
     PERFORM dblink_exec('new_client', 'SET app.placement_generation = ''3''');
+    PERFORM dblink_exec('new_client', 'SET app.current_stamp_id = ''shared''');
+    IF dblink_exec('new_client', format(
+        'UPDATE matching_core.job_orders SET title = ''Wrong Stamp'' WHERE order_id = %L', sample_order
+    )) <> 'UPDATE 0' THEN
+        RAISE EXCEPTION 'Target admitted a shared write at the dedicated generation';
+    END IF;
+    PERFORM dblink_exec('new_client', format('SET app.current_stamp_id = %L', target_id));
     IF dblink_exec('new_client', format(
         'UPDATE matching_core.job_orders SET title = ''Stamp fixture target active'' WHERE order_id = %L', sample_order
     )) <> 'UPDATE 1' THEN
         RAISE EXCEPTION 'Target did not admit the new-generation write';
     END IF;
-    FOREACH link IN ARRAY ARRAY['source_owner', 'target_owner', 'old_client', 'old_writer', 'new_client', 'sealer', 'activator'] LOOP
+
+    -- Even if an operator unsets the target binding, an active dedicated plan
+    -- must never make this database serve shared traffic for another tenant.
+    PERFORM dblink_exec('target_owner', 'BEGIN');
+    PERFORM dblink_exec('target_owner', 'UPDATE saas_control.stamp_cutover_authority SET dedicated_tenant_id = NULL');
+    PERFORM dblink_exec('target_owner', 'SET LOCAL ROLE staffmatch_cutover_data_fixture');
+    PERFORM dblink_exec('target_owner', format('SET LOCAL app.current_tenant_id = %L', neighbor));
+    PERFORM dblink_exec('target_owner', 'SET LOCAL app.placement_generation = ''1''');
+    PERFORM dblink_exec('target_owner', 'SET LOCAL app.current_stamp_id = ''shared''');
+    SELECT allowed INTO STRICT visible FROM dblink('target_owner',
+        format('SELECT saas_control.lock_routed_placement(%L,1,''shared'') OR EXISTS (SELECT FROM matching_core.job_orders)', neighbor)
+    ) AS result(allowed boolean);
+    IF visible THEN RAISE EXCEPTION 'Misconfigured active target served shared tenant data'; END IF;
+    PERFORM dblink_exec('target_owner', 'ROLLBACK');
+
+    -- A stale RR snapshot cannot ignore an authority change, even on a
+    -- completely different placement than the tenant bound by the edit.
+    PERFORM dblink_exec('route_source', 'BEGIN ISOLATION LEVEL REPEATABLE READ');
+    PERFORM FROM dblink('route_source', 'SELECT pg_current_snapshot()::text') AS r(snapshot text);
+    PERFORM dblink_exec('source_owner', format(
+        'UPDATE saas_control.stamp_cutover_authority SET dedicated_tenant_id = %L', tenant));
+    PERFORM pg_temp.reject_stamp('route_source', format(
+        'SELECT saas_control.lock_routed_placement(%L,1,''shared'')', neighbor), '40001');
+    PERFORM dblink_exec('route_source', 'ROLLBACK');
+    PERFORM dblink_exec('source_owner', 'UPDATE saas_control.stamp_cutover_authority SET dedicated_tenant_id = NULL');
+
+    FOREACH link IN ARRAY ARRAY['source_owner', 'target_owner', 'old_client', 'old_writer', 'new_client',
+        'route_source', 'route_target', 'sealer', 'activator'] LOOP
         PERFORM dblink_disconnect(link);
     END LOOP;
 END;

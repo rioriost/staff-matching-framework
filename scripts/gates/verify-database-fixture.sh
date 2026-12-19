@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 dsn="${TEST_DATABASE_URL:?Set TEST_DATABASE_URL to the disposable PostgreSQL fixture URI}"
+stamp_source=staffmatch_ci_stamp_source
+stamp_target=staffmatch_ci_stamp_target
 
 fixture_dsn() {
   node -e '
@@ -35,24 +37,36 @@ audit_cutover() {
 }
 
 stamp_cutover() {
-  local source=staffmatch_ci_stamp_source target=staffmatch_ci_stamp_target endpoint file
+  local endpoint file
   export STAMP_CUTOVER_ORACLE_PATH="${1:?Pass the generated Stamp cutover oracle}"
   export STAMP_SOURCE_DATABASE_URL STAMP_TARGET_DATABASE_URL
-  STAMP_SOURCE_DATABASE_URL="$(fixture_dsn "$source")"
-  STAMP_TARGET_DATABASE_URL="$(fixture_dsn "$target")"
-  psql -Xq "$dsn" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $source" -c "CREATE DATABASE $target"
+  STAMP_SOURCE_DATABASE_URL="$(fixture_dsn "$stamp_source")"
+  STAMP_TARGET_DATABASE_URL="$(fixture_dsn "$stamp_target")"
+  psql -Xq "$dsn" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $stamp_source" -c "CREATE DATABASE $stamp_target"
   for endpoint in "$STAMP_SOURCE_DATABASE_URL" "$STAMP_TARGET_DATABASE_URL"; do
     for file in db/migrations/*.sql db/seeds/*.sql; do
       psql -Xq "$endpoint" -v ON_ERROR_STOP=1 -f "$file"
     done
   done
   psql -Xq "$STAMP_SOURCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/stamp_cutover_cross_database.sql
-  psql -Xq "$dsn" -v ON_ERROR_STOP=1 -c "DROP DATABASE $source" -c "DROP DATABASE $target" \
+  if [[ "${2:-}" == --with-tls ]]; then
+    for endpoint in "$STAMP_SOURCE_DATABASE_URL" "$STAMP_TARGET_DATABASE_URL"; do
+      psql -Xq "$endpoint" -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/production_runtime.sql
+      psql -Xq "$endpoint" -v ON_ERROR_STOP=1 -f db/tests/stamp_cutover_api_fixture.sql
+    done
+  else
+    stamp_cleanup
+  fi
+}
+
+stamp_cleanup() {
+  psql -Xq "$dsn" -v ON_ERROR_STOP=1 -c "DROP DATABASE $stamp_source" -c "DROP DATABASE $stamp_target" \
     -c 'DROP ROLE staffmatch_cutover_data_fixture, staffmatch_cutover_orchestrator_fixture'
 }
 
 case "${1:-}" in
   audit-cutover) audit_cutover ;;
-  stamp-cutover) stamp_cutover "${2:-}" ;;
-  *) echo "Usage: $0 {audit-cutover|stamp-cutover ORACLE}" >&2; exit 2 ;;
+  stamp-cutover) stamp_cutover "${2:-}" "${3:-}" ;;
+  stamp-cleanup) stamp_cleanup ;;
+  *) echo "Usage: $0 {audit-cutover|stamp-cutover ORACLE [--with-tls]|stamp-cleanup}" >&2; exit 2 ;;
 esac

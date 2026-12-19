@@ -483,11 +483,24 @@ impl HorizonDbRepository {
                               AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
                               AND pg_catalog.pg_has_role(r.oid, 'USAGE')
                         )
+                        AND NOT pg_catalog.has_function_privilege(
+                            pg_catalog.to_regprocedure('saas_control.lock_shared_placement(uuid,bigint)'), 'EXECUTE'
+                        )
                         AND EXISTS (
                             SELECT FROM pg_catalog.pg_proc p
-                            WHERE p.oid = pg_catalog.to_regprocedure('saas_control.lock_shared_placement(uuid,bigint)')
+                            WHERE p.oid = pg_catalog.to_regprocedure('saas_control.lock_routed_placement(uuid,bigint,text)')
                               AND p.prosecdef AND p.provolatile = 'v'
                               AND NOT pg_catalog.pg_has_role(p.proowner, 'MEMBER')
+                              AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
+                        )
+                        AND NOT EXISTS (
+                            SELECT FROM pg_catalog.pg_proc p
+                            WHERE p.pronamespace = pg_catalog.to_regnamespace('saas_control')
+                              AND p.proname IN (
+                                  'prepare_stamp_cutover', 'seal_stamp_source', 'export_stamp_fence_receipt',
+                                  'verify_stamp_target', 'activate_stamp_target', 'stamp_cutover_authenticator',
+                                  'valid_stamp_cutover_receipt'
+                              )
                               AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
                         )
                         AND (
@@ -509,19 +522,29 @@ impl HorizonDbRepository {
                               AND p.polroles = ARRAY[pg_catalog.to_regrole('staffmatch_fenced_runtime')::oid]
                         )
                         AND (
-                            SELECT count(*) = 4
+                            SELECT count(*) = 7
                             FROM pg_catalog.pg_trigger t
                             WHERE NOT t.tgisinternal AND t.tgenabled = 'A'
                               AND (
                                   (t.tgrelid = pg_catalog.to_regclass('saas_control.tenant_placements') AND
-                                   t.tgname IN ('prepare_placement_generation', 'record_placement_generation', 'reject_placement_truncate'))
+                                   t.tgname IN ('prepare_placement_generation', 'record_placement_generation', 'reject_placement_truncate',
+                                                'protect_stamp_cutover_placement'))
                                   OR (t.tgrelid = pg_catalog.to_regclass('saas_control.placement_generation_history') AND
                                       t.tgname = 'reject_placement_truncate')
+                                  OR (t.tgrelid = pg_catalog.to_regclass('saas_control.stamp_cutover_authority') AND
+                                      t.tgname = 'advance_stamp_routing_authority')
+                                  OR (t.tgrelid = pg_catalog.to_regclass('saas_control.stamp_cutover_plans') AND
+                                      t.tgname = 'advance_stamp_routing_activation')
                               )
                         )
-                        AND EXISTS (
-                            SELECT FROM pg_catalog.pg_class c
-                            WHERE c.oid = pg_catalog.to_regclass('saas_control.placement_generation_history')
+                        AND (
+                            SELECT count(*) = 4 FROM pg_catalog.pg_class c
+                            WHERE c.oid IN (
+                                pg_catalog.to_regclass('saas_control.placement_generation_history'),
+                                pg_catalog.to_regclass('saas_control.stamp_cutover_authority'),
+                                pg_catalog.to_regclass('saas_control.stamp_cutover_plans'),
+                                pg_catalog.to_regclass('saas_control.stamp_routing_guard')
+                            )
                               AND NOT pg_catalog.pg_has_role(c.relowner, 'MEMBER')
                               AND NOT pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
                               AND NOT pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
@@ -571,7 +594,7 @@ impl HorizonDbRepository {
             validate_production_ai_privileges(row.get(6), row.get(7))?;
             if !row.get::<_, bool>(8) {
                 return Err(HorizonDbError::QueryFailed(
-                    "Production requires the shared placement generation fence (migration 028 and runtime role grant)"
+                    "Production requires the routed placement generation fence (migrations 028–031 and runtime role grant)"
                         .into(),
                 ));
             }

@@ -67,6 +67,8 @@ export function validateCoverage(registry, audited) {
     requireCheck(invariant.requires_database_fixture === undefined ||
       bindings.some((name) => suites[name].database_fixture === invariant.requires_database_fixture),
     `${id}: missing ${invariant.requires_database_fixture} database fixture`);
+    requireCheck(!invariant.requires_cutover_tls || bindings.some((name) => suites[name].cutover_tls),
+      `${id}: missing production TLS cutover evidence`);
     const theorems = new Set([primary, ...secondary]);
     for (const theorem of theorems) {
       requireCheck(/^(?:[A-Za-z][A-Za-z0-9_]*\.)*[a-z][a-z0-9_]*$/.test(theorem), `${id}: invalid theorem name ${theorem}`);
@@ -105,6 +107,9 @@ export function validateCoverage(registry, audited) {
     `${name}: expected exact, nonempty Rust test selectors`);
     requireCheck(suite.tls === undefined || (suite.tls === true && !suite.postgres),
       `${name}: TLS suites use the provisioned TLS fixture, not the differential SQL fixture`);
+    requireCheck(suite.cutover_tls === undefined || (suite.cutover_tls === true && suite.tls && suite.oracle &&
+      rust.length > 0 && suites["stamp-cutover"]?.database_fixture === "stamp-cutover"),
+    `${name}: cutover TLS requires the generated SQL trace and production Rust cases`);
     if (suite.oracle) {
       requireCheck(Array.isArray(suite.oracle) && suite.oracle.length > 0 &&
         (rust.length > 0 ? /^STAFFMATCH_[A-Z0-9_]+_ORACLE_PATH$/.test(suite.oracle_env) : suite.oracle_env === undefined),
@@ -256,6 +261,25 @@ function verifyPostgres(suite, oracle, dsn, tapFile) {
   process.stdout.write(run("prove", ["--exec", "cat", tapFile]));
 }
 
+function verifyDatabaseFixture(fixture, args) {
+  console.log(`[CHECK] PostgreSQL fixture: ${fixture}`);
+  const output = run("bash", ["scripts/gates/verify-database-fixture.sh", fixture, ...args]);
+  process.stdout.write(output);
+  requireCheck(databaseFixtures.get(fixture).test(output), `${fixture}: missing successful implementation evidence`);
+}
+
+function stampRuntimeEndpoints() {
+  const base = process.env.STAFFMATCH_TEST_STAMP_RUNTIME_URL;
+  requireCheck(base, "STAFFMATCH_TEST_STAMP_RUNTIME_URL must name the restricted disposable TLS fixture URI");
+  const url = new URL(base);
+  requireCheck(/^postgres(?:ql)?:$/.test(url.protocol) && url.username === "staffmatch_runtime" &&
+    !url.searchParams.has("dbname") && !url.searchParams.has("user"), "Expected the restricted Stamp fixture URI");
+  url.pathname = "/staffmatch_ci_stamp_source";
+  const source = url.href;
+  url.pathname = "/staffmatch_ci_stamp_target";
+  return { STAFFMATCH_TEST_STAMP_SOURCE_URL: source, STAFFMATCH_TEST_STAMP_TARGET_URL: url.href };
+}
+
 function verifyImplementation(suites, dir, tls) {
   const dsn = process.env.TEST_DATABASE_URL;
   requireCheck(tls || dsn, "TEST_DATABASE_URL must point to a disposable migrated, seeded PostgreSQL fixture with pgTAP");
@@ -271,22 +295,24 @@ function verifyImplementation(suites, dir, tls) {
         JSON.parse(readFileSync(oracle, "utf8"));
         if (suite.oracle_env) env[suite.oracle_env] = oracle;
       }
-      for (const [crate, tests] of Object.entries(suite.rust ?? {})) {
-        console.log(`[CHECK] Rust: ${crate} (${tests.length} exact tests)`);
-        const output = run("cargo", ["test", "--color", "never", "--locked", "-p", crate,
-          "--lib", "--", "--exact", "--include-ignored", "--test-threads=1", ...tests],
-        { env, stdio: ["ignore", "pipe", "inherit"] });
-        process.stdout.write(output);
-        requireRustPasses(output, tests);
+      if (suite.cutover_tls) {
+        Object.assign(env, stampRuntimeEndpoints());
+        verifyDatabaseFixture("stamp-cutover", [join(dir, "stamp-cutover.json"), "--with-tls"]);
+      }
+      try {
+        for (const [crate, tests] of Object.entries(suite.rust ?? {})) {
+          console.log(`[CHECK] Rust: ${crate} (${tests.length} exact tests)`);
+          const output = run("cargo", ["test", "--color", "never", "--locked", "-p", crate,
+            "--lib", "--", "--exact", "--include-ignored", "--test-threads=1", ...tests],
+          { env, stdio: ["ignore", "pipe", "inherit"] });
+          process.stdout.write(output);
+          requireRustPasses(output, tests);
+        }
+      } finally {
+        if (suite.cutover_tls) run("bash", ["scripts/gates/verify-database-fixture.sh", "stamp-cleanup"]);
       }
       if (suite.postgres) verifyPostgres(suite, oracle, dsn, join(temp, `${name}.tap`));
-      if (suite.database_fixture) {
-        const fixture = suite.database_fixture;
-        console.log(`[CHECK] PostgreSQL fixture: ${fixture}`);
-        const output = run("bash", ["scripts/gates/verify-database-fixture.sh", fixture, ...(oracle ? [oracle] : [])]);
-        process.stdout.write(output);
-        requireCheck(databaseFixtures.get(fixture).test(output), `${fixture}: missing successful implementation evidence`);
-      }
+      if (suite.database_fixture) verifyDatabaseFixture(suite.database_fixture, oracle ? [oracle] : []);
     }
   } finally {
     rmSync(temp, { recursive: true });
