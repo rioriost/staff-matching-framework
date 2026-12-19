@@ -124,6 +124,8 @@ jobs:
           sed -e 's,MODULE_PATHNAME,pgtap,g' -e "s,__OS__,$os_name,g" -e 's,__VERSION__,1.3,g' "$src/sql/pgtap.sql.in" |
             psql -Xq "$TEST_DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f -
           prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -f" db/tests/pgtap/*.sql
+      - name: Verify PII quota serialization across independent database sessions
+        run: psql -Xq "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/pii_reveal_concurrency.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
