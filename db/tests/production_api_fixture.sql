@@ -10,6 +10,9 @@ CREATE ROLE staffmatch_runtime_missing_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSW
 \set runtime_role staffmatch_runtime_missing_grant
 \ir ../grants/production_runtime.sql
 REVOKE SELECT ON matching_core.staff_ai_staging FROM staffmatch_runtime_missing_grant;
+\if :has_embedding_norm
+REVOKE EXECUTE ON FUNCTION matching_core.valid_embedding_norm(double precision[]) FROM staffmatch_runtime_missing_grant;
+\endif
 
 CREATE ROLE staffmatch_runtime_vault_grant LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_password';
 \set runtime_role staffmatch_runtime_vault_grant

@@ -254,6 +254,9 @@ BEGIN
         IF similarity IS NULL OR abs(similarity - test_case.expected_similarity) > 1e-12 THEN
             RAISE EXCEPTION 'Embedding %: expected %, got %', test_case.label, test_case.expected_similarity, similarity;
         END IF;
+        IF similarity IS DISTINCT FROM matching_core.cosine_similarity_vec(test_case.job_embedding, test_case.staff_embedding) THEN
+            RAISE EXCEPTION 'Embedding %: prepared scoring disagrees with direct cosine', test_case.label;
+        END IF;
     END LOOP;
 END
 $$;

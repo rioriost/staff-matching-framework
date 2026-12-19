@@ -16,3 +16,8 @@ GRANT EXECUTE ON FUNCTION matching_core.verified_dispatch_edges(uuid, uuid, uuid
     matching_core.cosine_similarity_vec(double precision[], double precision[]),
     matching_core.bm25_lexical_score(text, text),
     matching_core.eval_age_graph_compatibility(uuid, uuid, uuid) TO :"runtime_role";
+
+SELECT to_regprocedure('matching_core.valid_embedding_norm(double precision[])') IS NOT NULL AS has_embedding_norm \gset
+\if :has_embedding_norm
+GRANT EXECUTE ON FUNCTION matching_core.valid_embedding_norm(double precision[]) TO :"runtime_role";
+\endif

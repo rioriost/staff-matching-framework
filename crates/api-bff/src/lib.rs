@@ -2358,7 +2358,20 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the missing-grant role in db/tests/production_api_fixture.sql"]
     async fn production_readiness_rejects_missing_dispatch_grant() {
-        let app = production_fixture_app("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
+        let repo = production_fixture_repo("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
+        let error = repo
+            .probe_readiness(ExecutionMode::Production)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            horizondb_repo::HorizonDbError::QueryFailed(
+                "Missing production database dependencies or runtime grants: \
+                 matching_core.staff_ai_staging, matching_core.valid_embedding_norm(double precision[])"
+                    .into(),
+            )
+        );
+        let app = build_app(AppState::new_production(repo, FIXTURE_SIGNING_SECRET).unwrap());
         let allocation = app
             .clone()
             .oneshot(production_fixture_allocation(FIXTURE_OPERATOR))

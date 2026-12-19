@@ -523,6 +523,7 @@ impl HorizonDbRepository {
                             'matching_core.verified_dispatch_order_ids(uuid,uuid,uuid[])',
                             'matching_core.eligible_candidate_pairs(uuid,uuid,uuid[])',
                             'matching_core.fetch_eligible_candidate_edges(uuid,uuid,uuid,uuid[],integer)',
+                            'matching_core.valid_embedding_norm(double precision[])',
                             'matching_core.cosine_similarity_vec(double precision[],double precision[])',
                             'matching_core.bm25_lexical_score(text,text)',
                             'matching_core.eval_age_graph_compatibility(uuid,uuid,uuid)'
