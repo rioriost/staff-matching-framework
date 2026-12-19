@@ -216,6 +216,45 @@ BEGIN
     IF similarity IS DISTINCT FROM 0.5::float8 THEN
         RAISE EXCEPTION 'Expected the missing-embedding score, got %', similarity;
     END IF;
+
+    UPDATE matching_core.job_order_ai_staging
+       SET confidence_score = 0.95, gate_status = 'auto_approved',
+           extracted_json = jsonb_set(extracted_json, '{contains_discriminatory_terms}', 'false')
+     WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+
+    FOR test_case IN
+        SELECT * FROM (VALUES
+            ('finite overflow', ARRAY[1e308, 0]::float8[], ARRAY[1e308, 0]::float8[], 0.5::float8),
+            ('finite underflow', ARRAY[1e-300, 0]::float8[], ARRAY[1e-300, 0]::float8[], 0.5),
+            ('different dimensions', ARRAY[1, 0]::float8[], ARRAY[1, 0, 0]::float8[], 0.5),
+            ('NaN', ARRAY['NaN'::float8, 1], ARRAY[0, 1]::float8[], 0.5),
+            ('infinity', ARRAY[1, 0]::float8[], ARRAY['-Infinity'::float8, 0], 0.5),
+            ('null element', ARRAY[1, NULL]::float8[], ARRAY[1, 0]::float8[], 0.5),
+            ('zero norm', ARRAY[0, 0]::float8[], ARRAY[1, 0]::float8[], 0.5),
+            ('empty', ARRAY[]::float8[], ARRAY[]::float8[], 0.5),
+            ('multidimensional', ARRAY[[1, 0], [0, 1]]::float8[], ARRAY[[1, 0], [0, 1]]::float8[], 0.5),
+            ('shifted lower bound', '[0:1]={1,0}'::float8[], '[0:1]={1,0}'::float8[], 0.5),
+            ('oversized', array_fill(0.5::float8, ARRAY[4097]), array_fill(0.5::float8, ARRAY[4097]), 0.5),
+            ('sized at cap', array_fill(0.5::float8, ARRAY[4096]), array_fill(0.5::float8, ARRAY[4096]), 1.0),
+            ('valid angle', ARRAY[0.6, 0.8]::float8[], ARRAY[1, 0]::float8[], 0.6),
+            ('negative cosine', ARRAY[-0.6, 0.8]::float8[], ARRAY[1, 0]::float8[], 0.0)
+        ) AS cases(label, job_embedding, staff_embedding, expected_similarity)
+    LOOP
+        UPDATE matching_core.job_order_ai_staging SET embedding_vec = test_case.job_embedding
+         WHERE tenant_id = tenant AND order_id = target_order AND source_revision = 1;
+        UPDATE matching_core.staff_ai_staging SET embedding_vec = test_case.staff_embedding
+         WHERE tenant_id = tenant AND staff_id = target_staff AND source_revision = 1;
+
+        SELECT e.published_feature_vec[1] INTO STRICT similarity
+          FROM matching_core.fetch_eligible_candidate_edges(
+              tenant, 'b0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000099',
+              ARRAY[target_order], 10
+          ) e
+         WHERE e.staff_id = target_staff;
+        IF similarity IS NULL OR abs(similarity - test_case.expected_similarity) > 1e-12 THEN
+            RAISE EXCEPTION 'Embedding %: expected %, got %', test_case.label, test_case.expected_similarity, similarity;
+        END IF;
+    END LOOP;
 END
 $$;
 

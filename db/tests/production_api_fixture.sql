@@ -62,6 +62,11 @@ SET start_date = '2026-10-10', workplace_id = 'f0000000-0000-0000-0000-000000000
     dispatch_permitted = true, minimum_shift_rest_hours = 11
 WHERE order_id = 'cccccccc-0001-0001-0001-000000000001';
 
+-- An approved but unusable embedding must not fail the authenticated allocation.
+UPDATE matching_core.job_order_ai_staging
+SET embedding_vec = array_fill(1e308::float8, ARRAY[8])
+WHERE order_id = 'cccccccc-0001-0001-0001-000000000001' AND source_revision = 1;
+
 UPDATE matching_core.job_orders
 SET branch_id = 'b0000000-0000-0000-0000-000000000002'
 WHERE order_id = 'cccccccc-0001-0001-0001-000000000002';

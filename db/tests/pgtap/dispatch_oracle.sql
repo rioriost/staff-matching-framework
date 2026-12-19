@@ -1,12 +1,14 @@
 \set tenant '11111111-1111-1111-1111-111111111111'
 \set branch 'b0000000-0000-0000-0000-000000000017'
+\set other_branch 'b0000000-0000-0000-0000-000000000018'
+\set other_branch_order 'c0000000-0000-0000-0000-000000000018'
 \set staff 'aaaaaaaa-0001-0001-0001-000000000072'
 \set client 'd0000000-0000-0000-0000-000000000072'
 \set start_date '2027-12-02'
 \set oracle `jq -ce '{labor_vectors_count, labor_vectors}' contracts/lean-oracle-vectors.json`
 
 BEGIN;
-SELECT plan(97);
+SELECT plan(99);
 
 CREATE TEMP TABLE dispatch_oracle_vectors AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'labor_vectors') AS v(
@@ -77,6 +79,20 @@ SELECT :'tenant', order_id, :'branch', :'client', org_unit_id, 'TAP-DISPATCH-' |
        end_date, dispatch_end_day + 1, '{}', 'open', workplace_id, true, rest_hours
 FROM dispatch_oracle_cases;
 
+-- Copy a feasible order into another branch of the same tenant.
+SELECT order_id AS same_branch_order
+FROM dispatch_oracle_cases WHERE expected_feasible ORDER BY case_id LIMIT 1
+\gset
+INSERT INTO matching_core.job_orders
+    (tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title, work_station_cd, occupation_cd,
+     min_pay_rate, max_pay_rate, bill_rate, start_date, end_date, contract_days, required_qual_codes, status,
+     workplace_id, dispatch_permitted, minimum_shift_rest_hours)
+SELECT tenant_id, :'other_branch_order', :'other_branch', client_id, org_unit_id, 'TAP-DISPATCH-OTHER-BRANCH',
+       title, work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate, start_date, end_date,
+       contract_days, required_qual_codes, status, workplace_id, dispatch_permitted, minimum_shift_rest_hours
+FROM matching_core.job_orders
+WHERE tenant_id = :'tenant' AND order_id = :'same_branch_order';
+
 CREATE ROLE staffmatch_pgtap_dispatch_oracle NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA public, matching_core, contract_finance, industry_master TO staffmatch_pgtap_dispatch_oracle;
 GRANT SELECT ON dispatch_oracle_cases, matching_core.job_orders, matching_core.staff_profiles,
@@ -112,6 +128,22 @@ SELECT is(
            c.individual_conflict_date, c.offered_wage, c.min_wage, c.rest_hours)
 )
 FROM dispatch_oracle_cases c ORDER BY c.case_id;
+
+SELECT is(
+    (SELECT branch_id FROM matching_core.job_orders WHERE tenant_id = :'tenant' AND order_id = :'other_branch_order'),
+    :'other_branch'::uuid,
+    'The same-tenant order in a different branch is visible under RLS'
+);
+
+-- Call the pair helper directly: the verified order preflight already filters by branch.
+SELECT is(
+    (SELECT array_agg(e.order_id ORDER BY e.order_id)
+     FROM matching_core.eligible_candidate_pairs(
+         :'tenant', :'branch', ARRAY[:'same_branch_order'::uuid, :'other_branch_order'::uuid]
+     ) e WHERE e.staff_id = :'staff'),
+    ARRAY[:'same_branch_order'::uuid],
+    'Candidate pairs exclude orders outside the requested branch'
+);
 
 RESET ROLE;
 SELECT * FROM finish();
