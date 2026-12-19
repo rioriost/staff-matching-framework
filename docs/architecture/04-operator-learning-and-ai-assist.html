@@ -124,6 +124,7 @@
           <h2>3. HorizonDB 内の評価記録・オンライン重み更新・再採点 SQL 実装</h2>
           <span class="req-tag">In-DB Learning Functions</span>
         </div>
+        <p>以下は本番の評価保存と学習更新の設計案です。現行の移行 <code>017</code> は、単一軸の重み変更案と採否を返す純粋な計算だけを実装します。評価・重みは保存せず、本番ロールからは実行できません。</p>
         <pre><code>-- オペレーター評価テーブルと個人別重みプロファイルテーブル
 CREATE TABLE matching_core.operator_evaluations (
     evaluation_id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),

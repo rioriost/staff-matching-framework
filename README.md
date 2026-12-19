@@ -92,7 +92,7 @@
 - **品質改善・LLM 開発ピットフォール対策プラン**: [`docs/staff-matching-framework-quality-plan.html`](./docs/staff-matching-framework-quality-plan.html) / [`.github/workflows/quality.yml`](./.github/workflows/quality.yml)
 - **Lean 4 形式仕様 (`formal/`)**: [`StaffMatchingSpec/TenancyAndPii.lean`](./formal/StaffMatchingSpec/TenancyAndPii.lean) / [`StaffMatchingSpec/LaborLawAndMatching.lean`](./formal/StaffMatchingSpec/LaborLawAndMatching.lean) / [`OracleGen.lean`](./formal/OracleGen.lean) / [`AxiomCheck.lean`](./formal/AxiomCheck.lean)
 - **API・Wasm・不変条件契約 (`contracts/`)**: [`openapi.yaml`](./contracts/openapi.yaml) / [`plugin-abi.wit`](./contracts/plugin-abi.wit) / [`invariants.json`](./contracts/invariants.json) / [`lean-oracle-vectors.json`](./contracts/lean-oracle-vectors.json)
-- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`015`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
+- **HorizonDB マイグレーション・初期データ・実証テスト (`db/`)**: [`db/migrations/`](./db/migrations/) (`001`〜`017`) / [`db/seeds/`](./db/seeds/) (`001`〜`006`, デモ・試験用) / [`db/tests/rls_coverage_test.sql`](./db/tests/rls_coverage_test.sql) / [`db/tests/pool_and_pii_behavior_test.sql`](./db/tests/pool_and_pii_behavior_test.sql)
 - **Azure Bicep IaC (`infra/`)**: [`infra/main.bicep`](./infra/main.bicep) / [`infra/modules/horizondb.bicep`](./infra/modules/horizondb.bicep) / [`infra/stacks/tenant-shared-rls.bicep`](./infra/stacks/tenant-shared-rls.bicep) / [`infra/stacks/tenant-stamp.bicep`](./infra/stacks/tenant-stamp.bicep)
 - **Microsoft Fabric セマンティックモデル (`fabric/`)**: [`fabric/semantic-model/model.bim`](./fabric/semantic-model/model.bim) / [`fabric/verify-fabric-governance.mjs`](./fabric/verify-fabric-governance.mjs)
 
@@ -232,7 +232,7 @@ export PGUSER="hdbadmin"
 export PGDATABASE="postgres"
 export PGSSLMODE="verify-full"
 
-# 1. DDL マイグレーション (001〜015)
+# 1. DDL マイグレーション (001〜017)
 for f in db/migrations/*.sql; do
   psql -v ON_ERROR_STOP=1 -f "$f"
 done
@@ -375,16 +375,18 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_dispatch_cases_file=target/
   db/tests/pgtap/dispatch_oracle.sql
 ```
 
-学習更新の単一軸オラクル12件で、同点や重みの上下限を含め、提案された重みと正規化スコアを照合します。デモでは、単一軸・複数軸ともに、その候補と求人のスコアが承認で上がる、要調整・見送りで下がる場合だけ重みを更新します。逆方向や同点なら重みを据え置き、所見とそのペアに対する評価補正は反映します。別の候補や求人の順位、すべての評価での厳密なスコア変化、本番・SQL の学習は保証せず、G3-1 全体は未達です。
+単一軸の学習更新は、従来の12件に加え、G0-3 の Lean 出力に含まれる7,979件を通常 CI で Rust と隔離 PostgreSQL 17 の制限ロールに照合します。重みの上下限・奇数ステップの切り捨て・同点・逆方向を含め、提案と適用後の重み・正規化スコアを区別して確認します。
 
-G0-3 の出力に含まれる単一軸の学習ケース7,979件も、次のコマンドで Rust と照合できます。SQL や自由記述の照合は含みません。
+デモでは単一軸・複数軸ともに、その候補と求人のスコアが承認で上がる、要調整・見送りで下がる場合だけ重みを更新します。逆方向や同点なら重みを据え置き、所見とペア別の補正は反映します。`017` の SQL 関数は単一軸の計算のみで、保存をせず、本番ロールにも実行権限を付与しません。複数軸や自由記述の SQL 照合、本番の学習更新、別の候補や求人の順位、全評価での厳密なスコア変化は検証範囲外です。G3-1 全体の合格ではありません。
 
 ```bash
 mkdir -p target
 (cd formal && lake exe oracle-gen --count 10000) > target/lean-boundary-oracle.json
 STAFFMATCH_FEEDBACK_ORACLE_PATH="$PWD/target/lean-boundary-oracle.json" \
-  cargo test --locked -p staff-matching-feedback-learning \
-  lean4_normalized_feedback_vectors_match_apply_operator_feedback -- --nocapture
+  cargo test --locked -p staff-matching-feedback-learning --lib \
+  tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback -- --exact --nocapture
+prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_feedback_cases_file=target/lean-boundary-oracle.json -f' \
+  db/tests/pgtap/feedback_oracle.sql
 ```
 
 開示 RPC は合成データの検証用です。本番の DB ロールに実行権限を付与せず、本番 API にも開示を公開しません。本番 API は、DB ロールが `pii_vault` スキーマの `USAGE` または `CREATE` を持つ場合、準備確認と DB を使うリクエストを拒否します。実データの同意・JIT 発行、認証付き復号、応答前の監査コミット、実環境の HorizonDB は未検証です。pgTAP の全項目合格は SQL の行カバレッジを意味しません。

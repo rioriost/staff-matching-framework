@@ -73,12 +73,13 @@ jobs:
         shell: bash
         run: |
           lake env lean --run OracleGen.lean -- --stdout | cmp ../contracts/lean-oracle-vectors.json -
-      - name: Generate the joint shared-RLS PII and dispatch oracles
+      - name: Generate the joint shared-RLS PII, dispatch, and feedback oracles
         working-directory: formal
         run: |
           mkdir -p ../target/differential-oracles
           lake exe oracle-gen --shared-pii > ../target/differential-oracles/shared-pii.json
           lake exe oracle-gen --dispatch > ../target/differential-oracles/dispatch.json
+          lake exe oracle-gen --count 10000 > ../target/differential-oracles/boundary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: differential-oracles-${{ github.sha }}
@@ -149,6 +150,10 @@ jobs:
             db/tests/pgtap/joint/pii_oracle.sql
           prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_dispatch_cases_file=target/differential-oracles/dispatch.json -f" \
             db/tests/pgtap/dispatch_oracle.sql
+      - name: Compare isolated PostgreSQL single-axis feedback against Lean
+        run: |
+          prove --exec "psql -XqAt -v ON_ERROR_STOP=1 --dbname=$TEST_DATABASE_URL -v joint_feedback_cases_file=target/differential-oracles/boundary.json -f" \
+            db/tests/pgtap/feedback_oracle.sql
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Compare Rust shared-RLS policy, quota, and dispatch against Lean
@@ -165,6 +170,14 @@ jobs:
           cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --list \
             | grep -Fx "$test_name: test"
           cargo test --locked -p staff-matching-solver --lib "$test_name" -- --exact --nocapture
+      - name: Compare Rust single-axis feedback against the same Lean vectors
+        run: |
+          export STAFFMATCH_FEEDBACK_ORACLE_PATH="$PWD/target/differential-oracles/boundary.json"
+          test -s "$STAFFMATCH_FEEDBACK_ORACLE_PATH"
+          test_name=tests::lean4_normalized_feedback_vectors_match_apply_operator_feedback
+          cargo test --locked -p staff-matching-feedback-learning --lib "$test_name" -- --exact --list \
+            | grep -Fx "$test_name: test"
+          cargo test --locked -p staff-matching-feedback-learning --lib "$test_name" -- --exact --nocapture
       - name: Exercise the restricted production router on current and pre-011 TLS schemas
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
