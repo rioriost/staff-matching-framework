@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(446);
+SELECT plan(452);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -124,9 +124,15 @@ SELECT set_eq(
             ('saas_control', 'tenants'), ('saas_control', 'tenant_placements'), ('saas_control', 'tenant_user_roles'),
             ('saas_control', 'placement_generation_history'), ('saas_control', 'stamp_cutover_plans')
         )$$,
-    $$SELECT schema_name, table_name FROM rls_cases$$,
-    'Every tenant data-plane table has an RLS test case'
+    $$SELECT schema_name, table_name FROM rls_cases
+      UNION ALL SELECT 'contract_finance'::name, 'recovery_document_runs'::name$$,
+    'Every tenant data-plane table has a tenant-scoped or default-deny RLS test case'
 );
+
+SELECT ok(relrowsecurity AND relforcerowsecurity, 'Recovery run evidence enforces FORCE RLS')
+FROM pg_class WHERE oid = 'contract_finance.recovery_document_runs'::regclass;
+SELECT policies_are('contract_finance', 'recovery_document_runs', ARRAY[]::name[],
+    'Recovery run evidence is default-deny, not visible even to the owning tenant');
 
 CREATE TEMP VIEW rls_tests AS
 SELECT *, format('%I.%I', schema_name, table_name) AS relation,
@@ -158,6 +164,10 @@ FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
 INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
 SELECT id, :'actor', :'actor', 'tenant_operator', ARRAY[id]
 FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
+INSERT INTO contract_finance.recovery_document_runs
+    (tenant_id, recovery_id, placement_generation, horizondb_inventory_sha256, blob_inventory_sha256, onelake_inventory_sha256)
+SELECT id, id, 1, sha256('fixture'::bytea), sha256('fixture'::bytea), sha256('fixture'::bytea)
+FROM (VALUES (:'tenant_a'::uuid), (:'tenant_b'::uuid)) AS tenants(id);
 
 CREATE ROLE staffmatch_pgtap_rls NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA public, matching_core, contract_finance, pii_vault, saas_control TO staffmatch_pgtap_rls;
@@ -187,6 +197,18 @@ SET LOCAL ROLE staffmatch_pgtap_rls;
 SET LOCAL app."current_role" = 'Operator';
 SET LOCAL app.user_id = :'actor';
 SET LOCAL app.current_tenant_id = :'tenant_a';
+SELECT is_empty('SELECT tenant_id FROM contract_finance.recovery_document_runs',
+    'Default-deny hides all recovery evidence even when the role has SELECT');
+SELECT throws_ok(
+    format($$INSERT INTO contract_finance.recovery_document_runs
+        (tenant_id, recovery_id, placement_generation, horizondb_inventory_sha256, blob_inventory_sha256, onelake_inventory_sha256)
+        VALUES (%L, gen_random_uuid(), 1, sha256('fixture'::bytea), sha256('fixture'::bytea), sha256('fixture'::bytea))$$,
+        :'tenant_a'),
+    '42501', NULL, 'Default-deny blocks recovery evidence INSERT even in the current tenant');
+SELECT is(pg_temp.affected_rows('UPDATE contract_finance.recovery_document_runs SET placement_generation = 2'),
+    0::bigint, 'Default-deny hides all recovery evidence from UPDATE');
+SELECT is(pg_temp.affected_rows('DELETE FROM contract_finance.recovery_document_runs'),
+    0::bigint, 'Default-deny hides all recovery evidence from DELETE');
 SELECT is(pg_temp.affected_rows(insert_sql, :'tenant_a', :'tenant_a'), 1::bigint, relation || ': tenant A inserts its own row')
 FROM rls_tests ORDER BY sequence;
 SET LOCAL app.current_tenant_id = :'tenant_b';
