@@ -42,6 +42,7 @@ jq -er '
       measure_crate("security-guard"; "branches"; 90),
       measure_crate("matching-solver"; "lines"; 92),
       measure_crate("matching-solver"; "branches"; 88),
+      measure_crate("wasm-plugin-host"; "lines"; 90),
       measure_crate("api-bff"; "lines"; 88),
       measure_crate("api-bff"; "branches"; 82)
     ]

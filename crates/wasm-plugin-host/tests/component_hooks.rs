@@ -125,6 +125,28 @@ fn rejects_an_oversized_score_explanation() {
 }
 
 #[test]
+fn guest_scoring_errors_do_not_echo_guest_text() {
+    let source = FIXTURE
+        .replace(
+            "(i32.store8 (i32.const 0) (i32.const 0))",
+            "(i32.store8 (i32.const 0) (i32.const 1))",
+        )
+        .replace(
+            "(f64.store (i32.const 8) (f64.const 0.35))",
+            "(call $write-string (i32.const 8) (i32.const 512) (i32.const 27))",
+        );
+    let (binary, digest) = fixture_binary(&source);
+    let plugin = PluginHost::new().unwrap().load(&binary, digest).unwrap();
+    let (candidate, job) = contexts();
+
+    let error = plugin
+        .score(&candidate, &job)
+        .expect_err("guest returned err");
+    assert!(matches!(error, PluginError::GuestRejected), "{error:?}");
+    assert!(!error.to_string().contains("fixture score above the cap"));
+}
+
+#[test]
 fn requires_the_pinned_artifact_and_both_hooks() {
     let host = PluginHost::new().unwrap();
     let (binary, mut digest) = fixture_binary(FIXTURE);
