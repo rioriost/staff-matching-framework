@@ -208,13 +208,8 @@ jobs:
             exit 1
           fi
           echo "Lean proof audit and implementation coverage passed for $GITHUB_SHA"
-      - name: Report Lean-eligible scope and require full coverage for release tags
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            node scripts/gates/verify-lean-coverage.mjs scope --require-full
-          else
-            node scripts/gates/verify-lean-coverage.mjs scope
-          fi
+      - name: Require full Lean-eligible proof and implementation coverage
+        run: node scripts/gates/verify-lean-coverage.mjs scope --require-full
 
   # ===========================================================================
   # Stage 1 (PR Gate): UI Contract & Static Fabric Config
