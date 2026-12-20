@@ -374,7 +374,7 @@
       "sub_theorems": ["ReleaseAdmission.rejects_iff_any_missing", "ReleaseAdmission.window_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness and all report outcomes. The G6 implementation checks this policy against the oracle and rejects substituted or missing artifact bytes even when the report signature is valid.",
+      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness, all report outcomes, and matching HorizonDB network originals. The G6 implementation checks this policy against the oracle and rejects a valid signature over contradictory or substituted inputs.",
       "ci_gates": ["G0", "G6"]
     },
     {
@@ -434,7 +434,7 @@
       "sub_theorems": [],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean requires ready HorizonDB resources and live functional observations, disabled public access, an approved and provisioned private endpoint linked to the cluster's read-write group, and verified runtime private connectivity. Native tests exercise the ARM ID shapes and link alignment.",
+      "description": "Lean requires ready HorizonDB resources and live functional observations, disabled public access, an approved and provisioned private endpoint linked to the cluster's read-write group, and verified runtime private connectivity. Native tests exercise the ARM ID shapes, link alignment, and matching the network claims to the original ARM responses.",
       "ci_gates": ["G0", "G6"]
     },
     {

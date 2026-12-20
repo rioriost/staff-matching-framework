@@ -28,6 +28,7 @@ const sourceChecks = new Map([
   ["release-admission", {
     args: ["scripts/gates/verify-g6-oracle.mjs"],
     selfTests: ["--test", "scripts/gates/verify-g6-evidence.test.mjs", "scripts/gates/g6-evidence-metrics.test.mjs",
+      "scripts/gates/verify-horizondb-source.test.mjs",
       "scripts/gates/verify-rust-mutations.test.mjs", "scripts/gates/collect-wasm-boundary.test.mjs", "scripts/gates/verify-wasm-fuzz.test.mjs",
       "scripts/gates/verify-wasm-timing.test.mjs"],
     usesOracle: true,

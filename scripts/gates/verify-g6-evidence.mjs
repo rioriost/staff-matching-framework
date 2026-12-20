@@ -5,18 +5,21 @@ import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { readBounded, readRegular } from "./read-regular-file.mjs";
+import { verifyHorizonDbSource } from "./verify-horizondb-source.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
-const schemaVersion = 5;
+const schemaVersion = 6;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
+const maxHorizonDbSourceBytes = 16 * 1024 ** 2;
 const requiredReports = ["coverage", "load", "stamp", "pitr", "horizondb", "prerequisites"];
 const observationKeys = [
   "repository", "commit", "artifact_sha256", "environment", "observed_from", "observed_until", "source_runs", "metrics",
 ];
-const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed", ...requiredReports];
+const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed",
+  "horizondb_source_matches", ...requiredReports];
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digestPattern = /^(?!0+$)[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -75,7 +78,7 @@ export function drillInWindow({ start_ms, incident_ms, resumed_ms, end_ms }) {
   return start_ms <= incident_ms && incident_ms <= resumed_ms && resumed_ms <= end_ms;
 }
 
-function verifyObservations(evidence, policy, { commit, readArtifactDigest, sourceDigests, now }) {
+function verifyObservations(evidence, policy, { commit, readArtifactDigest, readHorizonDbSource, sourceDigests, now }) {
   requireCheck(typeof commit === "string" && commitPattern.test(commit), "Invalid candidate commit");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
     evidence.environment === policy.environment && evidence.artifact_sha256 === policy.artifact_sha256;
@@ -93,11 +96,15 @@ function verifyObservations(evidence, policy, { commit, readArtifactDigest, sour
     "G6 PITR incident and resumption must be in the signed observation window");
   const artifact_matches = readArtifactDigest() === policy.artifact_sha256;
   requireCheck(artifact_matches, "G6 release artifact bytes do not match the trusted SHA-256");
+  const horizonDbSource = readHorizonDbSource();
   for (const name of requiredReports) {
-    requireCheck(evidence.metrics[name].source_sha256 === sourceDigests(name),
+    const observedDigest = name === "horizondb" ? sha256(horizonDbSource) : sourceDigests(name);
+    requireCheck(evidence.metrics[name].source_sha256 === observedDigest,
       `G6 ${name} raw evidence digest does not match the signed report`);
   }
-  return { subject_matches, artifact_matches, fresh, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
+  verifyHorizonDbSource(horizonDbSource, evidence.metrics.horizondb);
+  return { subject_matches, artifact_matches, fresh, horizondb_source_matches: true,
+    ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
 }
 
 function verifyReports(payload, signature, policy, context) {
@@ -124,6 +131,10 @@ function digestFile(path, maximum, label) {
   return hash.digest("hex");
 }
 
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 function git(args) {
   const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
   requireCheck(result.status === 0, "Cannot inspect the G6 candidate checkout");
@@ -135,13 +146,21 @@ function cleanCheckout() {
     !git(["ls-files", "-v"]).split("\n").some((entry) => /^[Sa-z] /.test(entry));
 }
 
-function readContext(policyPath, sourcesDir, artifactPath) {
+function readContext(policyPath, artifactPath) {
   const commit = git(["rev-parse", "--verify", "HEAD"]);
   requireCheck(cleanCheckout(), "G6 requires a clean candidate checkout without hidden tracked changes");
   const policyRelative = relative(realpathSync(root), realpathSync(policyPath));
   requireCheck(policyRelative.startsWith("../") || isAbsolute(policyRelative),
     "G6 trust policy must be provisioned outside the candidate checkout");
   const policy = parseJson(readBounded(policyPath, 16_384, "G6 trust policy"), "G6 trust policy");
+  const readArtifactDigest = () => digestFile(artifactPath, maxG6ArtifactBytes, "G6 release artifact");
+  return { policy, commit, readArtifactDigest };
+}
+
+function sourceReaders(sourcesDir) {
+  let horizonDbSource;
+  const readHorizonDbSource = () => horizonDbSource ??= readBounded(join(sourcesDir, "horizondb.evidence"),
+    maxHorizonDbSourceBytes, "G6 horizondb raw evidence");
   const digests = new Map();
   const sourceDigests = (name) => {
     if (!digests.has(name)) {
@@ -149,12 +168,12 @@ function readContext(policyPath, sourcesDir, artifactPath) {
     }
     return digests.get(name);
   };
-  const readArtifactDigest = () => digestFile(artifactPath, maxG6ArtifactBytes, "G6 release artifact");
-  return { policy, commit, readArtifactDigest, sourceDigests };
+  return { readHorizonDbSource, sourceDigests };
 }
 
 export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir, artifactPath) {
-  const { policy, ...context } = readContext(policyPath, sourcesDir, artifactPath);
+  const { policy, ...context } = readContext(policyPath, artifactPath);
+  const sources = sourceReaders(sourcesDir);
   trustKey(policy);
   const input = readBounded(observationsPath, maxG6ReportBytes, "G6 observations");
   const bytes = input.at(-1) === 0x0a ? input.subarray(0, -1) : input;
@@ -167,10 +186,11 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
     const section = observations.metrics[name];
     requireCheck(section && typeof section === "object" && !Array.isArray(section) &&
       !Object.hasOwn(section, "source_sha256"), `G6 observations: ${name} must be an object without a supplied source digest`);
-    return [name, { ...section, source_sha256: context.sourceDigests(name) }];
+    const source_sha256 = name === "horizondb" ? sha256(sources.readHorizonDbSource()) : sources.sourceDigests(name);
+    return [name, { ...section, source_sha256 }];
   }));
   const evidence = { schema_version: schemaVersion, purpose, ...observations, metrics };
-  verifyObservations(evidence, policy, { ...context, now: Date.now() });
+  verifyObservations(evidence, policy, { ...context, ...sources, now: Date.now() });
   const payload = Buffer.from(JSON.stringify(evidence));
   requireCheck(payload.length <= maxG6ReportBytes, "G6 prepared report exceeds the verifier size limit");
   requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === context.commit,
@@ -191,13 +211,13 @@ function main([reportPath, signaturePath, sourcesDir, artifactPath, ...extra]) {
     process.exitCode = 1;
     return;
   }
-  const { policy, ...context } = readContext(policyPath, sourcesDir, artifactPath);
+  const { policy, ...context } = readContext(policyPath, artifactPath);
   const payload = readBounded(reportPath, maxG6ReportBytes, "G6 report");
   const signature = readBounded(signaturePath, 64, "G6 signature");
-  verifyReports(payload, signature, policy, { ...context, now: Date.now() });
+  verifyReports(payload, signature, policy, { ...context, ...sourceReaders(sourcesDir), now: Date.now() });
   runProof("bash", ["scripts/gates/verify-gate.sh", "G0-proof-coverage"]);
   runProof(process.execPath, ["scripts/gates/verify-lean-coverage.mjs", "scope", "--require-full"]);
-  verifyG6Evidence(payload, signature, policy, { ...context, proofPassed: true });
+  verifyG6Evidence(payload, signature, policy, { ...context, ...sourceReaders(sourcesDir), proofPassed: true });
   requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === context.commit,
     "G6 candidate checkout changed during proof verification");
   console.log(`[PASS] G6: qualified candidate ${context.commit} passed the full Lean gate and signed release evidence checks (artifact sha256:${policy.artifact_sha256}).`);

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticHorizonDbSource, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
@@ -23,10 +23,11 @@ const policy = {
 
 function fixture() {
   const metrics = validMetrics(commit);
+  metrics.horizondb.source_sha256 = artifactDigest(encode(syntheticHorizonDbSource(metrics.horizondb)));
   const incident = Date.parse("2026-01-07T00:00:00Z");
   Object.assign(metrics.pitr, { restore_point_ms: incident - 1000, incident_ms: incident, resumed_ms: incident + 5000 });
   return {
-    schema_version: 5, purpose: "staffmatch-g6-ga-release",
+    schema_version: 6, purpose: "staffmatch-g6-ga-release",
     repository: policy.repository, commit, environment: policy.environment, artifact_sha256: policy.artifact_sha256,
     observed_from: "2026-01-01T00:00:00Z", observed_until: "2026-01-07T23:59:59Z",
     source_runs: Object.fromEntries(Object.keys(metrics).map((section) => [section, `synthetic/${section}`])),
@@ -36,6 +37,7 @@ function fixture() {
 
 const options = (report, overrides) => ({
   commit, readArtifactDigest: () => policy.artifact_sha256, proofPassed: true, now,
+  readHorizonDbSource: () => encode(syntheticHorizonDbSource(report.metrics.horizondb)),
   sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
@@ -77,6 +79,7 @@ test("binds the signature to exact candidate identity, purpose and source runs",
   assert.throws(() => verifySigned({ ...report, schema_version: 2 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 3 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 4 }), /version or purpose/);
+  assert.throws(() => verifySigned({ ...report, schema_version: 5 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
@@ -130,7 +133,7 @@ test("the shell gate does not certify G6 when evidence is missing", () => {
   assert.doesNotMatch(result.stdout, /\[PASS\] G6/);
 });
 
-function signingFixture(t, { replaceArtifactDuringProof = false } = {}) {
+function signingFixture(t, { replaceDuringProof } = {}) {
   const base = mkdtempSync(join(tmpdir(), "staffmatch-g6-prepare-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const cwd = join(base, "candidate");
@@ -138,16 +141,18 @@ function signingFixture(t, { replaceArtifactDuringProof = false } = {}) {
   const policyPath = join(base, "trust.json");
   const input = join(base, "observations.json");
   const artifactPath = join(base, "release.bin");
+  const rawPath = (name) => join(sources, `${name}.evidence`);
   mkdirSync(join(cwd, "scripts"), { recursive: true });
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
-  if (replaceArtifactDuringProof) {
+  if (replaceDuringProof) {
+    const replacedPath = replaceDuringProof === "artifact" ? artifactPath : rawPath(replaceDuringProof);
     const shellGate = join(cwd, "scripts/gates/verify-gate.sh");
     writeFileSync(shellGate, 'if [[ "$1" == G0-proof-coverage ]]; then exit 0; fi\n' + readFileSync(shellGate, "utf8"));
     writeFileSync(join(cwd, "scripts/gates/verify-lean-coverage.mjs"), `
 import { writeFileSync } from "node:fs";
 if (process.argv.slice(2).join(" ") !== "scope --require-full") process.exit(1);
-writeFileSync(${JSON.stringify(artifactPath)}, "changed during proof verification");
+writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verification");
 `);
   }
   writeFileSync(policyPath, encode(policy));
@@ -173,10 +178,11 @@ writeFileSync(${JSON.stringify(artifactPath)}, "changed during proof verificatio
   Object.assign(observations.metrics.pitr, {
     restore_point_ms: current - 21_000, incident_ms: current - 20_000, resumed_ms: current - 10_000,
   });
-  const rawPath = (name) => join(sources, `${name}.evidence`);
   for (const [name, section] of Object.entries(observations.metrics)) {
     delete section.source_sha256;
-    writeFileSync(rawPath(name), Buffer.from(`synthetic ${name}\0\n`));
+    writeFileSync(rawPath(name), name === "horizondb"
+      ? encode(syntheticHorizonDbSource(section))
+      : Buffer.from(`synthetic ${name}\0\n`));
   }
   const run = (command, args, trust = policyPath) => {
     const result = spawnSync(command, args, { cwd, env: { ...process.env, STAFFMATCH_G6_TRUST_POLICY: trust }, timeout: 10_000 });
@@ -189,6 +195,7 @@ writeFileSync(${JSON.stringify(artifactPath)}, "changed during proof verificatio
   };
   const context = {
     commit: revision, readArtifactDigest: () => artifactDigest(readFileSync(artifactPath)), proofPassed: true, now: current,
+    readHorizonDbSource: () => readFileSync(rawPath("horizondb")),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
   const final = (bytes, ...args) => {
@@ -238,6 +245,8 @@ test("does not prepare payloads for stale or failing observations, ambiguous cla
   const publicCluster = structuredClone(observations);
   publicCluster.metrics.horizondb.network.public_access = "Enabled";
   bad(publicCluster, /horizondb\.network\.public_access/);
+  truncateSync(rawPath("horizondb"), 16 * 1024 ** 2 + 1);
+  bad(observations, /horizondb raw evidence: expected a bounded regular file/);
   unlinkSync(rawPath("horizondb"));
   bad(observations, /horizondb raw evidence: ENOENT/);
 });
@@ -281,11 +290,39 @@ test("requires the exact shipped artifact even when the report and signature are
 });
 
 test("checks the artifact again after the proof and coverage commands", (t) => {
-  const { prepare, final, artifactPath } = signingFixture(t, { replaceArtifactDuringProof: true });
+  const { prepare, final, artifactPath } = signingFixture(t, { replaceDuringProof: "artifact" });
   const { status, stdout: payload, stderr } = prepare();
   assert.equal(status, 0, stderr);
   const result = final(payload, artifactPath);
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
   assert.match(result.stderr, /release artifact bytes do not match the trusted SHA-256/);
+});
+
+test("rejects contradictory ARM originals during preparation and even with a valid signature over their digest", (t) => {
+  const { prepare, final, observations, artifactPath, rawPath } = signingFixture(t);
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const source = syntheticHorizonDbSource(observations.metrics.horizondb);
+  source.cluster.properties.network.publicAccess = "Enabled";
+  const bytes = encode(source);
+  writeFileSync(rawPath("horizondb"), bytes);
+
+  const report = JSON.parse(prepared.stdout);
+  report.metrics.horizondb.source_sha256 = artifactDigest(bytes);
+  for (const result of [prepare(), final(encode(report), artifactPath)]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, /G6 HorizonDB source:.*publicAccess/);
+  }
+});
+
+test("rejects source bytes replaced while the proof runs", (t) => {
+  const { prepare, final, artifactPath } = signingFixture(t, { replaceDuringProof: "load" });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const result = final(prepared.stdout, artifactPath);
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
+  assert.match(result.stderr, /load raw evidence digest does not match/);
 });

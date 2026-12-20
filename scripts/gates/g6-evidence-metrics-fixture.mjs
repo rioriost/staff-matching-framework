@@ -4,6 +4,29 @@ export function syntheticWasmFuzzLog(progressIterations, finalIterations = progr
   return `#${progressIterations}\tDONE   cov: 1 ft: 1 corp: 1/1b lim: 512 exec/s: 1 rss: 1Mb\nDone ${finalIterations} runs in 277 second(s)\n`;
 }
 
+export function syntheticHorizonDbSource({ resources, network }) {
+  return {
+    cluster: { id: resources.cluster, properties: { network: { publicAccess: network.public_access } } },
+    private_endpoint_connection: {
+      id: resources.private_endpoint_connection,
+      properties: {
+        privateEndpoint: { id: network.connection_endpoint_id },
+        privateLinkServiceConnectionState: { status: network.connection_status },
+      },
+    },
+    private_endpoint: {
+      id: resources.private_endpoint,
+      properties: {
+        provisioningState: network.endpoint_state,
+        privateLinkServiceConnections: [{ properties: {
+          privateLinkServiceId: network.endpoint_service_id, groupIds: network.endpoint_group_ids,
+        } }],
+      },
+    },
+    operations: "SYNTHETIC TEST ONLY",
+  };
+}
+
 function wasmObservation(commit, os) {
   const workloads = Object.fromEntries(["score", "compliance", "fuel_trap", "compliance_fuel_trap"].map((name) => [name, {
     max_ns: 5_000_000,

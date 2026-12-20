@@ -13,6 +13,7 @@ structure Evidence where
   stamp : Bool
   pitr : Bool
   horizondb : Bool
+  horizondb_source_matches : Bool
   prerequisites : Bool
 
 /-- The verifier supplies observations: a valid signature, an exact signed subject,
@@ -20,20 +21,20 @@ structure Evidence where
     coverage, and each report's verdict. This policy only combines them. -/
 def admits (e : Evidence) : Bool :=
   e.signature_valid && e.subject_matches && e.artifact_matches && e.fresh && e.proof_passed &&
-    e.coverage && e.load && e.stamp && e.pitr && e.horizondb && e.prerequisites
+    e.coverage && e.load && e.stamp && e.pitr && e.horizondb && e.horizondb_source_matches && e.prerequisites
 
 theorem admission_iff (e : Evidence) :
     admits e = true ↔
       e.signature_valid = true ∧ e.subject_matches = true ∧ e.artifact_matches = true ∧ e.fresh = true ∧
       e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.stamp = true ∧
-      e.pitr = true ∧ e.horizondb = true ∧ e.prerequisites = true := by
+      e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true := by
   simp [admits, Bool.and_eq_true, and_assoc]
 
 theorem rejects_iff_any_missing (e : Evidence) :
     admits e = false ↔
       e.signature_valid = false ∨ e.subject_matches = false ∨ e.artifact_matches = false ∨ e.fresh = false ∨
       e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.stamp = false ∨
-      e.pitr = false ∨ e.horizondb = false ∨ e.prerequisites = false := by
+      e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
 structure LoadObservation where
