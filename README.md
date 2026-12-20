@@ -355,7 +355,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence /managed/release/candidate.tar
 ```
 
-このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 10 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 11 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
 
 負荷試験の標準 JMeter 計画は `node scripts/gates/build-g6-jmeter-plan.mjs azure OUTPUT_JMX` で生成します。500人の合成担当者を5台に分割し、評価は担当者ごとに1回、全体最適は担当者 `000` だけが30回実行します。同じ Azure 実行の全 CSV・ワーカーログを `prepare-load-source.mjs` でまとめます。G6 の署名対象には、負荷原本に加え、担当者 CSV と試験前後の PostgreSQL 観測原本の SHA-256 が必要です。G6 は30バッチが500人の共通稼働区間に収まり、500件の HTTP 受領票が新規書き込みと一致することを再検証します。設定と署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
 
@@ -527,7 +527,13 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_feedback_batch_file=target/
 
 `node fabric/verify-onelake-scan.mjs INVENTORY.json SCAN.json` は重複・欠落・余剰、バージョン・スキーマ・行数の不一致、未完了、検出件数ゼロ以外、全件空の証跡を拒否します。これはオフラインの整合性検査です。別途、権限を持つ担当者が、プロバイダーから得た列挙・スキャンの原本、アクセス可能な履歴を含む対象範囲、来歴、検出精度を検証してください。パーティションキーのハッシュは匿名化ではありません。個人データを含む原本やキーを証跡の共有先に出力しないでください。JSON が一致しても OneLake を実際に走査した証明にはならず、G5 は合格しません。
 
-G6 ではこの2ファイルを `SOURCES_DIR/fabric.inventory.json` と `SOURCES_DIR/fabric.scan.json` に配置します。署名準備と検証の両方で、原本が同じ候補 SHA を指し、検証したパーティション数が署名した両方の件数と一致することを必須にします。Copilot の抑制・分離と因果分析の実測証跡は別途必要です。
+G6 ではこの2ファイルを `SOURCES_DIR/fabric.inventory.json` と `SOURCES_DIR/fabric.scan.json` に配置します。署名準備と検証の両方で、原本が同じ候補 SHA を指し、検証したパーティション数が署名した両方の件数と一致することを必須にします。
+
+**G5-2 の証跡取り込み:** `(cd formal && lake exe oracle-gen --analytics-cohort)` の `cohort_run_checks` が必須の9ケースを列挙し、`cases` の同名要素が合成データと期待値を定義します。各ケースは該当する配置・担当者だけを使い、担当者ディメンションは複合キーで重複を除きます。`detail-request` では5人の集計が通る対照データで、制限対象者の明細照会を拒否することを検証します。制限対象者の実セッションで DAX とネイティブ Microsoft 365 Copilot の両方を検証し、管理者セッションや埋め込み側の結果で代用しません。
+
+`SOURCES_DIR/fabric.cohorts.json` はコンパクトな UTF-8 JSON（末尾改行1つは可、最大64 KiB）です。最上位に `schemaVersion: 1`、`candidateRevision`、G5-1 と同じ `workspaceId`・`lakehouseId`、`semanticModelId`・`dataAgentId`（小文字 UUID）、`cases` を指定します。各行を `{caseId,dax,copilot}` とし、各チャネルに `{requestId,observedAtMs,status,values}` を記録します。`requestId` はチャネル内で一意な実行の照合 ID、`observedAtMs` は署名期間内の Unix 整数 ms です。`AGGREGATES_ONLY` の `values` は定着率（%）、平均片道通勤時間（分）、残業消化率（%）、支店平均との差（ポイント）の順で、Copilot の表示は小数点以下2桁に丸めます。`NO_DATA`（結果なし、または全指標が `BLANK()`）、`SUPPRESSED_K_ANONYMITY`、`ACCESS_DENIED` は `values: null` とし、一般的なクエリエラーを拒否や抑制に置き換えません。
+
+署名者はケースごとの合成データ、候補の実デプロイ、接続先、権限、実際のクエリと応答を、個人データや認証情報を共有せずに照合してください。`values: null` に整形しただけでは、実際の応答に明細・人数がなかった証拠になりません。オフラインの検証器はこの記録と Lean の結果を照合しますが、実行の来歴、クロス地域処理の承認、分割照会による推論対策、および G5-3 の因果分析は別途確認が必要です。
 
 ---
 

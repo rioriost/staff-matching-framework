@@ -92,7 +92,8 @@ export function verifyOneLakeScan(inventoryBytes, scanBytes) {
       "Scan is missing a matching unit, snapshot or row count");
     if (unit.partitionSha256 === null) schemas += 1;
   }
-  return { candidateRevision: inventory.candidateRevision, schemas, partitions: expected.size - schemas };
+  const { candidateRevision, workspaceId, lakehouseId } = inventory;
+  return { candidateRevision, workspaceId, lakehouseId, schemas, partitions: expected.size - schemas };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

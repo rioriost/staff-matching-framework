@@ -44,8 +44,9 @@ if (process.argv.includes("--lean-oracle")) {
   test("checks schema and partition observations independently and accepts a reordered scan", () => {
     const { inventory, scan } = fixture();
     scan.units.reverse();
+    const { candidateRevision, workspaceId, lakehouseId } = exampleScope;
     assert.deepEqual(verifyOneLakeScan(inventory, bytes(scan)),
-      { candidateRevision: exampleScope.candidateRevision, schemas: 1, partitions: 1 });
+      { candidateRevision, workspaceId, lakehouseId, schemas: 1, partitions: 1 });
   });
 
   test("rejects inventory byte changes and scan metadata from another lakehouse or revision", () => {

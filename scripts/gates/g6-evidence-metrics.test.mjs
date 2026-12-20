@@ -145,7 +145,7 @@ test("Wasm and Fabric prerequisites cannot pass with incomplete observations", (
   rejects((m) => { m.prerequisites.fabric.isolation_checks.passed = 0; }, /isolation_checks\.passed/);
 });
 
-test("signed Fabric metrics require exact lowercase digests for both scan originals", () => {
+test("signed Fabric metrics require exact lowercase digests for every original", () => {
   const path = /prerequisites\.fabric\.scan_sha256/;
   rejects((m) => { delete m.prerequisites.fabric.scan_sha256; }, path);
   rejects((m) => { m.prerequisites.fabric.scan_sha256.extra = "a".repeat(64); }, path);
@@ -154,5 +154,10 @@ test("signed Fabric metrics require exact lowercase digests for both scan origin
     rejects((m) => { delete m.prerequisites.fabric.scan_sha256[name]; }, diagnostic);
     rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "A".repeat(64); }, diagnostic);
     rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "a".repeat(63); }, diagnostic);
+  }
+  const cohortPath = /prerequisites\.fabric\.cohort_sha256/;
+  rejects((m) => { delete m.prerequisites.fabric.cohort_sha256; }, cohortPath);
+  for (const invalid of ["A".repeat(64), "a".repeat(63), { cohorts: "a".repeat(64) }]) {
+    rejects((m) => { m.prerequisites.fabric.cohort_sha256 = invalid; }, cohortPath);
   }
 });

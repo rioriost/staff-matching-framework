@@ -73,13 +73,15 @@ private def cases : List (String × Context × List Placement) :=
     ("empty-selection", { ctx with selectedPairs := some [] }, cohort opA 7 ++ noise),
     ("empty-dimension", { ctx with dimension := [] }, cohort opA 7 ++ noise),
     ("other-tenant-selection", { ctx with selectedPairs := some [foreignA] }, cohort opA 7 ++ noise),
+    ("other-tenant-selection-with-five", { ctx with selectedPairs := some [foreignA] },
+      cohort opA 7 ++ cohort foreignA 5),
     ("absent-dimension-pair", { ctx with selectedPairs := some [orphan] }, cohort orphan 7 ++ noise),
     ("other-tenant-data-only", ctx, cohort foreignA 7 ++ cohort foreignC 7),
     ("other-tenant-with-its-own-scope", { ctx with tenantId := tenantB },
       cohort foreignA 7 ++ cohort foreignC 4 ++ noise),
     ("sibling-branch-cannot-raise-five", ctx, cohort opA 4 ++ [placement siblingA 5]),
     ("sibling-branch-cannot-change-released-baseline", ctx,
-      zeroRows ++ cohort opB 5 ++ [placement siblingA 55, placement siblingA 57]),
+      zeroRows ++ cohort opB 5 ++ [placement siblingA 55, placement siblingA 57, placement foreignA 59]),
     ("sibling-branch-selected", { ctx with selectedPairs := some [siblingA] }, cohort opA 7 ++ cohort siblingA 7),
     ("sibling-branch-with-its-own-scope", { ctx with branchId := some branchB }, cohort opA 7 ++ cohort siblingA 5),
     ("no-branch", { ctx with branchId := none }, cohort opA 7 ++ cohort siblingA 7),
@@ -163,6 +165,18 @@ private def scanCases : List Json :=
     Json.mkObj [("name", toJson name), ("inventory", toJson (expected.map (Json.mkObj ∘ unitFields))),
       ("scan", toJson (actual.map resultJson)), ("accepted", toJson (oneLakeScanEvidenceAccepted expected actual))]
 
+private def cohortRunChecks : List Json :=
+  releaseCohortChecks.map fun c =>
+    Json.mkObj [("id", toJson c.id), ("group", toJson c.group),
+      ("dax", toJson c.dax), ("copilot", toJson c.copilot)]
+
+private def cohortRunCases : List Json :=
+  let required := releaseCohortChecks.map CohortRunCheck.id
+  let observations := [required, required.reverse, [], required.drop 1, "unknown" :: required.drop 1,
+    required.head! :: required.take (required.length - 1), "unknown" :: required]
+  observations.map fun observed =>
+    Json.mkObj [("ids", toJson observed), ("accepted", toJson (cohortRunCasesComplete observed))]
+
 def json : Json :=
   let projectionCases :=
     [["tenant_id", "operator_id", "retained_180d"], ["tenant_id", "actual_commute_minutes"]] ++
@@ -172,6 +186,8 @@ def json : Json :=
     ("prohibited_columns", toJson prohibitedAnalyticsColumns),
     ("projection_cases", toJson (projectionCases.map fun columns =>
       Json.mkObj [("columns", toJson columns), ("allowed", toJson (analyticsProjectionAllowed columns))])),
-    ("onelake_scan_cases", toJson scanCases)]
+    ("onelake_scan_cases", toJson scanCases),
+    ("cohort_run_checks", toJson cohortRunChecks),
+    ("cohort_run_cases", toJson cohortRunCases)]
 
 end AnalyticsCohortOracle

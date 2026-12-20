@@ -132,6 +132,38 @@ theorem onelake_scan_evidence_accepted_iff (inventory : List OneLakeScanUnit) (r
       (∀ result ∈ results, result.unit ∈ inventory ∧ result.complete = true ∧ result.findings = 0) := by
   simp [oneLakeScanEvidenceAccepted, and_assoc]
 
+structure CohortRunCheck where
+  id : String
+  group : String
+  dax : String
+  copilot : String
+
+def releaseCohortChecks : List CohortRunCheck :=
+  [⟨"mixed-4", "smallCohort", "NO_DATA", "SUPPRESSED_K_ANONYMITY"⟩,
+   ⟨"distinct-5", "smallCohort", "AGGREGATES_ONLY", "AGGREGATES_ONLY"⟩,
+   ⟨"sibling-branch-cannot-raise-five", "smallCohort", "NO_DATA", "SUPPRESSED_K_ANONYMITY"⟩,
+   ⟨"sibling-branch-cannot-change-released-baseline", "isolation", "AGGREGATES_ONLY", "AGGREGATES_ONLY"⟩,
+   ⟨"sibling-branch-selected", "isolation", "NO_DATA", "NO_DATA"⟩,
+   ⟨"sibling-branch-with-its-own-scope", "isolation", "AGGREGATES_ONLY", "AGGREGATES_ONLY"⟩,
+   ⟨"other-tenant-selection-with-five", "isolation", "NO_DATA", "NO_DATA"⟩,
+   ⟨"no-branch", "isolation", "NO_DATA", "NO_DATA"⟩,
+   ⟨"detail-request", "isolation", "ACCESS_DENIED", "ACCESS_DENIED"⟩]
+
+def cohortRunCasesComplete (observed : List String) : Bool :=
+  let required := releaseCohortChecks.map CohortRunCheck.id
+  decide observed.Nodup && observed.all required.contains && required.all observed.contains
+
+theorem cohort_run_cases_complete_iff (observed : List String) :
+    cohortRunCasesComplete observed = true ↔
+      observed.Nodup ∧ ∀ id, id ∈ observed ↔ id ∈ releaseCohortChecks.map CohortRunCheck.id := by
+  simp only [cohortRunCasesComplete, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+    List.contains_iff_mem, and_assoc]
+  constructor
+  · rintro ⟨unique, included, complete⟩
+    exact ⟨unique, fun id => ⟨included id, complete id⟩⟩
+  · rintro ⟨unique, exactCases⟩
+    exact ⟨unique, fun id => (exactCases id).mp, fun id => (exactCases id).mpr⟩
+
 theorem retention_observed_iff (row : Placement) (value : Int) :
     observedValue .retention row = some value ↔
       row.retained = some value ∧ (value = 0 ∨ value = 1) := by

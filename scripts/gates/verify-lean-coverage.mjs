@@ -26,6 +26,12 @@ const sourceChecks = new Map([
     usesOracle: true,
     evidence: /^\[OK\] OneLake scan evidence completeness: [1-9]\d* Lean oracle cases\.$/m,
   }],
+  ["fabric-cohort-evidence", {
+    args: ["fabric/verify-cohort-run.test.mjs", "--lean-oracle"],
+    selfTests: ["--test", "fabric/verify-cohort-run.test.mjs"],
+    usesOracle: true,
+    evidence: /^\[OK\] Fabric cohort-run evidence: [1-9]\d* Lean suite cases and [1-9]\d* required controls\.$/m,
+  }],
   ["recovery-inventory", {
     args: ["scripts/gates/collect-recovery-inventory.test.mjs", "--lean-oracle"],
     usesOracle: true,

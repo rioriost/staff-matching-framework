@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
+import { cohortRunFixture } from "../../fabric/cohort-run-fixture.mjs";
+import { verifyFabricCohortRun } from "../../fabric/verify-cohort-run.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { encodeLoadSource } from "./verify-load-source.mjs";
+
+const fabricLocation = {
+  workspaceId: "00000000-0000-0000-0000-000000000002", lakehouseId: "00000000-0000-0000-0000-000000000003",
+};
+const cohortObservedAtMs = Date.parse("2026-01-07T00:10:00.500Z");
 
 export function syntheticWasmFuzzLog(progressIterations, finalIterations = progressIterations) {
   return `#${progressIterations}\tDONE   cov: 1 ft: 1 corp: 1/1b lim: 512 exec/s: 1 rss: 1Mb\nDone ${finalIterations} runs in 277 second(s)\n`;
@@ -37,10 +44,7 @@ export function syntheticOneLakeScan(commit, partitions = 3) {
   const units = [schema, ...Array.from({ length: partitions }, (_, i) => ({
     ...schema, partitionSha256: createHash("sha256").update(`synthetic-partition-${i}`).digest("hex"), rows: i + 1,
   }))];
-  const scope = {
-    schemaVersion: 1, candidateRevision: commit,
-    workspaceId: "00000000-0000-0000-0000-000000000002", lakehouseId: "00000000-0000-0000-0000-000000000003",
-  };
+  const scope = { schemaVersion: 1, candidateRevision: commit, ...fabricLocation };
   const inventory = Buffer.from(JSON.stringify({ ...scope, units }));
   const scan = Buffer.from(JSON.stringify({
     ...scope, inventorySha256: createHash("sha256").update(inventory).digest("hex"),
@@ -51,6 +55,10 @@ export function syntheticOneLakeScan(commit, partitions = 3) {
     })),
   }));
   return { inventory, scan };
+}
+
+export function syntheticFabricCohorts(candidateRevision, observedAtMs = cohortObservedAtMs, location = {}) {
+  return Buffer.from(JSON.stringify(cohortRunFixture({ candidateRevision, ...fabricLocation, ...location, observedAtMs })));
 }
 
 function wasmObservation(commit, os) {
@@ -77,7 +85,11 @@ export function validMetrics(commit) {
   const pool = `${cluster}/pools/synthetic-pool`;
   const endpoint = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-network/providers/Microsoft.Network/privateEndpoints/synthetic-endpoint";
   const coverage = (covered) => ({ covered, total: 100 });
-  const complete = () => ({ passed: 1, total: 1 });
+  const complete = (count = 1) => ({ passed: count, total: count });
+  const cohortBytes = syntheticFabricCohorts(commit);
+  const { smallCohort, isolation } = verifyFabricCohortRun(cohortBytes, {
+    candidateRevision: commit, ...fabricLocation, startMs: cohortObservedAtMs - 1_000, endMs: cohortObservedAtMs + 1_000,
+  });
   return {
     coverage: {
       source_sha256: "a".repeat(64),
@@ -200,8 +212,9 @@ export function validMetrics(commit) {
         pii_findings: 0,
         scan_sha256: Object.fromEntries(Object.entries(syntheticOneLakeScan(commit)).map(
           ([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])),
-        small_cohort_checks: complete(),
-        isolation_checks: complete(),
+        cohort_sha256: createHash("sha256").update(cohortBytes).digest("hex"),
+        small_cohort_checks: complete(smallCohort),
+        isolation_checks: complete(isolation),
         live_causal_checks: complete(),
       },
     },

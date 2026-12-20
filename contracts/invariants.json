@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 233,
+  "theorems_count": 235,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -628,6 +628,18 @@
       "ci_gates": ["G0", "G6"]
     },
     {
+      "id": "INV-RELEASE-51",
+      "name": "signed_cohort_counts_match_verified_originals",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.fabric_cohorts_match_iff",
+      "lean_definitions": ["ReleaseAdmission.fabricCohortsMatch"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "G6 requires each positive suppression and isolation count measured from the verified artifacts to equal both the signed passed count and the signed total. A signed assertion alone cannot satisfy this conjunct.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
       "id": "INV-AUDIT-21",
       "name": "disclosure_audit_entries_preserve_tenant_sequence_and_predecessor",
       "lean_module": "StaffMatchingSpec.AuditChain",
@@ -704,6 +716,18 @@
       "requires_source_check": "onelake-scan-evidence",
       "description": "Each independent inventory unit must have one complete zero-finding observation at the same Delta snapshot and row count, with no extras, a matching schema for every partition and nonempty observed data. Generated cases exercise the offline verifier, not deployed OneLake provenance or scanner accuracy.",
       "ci_gates": ["G0"]
+    },
+    {
+      "id": "INV-ANALYTICS-50",
+      "name": "signed_cohort_observations_cover_every_required_control_once",
+      "lean_module": "StaffMatchingSpec.AnalyticsCohort",
+      "lean_theorem": "AnalyticsCohort.cohort_run_cases_complete_iff",
+      "lean_definitions": ["AnalyticsCohort.releaseCohortChecks", "AnalyticsCohort.cohortRunCasesComplete"],
+      "sub_theorems": [],
+      "proof_suites": ["fabric-cohort-evidence", "release-admission"],
+      "requires_source_check": "fabric-cohort-evidence",
+      "description": "Each required suppression or isolation control must be represented exactly once. G6 checks normalized DAX and Copilot statuses, Lean-derived aggregate expectations and the resulting counts for the signed candidate, OneLake location and observation window. Real query, fixture, permission and response provenance still require independent review.",
+      "ci_gates": ["G0", "G6"]
     },
     {
       "id": "INV-TAGS-19",
@@ -1093,6 +1117,10 @@
     "onelake-scan-evidence": {
       "oracle": ["--analytics-cohort"],
       "source_check": "onelake-scan-evidence"
+    },
+    "fabric-cohort-evidence": {
+      "oracle": ["--analytics-cohort"],
+      "source_check": "fabric-cohort-evidence"
     },
     "audit-chain": {
       "oracle": ["--audit-chain"],
