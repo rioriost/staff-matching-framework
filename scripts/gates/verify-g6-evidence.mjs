@@ -5,7 +5,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { readBounded, readRegular } from "./read-regular-file.mjs";
-import { verifyHorizonDbSource } from "./verify-horizondb-source.mjs";
+import { maxHorizonDbSourceBytes, verifyHorizonDbSource } from "./verify-horizondb-source.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -14,7 +14,6 @@ const schemaVersion = 6;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
-const maxHorizonDbSourceBytes = 16 * 1024 ** 2;
 const requiredReports = ["coverage", "load", "stamp", "pitr", "horizondb", "prerequisites"];
 const observationKeys = [
   "repository", "commit", "artifact_sha256", "environment", "observed_from", "observed_until", "source_runs", "metrics",

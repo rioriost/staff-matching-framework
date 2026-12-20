@@ -213,7 +213,7 @@ function armId(value, path, provider, types) {
   return { scope: match[1].toLowerCase(), id: value.toLowerCase(), name: parts.at(-1).toLowerCase() };
 }
 
-function verifyHorizonDb(metrics) {
+export function verifyHorizonDb(metrics) {
   const horizon = section(metrics, "horizondb", [
     "resources", "cluster_state", "pool_state", "parameters_sync_status", "preloaded_libraries",
     "schemas", "all_candidate_mcmf_verified", "three_party_ledger_verified", "production_smoke_verified", "network",

@@ -1,6 +1,8 @@
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const resourceKeys = ["cluster", "private_endpoint_connection", "private_endpoint"];
 
+export const maxHorizonDbSourceBytes = 16 * 1024 ** 2;
+
 function check(condition, message) {
   if (!condition) throw new Error(`G6 HorizonDB source: ${message}`);
 }
