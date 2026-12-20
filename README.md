@@ -359,6 +359,8 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
 
 負荷試験は、Azure Load Testing から同一実行の全エンジンの JMeter CSV を取得し、`node scripts/gates/prepare-load-source.mjs SOURCE_RUN SOURCES_DIR ENGINE_CSV...` で `load.evidence` を作成します。標準出力の件数・エラー数・サンプル配列を `metrics.load` に反映します。G6 は原本から再計算し、署名済みの値と照合します。必要なサンプラー名、時刻、署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
 
+1万件バッチの `batch_items` は、単一の全体最適要求で処理した異なる適格スタッフの人数です。複数の小さな要求の合算や、適格辺の数とは区別します。ローカルでは隔離 PostgreSQL 17 に `production_api_fixture.sql` と [`g6_batch_fixture.sql`](db/tests/g6_batch_fixture.sql) を順に読み込み、`ANALYZE` 後に `STAFFMATCH_TEST_DB_URL` と `HORIZONDB_CA_CERT` を設定して `cargo test --locked -p staff-matching-api-bff --lib tests::production_solves_the_whole_g6_batch_fixture_via_tls -- --ignored --exact --nocapture` を実行できます。500求人・10,000人・20,000辺の単一連結グラフを既知の最適解と照合します。ローカルの合成データによる正しさの確認であり、G6 の負荷証跡ではありません。
+
 `horizondb.evidence` を作るには、保存済みの ARM 応答3件と運用記録を用意し、`node scripts/gates/prepare-horizondb-source.mjs OBSERVATIONS_JSON CLUSTER_JSON CONNECTION_JSON ENDPOINT_JSON OPERATIONS_TXT SOURCES_DIR` を実行します。応答と観測値が一致する場合だけ新規作成し、既存の証跡は上書きしません。Azure には接続せず、応答の出所や実環境の DNS・TLS は署名者が別途確認します。
 
 候補の実行環境から接続結果を記録するには、`node scripts/gates/collect-horizondb-runtime.mjs FULL_SHA READ_WRITE_FQDN PRIVATE_ENDPOINT_IPV4` を実行します。読み書き用 FQDN と Private Endpoint の NIC に割り当てられた IPv4 を Azure の記録から取得してください。接続には `psql` と `PGUSER`、`PGDATABASE`、`PGSSLROOTCERT`（信頼する CA ファイル）、`PGPASSFILE`（権限 `0600` のパスワードファイル）が必要です。両ファイルは絶対パスで指定し、ポートが 5432 以外の場合は `PGPORT` も指定します。名前解決がその IPv4 のみを返し、同じ IPv4 への `verify-full` と `SELECT 1` が成功した場合だけ、認証情報を含まない JSON を標準出力に出します。出力は運用記録に添付できますが、ARM の出所確認や独立署名の代わりにはなりません。

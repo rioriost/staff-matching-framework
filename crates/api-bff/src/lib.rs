@@ -2544,6 +2544,53 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires db/tests/g6_batch_fixture.sql and a disposable production TLS connection"]
+    async fn production_solves_the_whole_g6_batch_fixture_via_tls() {
+        let app = production_fixture_app("STAFFMATCH_TEST_DB_URL");
+        let start = std::time::Instant::now();
+        let response = app
+            .oneshot(production_fixture_allocation(
+                "00000000-0000-0000-0000-000000000092",
+            ))
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let result = &payload["result"];
+        assert_eq!(result["total_jobs"], 500);
+        assert_eq!(result["candidate_staff"], 10_000);
+        assert_eq!(result["feasible_edges"], 20_000);
+        assert_eq!(result["optimality_scope"], "all_eligible_candidates");
+        assert_eq!(result["connected_components"], 1);
+        assert_eq!(result["solved_components"], 1);
+        assert_eq!(result["total_utility_score"], 494.25);
+
+        let mut expected: std::collections::BTreeMap<_, _> = (1..=500)
+            .map(|n| {
+                (
+                    format!("b6500000-0000-4000-8000-{n:012}"),
+                    format!("b6600000-0000-4000-8000-{:012}", n * 100 + 1),
+                )
+            })
+            .collect();
+        for assignment in result["assignments"].as_array().unwrap() {
+            let job = assignment["job_id"].as_str().unwrap();
+            let staff = expected.remove(job).expect("one assignment per job");
+            assert_eq!(
+                assignment["staff_id"].as_str(),
+                Some(staff.as_str()),
+                "{job}"
+            );
+            assert_eq!(assignment["final_score"], 0.9885, "{job}");
+        }
+        assert!(expected.is_empty(), "not all 500 jobs were assigned");
+        eprintln!("Synthetic batch through TLS (not G6 evidence): {elapsed:?}");
+    }
+
+    #[tokio::test]
     #[ignore = "requires the missing-grant role in db/tests/production_api_fixture.sql"]
     async fn production_readiness_rejects_missing_dispatch_grant() {
         let repo = production_fixture_repo("STAFFMATCH_TEST_DB_MISSING_GRANT_URL");
