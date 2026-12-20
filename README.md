@@ -141,6 +141,8 @@ cd staff-matching-framework
 
 **リリース必須チェック** `Release gate: Lean proof and implementation coverage` は、PR・`main`・`v*` タグで同じリビジョンの証明監査と実装テストを要求します。このチェックと `G6` は、対象項目すべてに証明と実装照合がそろわない限り不合格です。[Lean 対象台帳](./contracts/lean-coverage-scope.json) は、仕様と実装から特定した論理ポリシーを未モデル化のものも含めて数えます。`node scripts/gates/verify-lean-coverage.mjs scope` で対応率と未対応項目を確認できます。利用可能な外部サービスの状態、実環境の性能・障害復旧、Rust/SQL の行数はこの率に含めません。
 
+`Release gate: BFF container package` は同じリビジョンの `Dockerfile` を使って配布イメージを作り、外部ネットワークから隔離して起動します。Rust とベースイメージのダイジェストを固定し、ビルドには `Cargo.lock` を必須にします。非 root 実行、デフォルトの本番モード、認証なし・DB 未接続の拒否を配布イメージで確認するチェックです。本番の DB 接続や G6 の運用証跡とは別です。
+
 PR のマージでこの結果を強制するには、GitHub の `main` のルールで上記のチェックを必須に設定します。ワークフローだけではタグの作成やリリースの公開を制限しません。
 
 [不変条件レジストリ](./contracts/invariants.json) の各バインディングには、対象を命題に含む定理と必須実装テストが必要です。Lean モデル内の定義の対応率も別に計測し、未読込の仕様モジュール、未登録の定義・定理、未許可の公理、オラクル差分、Rust テスト未実行、pgTAP の失敗・スキップを拒否します。新しいポリシーは証明を追加する前でも対象台帳に登録します。

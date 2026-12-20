@@ -2,16 +2,16 @@
 # Multi-stage Dockerfile for Staff Matching SaaS Framework (Headless BFF + UI)
 # Deployed via Azure Container Apps (`azd up` / `remoteBuild: true`)
 # =============================================================================
-FROM rust:bookworm AS builder
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY contracts ./contracts
 
-RUN cargo build --release --bin staff-matching-api-bff
+RUN cargo build --locked --release --bin staff-matching-api-bff
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

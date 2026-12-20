@@ -211,6 +211,22 @@ jobs:
       - name: Require full Lean-eligible proof and implementation coverage
         run: node scripts/gates/verify-lean-coverage.mjs scope --require-full
 
+  bff-package:
+    name: "Release gate: BFF container package"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the packaged production BFF
+        run: |
+          image="staffmatch-bff-ci:$GITHUB_SHA"
+          docker build --tag "$image" .
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = '["/app/staff-matching-api-bff"]'
+          docker run --rm --network none --read-only --tmpfs /tmp --interactive \
+            --entrypoint /bin/bash "$image" -s < scripts/gates/verify-bff-image.sh
+
   # ===========================================================================
   # Stage 1 (PR Gate): UI Contract & Static Fabric Config
   # ===========================================================================
