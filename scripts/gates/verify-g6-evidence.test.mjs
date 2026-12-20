@@ -5,15 +5,18 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, trun
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { syntheticHorizonDbSource, syntheticLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticHorizonDbSource, syntheticQualifiedLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
 import { schemaVersion, verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
 const now = Date.parse("2026-01-08T00:00:00Z");
-const loadEvidence = syntheticLoadEvidence("synthetic/load", Date.parse("2026-01-07T00:10:00Z"));
+const loadEvidence = syntheticQualifiedLoadEvidence("synthetic/load", Date.parse("2026-01-07T00:10:00Z"), commit);
 const artifact = Buffer.from("synthetic release artifact\0\n");
 const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const evaluationDigests = (evaluations) =>
+  Object.fromEntries(Object.entries(evaluations).map(([name, bytes]) => [name, artifactDigest(bytes)]));
+const evaluationFiles = { actors: "load.actors.csv", before: "load.before.json", after: "load.after.json" };
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const policy = {
   schema_version: 1,
@@ -25,7 +28,9 @@ const policy = {
 
 function fixture() {
   const metrics = validMetrics(commit);
-  Object.assign(metrics.load, structuredClone(loadEvidence.metrics), { source_sha256: artifactDigest(loadEvidence.bytes) });
+  Object.assign(metrics.load, structuredClone(loadEvidence.metrics), {
+    source_sha256: artifactDigest(loadEvidence.bytes), evaluation_sha256: evaluationDigests(loadEvidence.evaluations),
+  });
   metrics.horizondb.source_sha256 = artifactDigest(encode(syntheticHorizonDbSource(metrics.horizondb)));
   const incident = Date.parse("2026-01-07T00:00:00Z");
   Object.assign(metrics.pitr, { restore_point_ms: incident - 1000, incident_ms: incident, resumed_ms: incident + 5000 });
@@ -42,6 +47,7 @@ const options = (report, overrides) => ({
   commit, readArtifactDigest: () => policy.artifact_sha256, proofPassed: true, now,
   readHorizonDbSource: () => encode(syntheticHorizonDbSource(report.metrics.horizondb)),
   readLoadSource: () => loadEvidence.bytes,
+  readLoadEvaluations: () => loadEvidence.evaluations,
   sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
@@ -57,6 +63,43 @@ test("accepts a complete synthetic signed report only after proof and raw source
   assert.throws(() => verifySigned(report, { proofPassed: "true" }), /full Lean proof/);
   assert.throws(() => verifySigned(report, { readArtifactDigest: () => "a".repeat(64) }), /release artifact bytes/);
   assert.throws(() => verifySigned(report, { sourceDigests: () => "a".repeat(64) }), /raw evidence digest/);
+});
+
+test("binds every evaluation original to its exact signed digest", () => {
+  const report = fixture();
+  for (const [name, bytes] of Object.entries(loadEvidence.evaluations)) {
+    const changed = { ...loadEvidence.evaluations, [name]: Buffer.concat([bytes, Buffer.from("\n")]) };
+    assert.throws(() => verifySigned(report, { readLoadEvaluations: () => changed }), /evaluation.*digest/, name);
+  }
+  const { actors, before, after } = report.metrics.load.evaluation_sha256;
+  for (const digests of [undefined, { actors, before }, { actors, before, after, extra: after },
+    { actors, before, after: "A".repeat(64) }]) {
+    report.metrics.load.evaluation_sha256 = digests;
+    assert.throws(() => verifySigned(report), /metrics\.load\.evaluation_sha256/);
+  }
+});
+
+test("requires the signed operator count to match the fresh verdicts", () => {
+  const report = fixture();
+  report.metrics.load.concurrent_operators = 501;
+  assert.throws(() => verifySigned(report), /operator count/);
+});
+
+test("bounds both database observations by the signed window at microsecond precision", () => {
+  const report = { ...fixture(), observed_from: "2026-01-07T00:00:00Z", observed_until: "2026-01-07T00:10:01Z" };
+  const verifyWithDbTimes = (lowerOffset, upperOffset) => {
+    const evaluations = { ...loadEvidence.evaluations };
+    for (const [name, time, offset] of [
+      ["before", report.observed_from, lowerOffset], ["after", report.observed_until, upperOffset],
+    ]) {
+      evaluations[name] = encode({ ...JSON.parse(evaluations[name]), observed_us: Date.parse(time) * 1_000 + offset });
+    }
+    report.metrics.load.evaluation_sha256 = evaluationDigests(evaluations);
+    return verifySigned(report, { readLoadEvaluations: () => evaluations });
+  };
+  assert.doesNotThrow(() => verifyWithDbTimes(0, 0));
+  assert.throws(() => verifyWithDbTimes(-1, 0), /evaluation.*observation window/);
+  assert.throws(() => verifyWithDbTimes(0, 1), /evaluation.*observation window/);
 });
 
 test("a valid signature cannot report a batch size larger than the smallest successful batch", () => {
@@ -85,13 +128,12 @@ test("binds the signature to exact candidate identity, purpose and source runs",
     assert.throws(() => verifySigned({ ...report, [field]: wrong }), /does not match/, field);
   }
   assert.throws(() => verifySigned({ ...report, purpose: "demo" }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 1 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 2 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 3 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 4 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 5 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 6 }), /version or purpose/);
-  assert.throws(() => verifySigned({ ...report, schema_version: 7 }), /version or purpose/);
+  for (let version = 1; version < 8; version++) {
+    assert.throws(() => verifySigned({ ...report, schema_version: version }), /version or purpose/, `schema v${version}`);
+  }
+  const v8 = { ...fixture(), schema_version: 8 };
+  delete v8.metrics.load.evaluation_sha256;
+  assert.throws(() => verifySigned(v8), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
@@ -155,18 +197,22 @@ function signingFixture(t, { replaceDuringProof, proofPasses, hostedOptions } = 
   const input = join(base, "observations.json");
   const artifactPath = join(base, "release.bin");
   const rawPath = (name) => join(sources, `${name}.evidence`);
+  const evaluationPath = (name) => join(sources, evaluationFiles[name]);
   mkdirSync(join(cwd, "scripts"), { recursive: true });
   mkdirSync(bin);
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
   if (replaceDuringProof || proofPasses !== undefined) {
-    const replacedPath = replaceDuringProof === "artifact" ? artifactPath : replaceDuringProof && rawPath(replaceDuringProof);
+    const evaluationChanged = Object.hasOwn(evaluationFiles, replaceDuringProof);
+    const replacedPath = evaluationChanged ? evaluationPath(replaceDuringProof) :
+      replaceDuringProof === "artifact" ? artifactPath : replaceDuringProof && rawPath(replaceDuringProof);
+    const change = evaluationChanged ? 'appendFileSync(path, "\\n")' : 'writeFileSync(path, "changed during proof verification")';
     const shellGate = join(cwd, "scripts/gates/verify-gate.sh");
     writeFileSync(shellGate, 'if [[ "$1" == G0-proof-coverage ]]; then exit 0; fi\n' + readFileSync(shellGate, "utf8"));
     writeFileSync(join(cwd, "scripts/gates/verify-lean-coverage.mjs"), `
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 if (process.argv.slice(2).join(" ") !== "scope --require-full" || ${proofPasses === false}) process.exit(1);
-${replacedPath ? `writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verification");` : ""}
+${replacedPath ? `const path = ${JSON.stringify(replacedPath)};\n${change};` : ""}
 `);
   }
   writeFileSync(policyPath, encode(policy));
@@ -204,8 +250,12 @@ console.log(JSON.stringify(routes[endpoint]));
   Object.assign(observations.metrics.pitr, {
     restore_point_ms: current - 21_000, incident_ms: current - 20_000, resumed_ms: current - 10_000,
   });
-  const load = syntheticLoadEvidence(observations.source_runs.load, current - 50_000);
+  const load = syntheticQualifiedLoadEvidence(observations.source_runs.load, current - 50_000, revision);
   Object.assign(observations.metrics.load, load.metrics);
+  delete observations.metrics.load.evaluation_sha256;
+  for (const [name, bytes] of Object.entries(load.evaluations)) {
+    writeFileSync(evaluationPath(name), bytes, { mode: 0o600 });
+  }
   for (const [name, section] of Object.entries(observations.metrics)) {
     delete section.source_sha256;
     writeFileSync(rawPath(name), name === "horizondb"
@@ -228,6 +278,8 @@ console.log(JSON.stringify(routes[endpoint]));
     commit: revision, readArtifactDigest: () => artifactDigest(readFileSync(artifactPath)), proofPassed: true, now: current,
     readHorizonDbSource: () => readFileSync(rawPath("horizondb")),
     readLoadSource: () => readFileSync(rawPath("load")),
+    readLoadEvaluations: () =>
+      Object.fromEntries(Object.keys(evaluationFiles).map((name) => [name, readFileSync(evaluationPath(name))])),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
   const gate = (name, bytes, ...args) => {
@@ -237,7 +289,7 @@ console.log(JSON.stringify(routes[endpoint]));
     writeFileSync(sigPath, sign(null, bytes, privateKey));
     return run("bash", ["scripts/gates/verify-gate.sh", name, reportPath, sigPath, sources, ...args]);
   };
-  return { cwd, observations, prepare, context, rawPath, artifactPath,
+  return { cwd, observations, prepare, context, rawPath, evaluationPath, artifactPath,
     final: (...args) => gate("G6", ...args), offline: (...args) => gate("G6-evidence", ...args) };
 }
 
@@ -275,14 +327,17 @@ test("a successful hosted check cannot substitute for mandatory local proof cove
   assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6:/);
 });
 
-test("prepares exact signable bytes with hashes of all six original files without granting admission", (t) => {
+test("prepares signable hashes for all six sources and three evaluation originals without granting admission", (t) => {
   const { prepare, context, rawPath } = signingFixture(t);
   const result = prepare();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /^\[UNSIGNED\]/);
   assert.doesNotMatch(result.stderr, /\[PASS\]/);
   const bytes = result.stdout;
-  assert.deepEqual(bytes, encode(JSON.parse(bytes)));
+  const report = JSON.parse(bytes);
+  assert.deepEqual(bytes, encode(report));
+  assert.equal(report.schema_version, 9);
+  assert.deepEqual(report.metrics.load.evaluation_sha256, evaluationDigests(context.readLoadEvaluations()));
   const signature = sign(null, bytes, privateKey);
   assert.doesNotThrow(() => verifyG6Evidence(bytes, signature, policy, context));
   assert.throws(() => verifyG6Evidence(bytes, Buffer.alloc(64), policy, context), /signature/);
@@ -306,6 +361,9 @@ test("does not prepare payloads for stale or failing observations, ambiguous cla
   const badMetrics = structuredClone(observations);
   badMetrics.metrics.coverage.source_sha256 = "a".repeat(64);
   bad(badMetrics, /without a supplied source digest/);
+  const suppliedEvaluations = structuredClone(observations);
+  suppliedEvaluations.metrics.load.evaluation_sha256 = validMetrics(commit).load.evaluation_sha256;
+  bad(suppliedEvaluations, /must not supply evaluation_sha256/);
   const failed = structuredClone(observations);
   failed.metrics.prerequisites.wasm.macos.fuzz.exit_code = 1;
   bad(failed, /wasm\.macos\.fuzz/);
@@ -392,6 +450,77 @@ test("rejects source bytes replaced while the proof runs", (t) => {
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
   assert.match(result.stderr, /load raw evidence digest does not match/);
+});
+
+test("checks exact evaluation observations again after the proof", (t) => {
+  const { prepare, final, artifactPath } = signingFixture(t, { replaceDuringProof: "before" });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const result = final(prepared.stdout, artifactPath);
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
+  assert.match(result.stderr, /load evaluation before raw evidence digest does not match/);
+});
+
+test("requires the evaluation originals for both preparation and signed admission", (t) => {
+  const { prepare, final, artifactPath, evaluationPath } = signingFixture(t, { proofPasses: true });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  unlinkSync(evaluationPath("actors"));
+  for (const result of [prepare(), final(prepared.stdout, artifactPath)]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, /load evaluation actors raw evidence: ENOENT/);
+  }
+});
+
+test("a valid signature cannot place a batch outside the verified common operator window", () => {
+  const report = fixture();
+  const source = JSON.parse(loadEvidence.bytes);
+  const firstBatch = /STAFFMATCH_BATCH_OK start_ms=(\d+)/.exec(source.engines[0].worker_log);
+  assert.ok(firstBatch);
+  source.engines[0].worker_log = source.engines[0].worker_log.replace(
+    /STAFFMATCH_ACTOR_END actor=000 at_ms=\d+/, `STAFFMATCH_ACTOR_END actor=000 at_ms=${firstBatch[1]}`);
+  const raw = encode(source);
+  report.metrics.load.source_sha256 = artifactDigest(raw);
+  assert.throws(() => verifySigned(report, { readLoadSource: () => raw }), /batch attempts must lie inside the common actor window/);
+});
+
+test("preparation and a valid signature reject rehashed pre-existing or replayed verdicts", (t) => {
+  const { prepare, final, artifactPath, evaluationPath, context, rawPath } = signingFixture(t, { proofPasses: true });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const { before, after } = context.readLoadEvaluations();
+  const load = context.readLoadSource();
+  const first = JSON.parse(after).actors[0].evaluation;
+  const replayed = { ...first, recorded_us: JSON.parse(before).observed_us - 1 };
+  for (const [name, original, replacement, diagnostic, adjustReceipt] of [
+    ["before", before, first, /evaluation already existed before the run/],
+    ["after", after, { ...first, recorded_us: first.recorded_us + 1 }, /workload receipt differs from stored verdict/],
+    ["after", after, replayed, /verdict falls outside the database observation interval/, true],
+  ]) {
+    const observation = JSON.parse(original);
+    observation.actors[0].evaluation = replacement;
+    const rehashed = encode(observation);
+    writeFileSync(evaluationPath(name), rehashed);
+    const report = JSON.parse(prepared.stdout);
+    report.metrics.load.evaluation_sha256[name] = artifactDigest(rehashed);
+    if (adjustReceipt) {
+      const source = JSON.parse(load);
+      source.engines[0].worker_log = source.engines[0].worker_log.replace(
+        `recorded_us=${first.recorded_us}`, `recorded_us=${replacement.recorded_us}`);
+      const rehashedLoad = encode(source);
+      writeFileSync(rawPath("load"), rehashedLoad);
+      report.metrics.load.source_sha256 = artifactDigest(rehashedLoad);
+    }
+    for (const result of [prepare(), final(encode(report), artifactPath)]) {
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout.length, 0);
+      assert.match(result.stderr, diagnostic);
+    }
+    writeFileSync(evaluationPath(name), original);
+    if (adjustReceipt) writeFileSync(rawPath("load"), load);
+  }
 });
 
 test("preparation and a valid signature cannot hide a failure recorded by an engine", (t) => {

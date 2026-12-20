@@ -4,6 +4,7 @@ import { verifyWasmFuzz } from "./verify-wasm-fuzz.mjs";
 import { verifyWasmTiming } from "./verify-wasm-timing.mjs";
 
 const SOURCE = "source_sha256";
+const SHA256 = /^[0-9a-f]{64}$/;
 const COVERAGE_PERCENT = {
   rust_lines: 90,
   rust_branches: 85,
@@ -43,12 +44,16 @@ function record(value, path, keys) {
   return value;
 }
 
+function digest(value, path) {
+  if (typeof value !== "string" || !SHA256.test(value)) {
+    fail(path, "expected a 64-character lowercase SHA-256 digest");
+  }
+}
+
 function section(metrics, key, keys) {
   const path = `metrics.${key}`;
   const value = record(metrics[key], path, [SOURCE, ...keys]);
-  if (typeof value[SOURCE] !== "string" || !/^[0-9a-f]{64}$/.test(value[SOURCE])) {
-    fail(`${path}.${SOURCE}`, "expected a 64-character lowercase SHA-256 digest");
-  }
+  digest(value[SOURCE], `${path}.${SOURCE}`);
   return value;
 }
 
@@ -125,9 +130,11 @@ export function loadSloAllowed(summary) {
 function verifyLoad(metrics) {
   const load = section(metrics, "load", [
     "tool", "staff", "jobs", "concurrent_operators", "batch_items",
-    "requests", "errors", "search_samples_us", "batch_samples_us",
+    "requests", "errors", "search_samples_us", "batch_samples_us", "evaluation_sha256",
   ]);
   const path = "metrics.load";
+  const originals = record(load.evaluation_sha256, `${path}.evaluation_sha256`, ["actors", "before", "after"]);
+  for (const [name, sha] of Object.entries(originals)) digest(sha, `${path}.evaluation_sha256.${name}`);
   exact(load.tool, `${path}.tool`, "Azure Load Testing");
   integer(load.staff, `${path}.staff`, 100_000);
   integer(load.jobs, `${path}.jobs`, 20_000);

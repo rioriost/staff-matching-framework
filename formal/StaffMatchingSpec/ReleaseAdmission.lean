@@ -11,6 +11,7 @@ structure Evidence where
   coverage : Bool
   load : Bool
   load_source_matches : Bool
+  load_evaluations_match : Bool
   stamp : Bool
   pitr : Bool
   horizondb : Bool
@@ -22,20 +23,22 @@ structure Evidence where
     coverage, and each report's verdict. This policy only combines them. -/
 def admits (e : Evidence) : Bool :=
   e.signature_valid && e.subject_matches && e.artifact_matches && e.fresh && e.proof_passed &&
-    e.coverage && e.load && e.load_source_matches && e.stamp && e.pitr && e.horizondb &&
+    e.coverage && e.load && e.load_source_matches && e.load_evaluations_match && e.stamp && e.pitr && e.horizondb &&
     e.horizondb_source_matches && e.prerequisites
 
 theorem admission_iff (e : Evidence) :
     admits e = true ↔
       e.signature_valid = true ∧ e.subject_matches = true ∧ e.artifact_matches = true ∧ e.fresh = true ∧
-      e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.load_source_matches = true ∧ e.stamp = true ∧
+      e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.load_source_matches = true ∧
+      e.load_evaluations_match = true ∧ e.stamp = true ∧
       e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true := by
   simp [admits, Bool.and_eq_true, and_assoc]
 
 theorem rejects_iff_any_missing (e : Evidence) :
     admits e = false ↔
       e.signature_valid = false ∨ e.subject_matches = false ∨ e.artifact_matches = false ∨ e.fresh = false ∨
-      e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.load_source_matches = false ∨ e.stamp = false ∨
+      e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.load_source_matches = false ∨
+      e.load_evaluations_match = false ∨ e.stamp = false ∨
       e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
@@ -255,6 +258,14 @@ theorem fresh_load_verdicts_bind_every_receipt (sameTarget : Bool) (beforeUs aft
       r.recorded_us = some r.receipt_us ∧ beforeUs < r.receipt_us ∧ r.receipt_us ≤ afterUs) := by
   simp only [freshLoadVerdictsPass, decide_eq_true_eq] at h
   exact ⟨h.1, h.2.2.2⟩
+
+def loadEvaluationScopeMatches (startMs endMs beforeUs afterUs verified reported : Nat) : Bool :=
+  decide (verified = reported ∧ startMs * 1000 ≤ beforeUs ∧ beforeUs < afterUs ∧ afterUs ≤ endMs * 1000)
+
+theorem load_evaluation_scope_matches_iff (startMs endMs beforeUs afterUs verified reported : Nat) :
+    loadEvaluationScopeMatches startMs endMs beforeUs afterUs verified reported = true ↔
+      verified = reported ∧ startMs * 1000 ≤ beforeUs ∧ beforeUs < afterUs ∧ afterUs ≤ endMs * 1000 := by
+  simp [loadEvaluationScopeMatches]
 
 structure PitrObservation where
   restore_point_ms : Nat

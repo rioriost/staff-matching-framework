@@ -357,9 +357,9 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
 
 このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 7 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
 
-負荷試験の標準 JMeter 計画は `node scripts/gates/build-g6-jmeter-plan.mjs azure OUTPUT_JMX` で生成します。500人の合成担当者を5台に分割し、評価は担当者ごとに1回、全体最適は担当者 `000` だけが30回実行します。同じ Azure 実行の全 CSV・ワーカーログを `prepare-load-source.mjs` でまとめます。署名前に `verify-g6-evaluations.mjs` で、全バッチが500人の共通稼働区間にあり、500件の HTTP 受領票が実行前後の PostgreSQL 観測で確認した新規書き込みに一致することを照合します。この監査は未署名で、G6 の代わりではありません。設定と署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
+負荷試験の標準 JMeter 計画は `node scripts/gates/build-g6-jmeter-plan.mjs azure OUTPUT_JMX` で生成します。500人の合成担当者を5台に分割し、評価は担当者ごとに1回、全体最適は担当者 `000` だけが30回実行します。同じ Azure 実行の全 CSV・ワーカーログを `prepare-load-source.mjs` でまとめます。G6 の署名対象（スキーマ9）には、負荷原本に加え、担当者 CSV と試験前後の PostgreSQL 観測原本の SHA-256 が必要です。G6 は30バッチが500人の共通稼働区間に収まり、500件の HTTP 受領票が新規書き込みと一致することを再検証します。設定と署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
 
-全体最適の `staffmatch-batch` には [`assert-g6-batch.groovy`](scripts/gates/assert-g6-batch.groovy) を JMeter の JSR223 Assertion として適用します。HTTP 200 でも適格スタッフ数や全成分の処理が基準に達しなければ失敗です。G6 は検索500件・バッチ30件・評価1件以上の成功を要求し、失敗行もエラー率と該当サンプラーの時間集計に含めます。
+全体最適の `staffmatch-batch` には [`assert-g6-batch.groovy`](scripts/gates/assert-g6-batch.groovy) を JMeter の JSR223 Assertion として適用します。HTTP 200 でも適格スタッフ数や全成分の処理が基準に達しなければ失敗です。G6 は検索500件以上と、標準計画のバッチ30件・新規評価500件すべての成功を要求します。失敗行もエラー率と該当サンプラーの時間集計に含めます。
 
 1万件バッチの `batch_items` は、単一の全体最適要求で処理した異なる適格スタッフの人数です。複数の小さな要求の合算や、適格辺の数とは区別します。ローカルでは隔離 PostgreSQL 17 に `production_api_fixture.sql` と [`g6_batch_fixture.sql`](db/tests/g6_batch_fixture.sql) を順に読み込み、`ANALYZE` 後に `STAFFMATCH_TEST_DB_URL` と `HORIZONDB_CA_CERT` を設定して `cargo test --locked -p staff-matching-api-bff --lib tests::production_solves_the_whole_g6_batch_fixture_via_tls -- --ignored --exact --nocapture` を実行できます。500求人・10,000人・20,000辺の単一連結グラフを既知の最適解と照合します。ローカルの合成データによる正しさの確認であり、G6 の負荷証跡ではありません。
 

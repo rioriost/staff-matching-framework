@@ -10,7 +10,8 @@ open Lean StaffMatchingSpec.ReleaseAdmission
 private def evidenceObservations : List Evidence :=
   let pass : Evidence := {
     signature_valid := true, subject_matches := true, artifact_matches := true, fresh := true, proof_passed := true,
-    coverage := true, load := true, load_source_matches := true, stamp := true, pitr := true, horizondb := true,
+    coverage := true, load := true, load_source_matches := true, load_evaluations_match := true,
+    stamp := true, pitr := true, horizondb := true,
     horizondb_source_matches := true,
     prerequisites := true
   }
@@ -19,7 +20,7 @@ private def evidenceObservations : List Evidence :=
     { pass with artifact_matches := false },
     { pass with fresh := false }, { pass with proof_passed := false },
     { pass with coverage := false }, { pass with load := false }, { pass with load_source_matches := false },
-    { pass with stamp := false },
+    { pass with load_evaluations_match := false }, { pass with stamp := false },
     { pass with pitr := false }, { pass with horizondb := false }, { pass with horizondb_source_matches := false },
     { pass with prerequisites := false }]
 
@@ -29,7 +30,7 @@ private def evidenceFields (e : Evidence) : List (String × Json) :=
     ("artifact_matches", toJson e.artifact_matches),
     ("fresh", toJson e.fresh), ("proof_passed", toJson e.proof_passed),
     ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
-    ("load_source_matches", toJson e.load_source_matches),
+    ("load_source_matches", toJson e.load_source_matches), ("load_evaluations_match", toJson e.load_evaluations_match),
     ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),
     ("horizondb_source_matches", toJson e.horizondb_source_matches)]
 
@@ -238,6 +239,17 @@ private def freshLoadVerdictCases : List Json :=
       ("prior_exists", toJson r.prior_exists), ("verdict", toJson r.verdict), ("reason", toJson r.reason),
       ("recorded_us", toJson r.recorded_us), ("receipt_us", toJson r.receipt_us)])),
     ("allowed", toJson (freshLoadVerdictsPass sameTarget before after rows))]
+
+private def loadEvaluationScopeCases : List Json :=
+  let cases : List (Nat × Nat × Nat × Nat × Nat × Nat) := [
+    (1000, 1001, 1000000, 1001000, 500, 500), (1000, 1001, 1000001, 1000999, 500, 500),
+    (1000, 1001, 999999, 1001000, 500, 500), (1000, 1001, 1000000, 1001001, 500, 500),
+    (1000, 1001, 1000000, 1000000, 500, 500), (1000, 1001, 1001000, 1000000, 500, 500),
+    (1000, 1001, 1000000, 1001000, 500, 499), (1000, 1001, 1000000, 1001000, 500, 501)]
+  cases.map fun (start, finish, before, after, count, reported) => Json.mkObj [
+    ("start_ms", toJson start), ("end_ms", toJson finish), ("before_us", toJson before), ("after_us", toJson after),
+    ("new_evaluations", toJson count), ("concurrent_operators", toJson reported),
+    ("allowed", toJson (loadEvaluationScopeMatches start finish before after count reported))]
 
 private def pitrCases : List Json :=
   let pass : PitrObservation := {
@@ -472,7 +484,7 @@ def json : Json :=
   Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
     ("load_source", toJson loadSourceCases),
     ("load_actor_fixture", toJson loadActorFixtureCases), ("load_operator_window", toJson loadWindowCases),
-    ("load_fresh_verdicts", toJson freshLoadVerdictCases),
+    ("load_fresh_verdicts", toJson freshLoadVerdictCases), ("load_evaluation_scope", toJson loadEvaluationScopeCases),
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),

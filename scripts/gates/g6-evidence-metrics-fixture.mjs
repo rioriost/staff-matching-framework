@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
+import { encodeLoadSource } from "./verify-load-source.mjs";
 
 export function syntheticWasmFuzzLog(progressIterations, finalIterations = progressIterations) {
   return `#${progressIterations}\tDONE   cov: 1 ft: 1 corp: 1/1b lim: 512 exec/s: 1 rss: 1Mb\nDone ${finalIterations} runs in 277 second(s)\n`;
@@ -70,6 +72,7 @@ export function validMetrics(commit) {
     },
     load: {
       source_sha256: "b".repeat(64),
+      evaluation_sha256: { actors: "a".repeat(64), before: "b".repeat(64), after: "c".repeat(64) },
       tool: "Azure Load Testing",
       staff: 100_000,
       jobs: 20_000,
@@ -210,6 +213,56 @@ export function syntheticLoadEvidence(source_run, started) {
     metrics: {
       requests: 531, errors: 0, search_samples_us: [...Array(250).fill(119_000), ...Array(250).fill(110_000)],
       batch_samples_us: Array(30).fill(1_799_000), batch_items: 10_000,
+    },
+  };
+}
+
+// Synthetic test data only: the database clock is independent of the JMeter clocks.
+export function syntheticQualifiedLoadEvidence(sourceRun, baseMs, commit) {
+  const uuid = (kind, index) => `${kind}0000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+  const baseUs = baseMs * 1_000;
+  const fixture = Array.from({ length: 500 }, (_, index) => ({
+    actor: String(index).padStart(3, "0"),
+    job_id: uuid("a", index), snapshot_id: uuid("b", index), operator_id: uuid("c", index),
+    snapshot_sha256: createHash("sha256").update(String(index)).digest("hex"),
+    evaluation: { verdict: "ACCEPT", reason_code: "VERIFIED_REQUIREMENTS", recorded_us: baseUs + 200 + index },
+  }));
+  const actors = Buffer.from(fixture.map(({ actor, job_id, snapshot_id }) =>
+    `${actor},${job_id},${snapshot_id}\n`).join(""));
+  const observation = {
+    schema: 1, candidate_commit: commit, fixture_run: uuid("d", 0), tenant_id: uuid("e", 0),
+    actors_sha256: createHash("sha256").update(actors).digest("hex"), db_target_sha256: "f".repeat(64),
+    placement: { generation: "1", mode: "shared_rls" },
+  };
+  const before = Buffer.from(JSON.stringify({ ...observation, observed_us: baseUs + 100,
+    actors: fixture.map((row) => ({ ...row, evaluation: null })) }));
+  const after = Buffer.from(JSON.stringify({ ...observation, observed_us: baseUs + 800, actors: fixture }));
+  const sample = (started_ms, elapsed_ms, label) => ({ started_ms, elapsed_ms, label, success: true });
+  const batchStart = baseMs + 520;
+  const batches = Array.from({ length: 30 }, (_, index) => ({
+    ...sample(batchStart + index, 1, "staffmatch-batch"), candidate_staff: index === 29 ? 10_000 : 10_500,
+  }));
+  const engines = Array.from({ length: 5 }, (_, engine) => {
+    const engineActors = fixture.slice(engine * 100, (engine + 1) * 100);
+    const rows = [];
+    const ready = engineActors.map(({ actor, snapshot_id, evaluation }) => {
+      const start = baseMs + Number(actor) + 1;
+      rows.push(sample(start, 1, "staffmatch-evaluate"), sample(start + 1, 10, "staffmatch-search"));
+      return `STAFFMATCH_ACTOR_READY actor=${actor} at_ms=${start + 1} evaluate_start_ms=${start} evaluate_elapsed_ms=1 snapshot_id=${snapshot_id} recorded_us=${evaluation.recorded_us}\n`;
+    }).join("");
+    const end = engineActors.map(({ actor }) =>
+      `STAFFMATCH_ACTOR_END actor=${actor} at_ms=${batchStart + batches.length + 1}\n`).join("");
+    const engineBatches = engine === 0 ? batches : [];
+    return {
+      name: `engine-${engine + 1}.csv`, csv: syntheticLoadCsv([...rows, ...engineBatches]),
+      worker_log: ready + syntheticLoadWorkerLog(engineBatches) + end,
+    };
+  });
+  return {
+    engines, bytes: encodeLoadSource(sourceRun, engines), evaluations: { actors, before, after },
+    metrics: {
+      requests: 1_030, errors: 0, search_samples_us: Array(500).fill(10_000),
+      batch_samples_us: Array(30).fill(1_000), batch_items: 10_000,
     },
   };
 }

@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 226,
+  "theorems_count": 227,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -441,7 +441,7 @@
       "sub_theorems": ["ReleaseAdmission.rejects_iff_any_missing", "ReleaseAdmission.window_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness, all report outcomes, and matching HorizonDB and load originals. The G6 implementation checks this policy against the oracle and rejects a valid signature over contradictory or substituted inputs.",
+      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness, all report outcomes, and matching HorizonDB, load, and fresh evaluation originals. The G6 implementation checks this policy against the oracle and rejects a valid signature over contradictory or substituted inputs.",
       "ci_gates": ["G0", "G6"]
     },
     {
@@ -600,20 +600,20 @@
       "sub_theorems": ["ReleaseAdmission.load_actor_fixture_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "For the standard JMeter workload, the unsigned preflight expects 500 ordered actor IDs and unique evaluation snapshots. Its export audit requires 100 distinct actors per engine across five engines and a one-to-one same-engine match of readiness markers to successful evaluation rows. All 30 sequential successful batches must be within every observed actor interval and on the one designated batch engine. Clock synchronization, actor authentication and fresh database writes require separate evidence.",
-      "ci_gates": ["G0"]
+      "description": "The standard JMeter workload expects 500 ordered actor IDs and unique evaluation snapshots. Its export audit requires 100 distinct actors per engine across five engines and a one-to-one same-engine match of readiness markers to successful evaluation rows. All 30 sequential successful batches must be within every observed actor interval and on the one designated batch engine. G6 runs this audit on the signed originals; clock synchronization and deployment provenance remain external.",
+      "ci_gates": ["G0", "G6"]
     },
     {
       "id": "INV-RELEASE-46",
       "name": "load_verdict_observations_exclude_replays_and_bind_actual_receipts",
       "lean_module": "StaffMatchingSpec.ReleaseAdmission",
       "lean_theorem": "ReleaseAdmission.fresh_load_verdicts_bind_every_receipt",
-      "lean_definitions": ["ReleaseAdmission.freshLoadVerdictsPass"],
-      "sub_theorems": [],
+      "lean_definitions": ["ReleaseAdmission.freshLoadVerdictsPass", "ReleaseAdmission.loadEvaluationScopeMatches"],
+      "sub_theorems": ["ReleaseAdmission.load_evaluation_scope_matches_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Before and after observations of the same isolated load fixture must cover 500 distinct scoped owners of unchanged snapshots. For each, there must be no prior evaluation and a new stored ACCEPT/VERIFIED_REQUIREMENTS verdict within the database observation interval, with snapshot and exact microsecond timestamp matching the audited workload receipt. No external database authenticity, timing, or G6 admission is implied.",
-      "ci_gates": ["G0"]
+      "description": "Before and after observations of the same isolated load fixture must cover 500 distinct scoped owners of unchanged snapshots. For each, a new stored ACCEPT/VERIFIED_REQUIREMENTS verdict within the database observation interval must match the exact snapshot and receipt microseconds. G6 requires the signed originals, and bounds both observations and the verified operator count to the signed claims. Collector authenticity, clock accuracy, and absence of other writers remain external.",
+      "ci_gates": ["G0", "G6"]
     },
     {
       "id": "INV-AUDIT-21",

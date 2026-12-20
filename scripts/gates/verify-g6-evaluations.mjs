@@ -4,7 +4,7 @@ import { maxActorFixtureBytes, observeLoadWindow, parseActorFixture } from "./au
 import { readBounded } from "./read-regular-file.mjs";
 import { maxLoadSourceBytes, readLoadText } from "./verify-load-source.mjs";
 
-const maxObservationBytes = 512 * 1024;
+export const maxEvaluationObservationBytes = 512 * 1024;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sha256 = /^[0-9a-f]{64}$/;
 const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -22,7 +22,7 @@ function hasKeys(value, keys) {
 }
 
 function readObservation(bytes, name, commit, actorsHash, fixture) {
-  check(bytes.length <= maxObservationBytes, `${name}: observation is too large`);
+  check(bytes.length <= maxEvaluationObservationBytes, `${name}: observation is too large`);
   const text = readLoadText(bytes, `${name} evaluation observation`).replace(/\n$/, "");
   let observation;
   try {
@@ -85,7 +85,7 @@ export function verifyFreshLoadEvaluations(commit, actorBytes, loadBytes, before
       `verdict falls outside the database observation interval for actor ${actor}`);
   }
   return { candidate_commit: commit, fixture_run: before.fixture_run, source_run: summary.source_run,
-    new_evaluations: receipts.length,
+    new_evaluations: receipts.length, before_us: before.observed_us, after_us: after.observed_us,
     input_sha256: { actors: actorsHash, load: hash(loadBytes), before: hash(beforeBytes), after: hash(afterBytes) } };
 }
 
@@ -97,8 +97,8 @@ if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(pr
     const result = verifyFreshLoadEvaluations(commit,
       readBounded(actors, maxActorFixtureBytes, "actor fixture"),
       readBounded(load, maxLoadSourceBytes, "load source"),
-      readBounded(before, maxObservationBytes, "before evaluation observation"),
-      readBounded(after, maxObservationBytes, "after evaluation observation"));
+      readBounded(before, maxEvaluationObservationBytes, "before evaluation observation"),
+      readBounded(after, maxEvaluationObservationBytes, "after evaluation observation"));
     process.stdout.write(`${JSON.stringify(result)}\n`);
     console.error("[UNSIGNED] Verified evaluation observations only, not deployment provenance or G6 admission.");
   } catch (error) {

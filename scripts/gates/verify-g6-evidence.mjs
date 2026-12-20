@@ -3,15 +3,17 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { maxActorFixtureBytes } from "./audit-g6-load.mjs";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { readBounded, readRegular } from "./read-regular-file.mjs";
+import { maxEvaluationObservationBytes, verifyFreshLoadEvaluations } from "./verify-g6-evaluations.mjs";
 import { maxHorizonDbSourceBytes, verifyHorizonDbSource } from "./verify-horizondb-source.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 import { maxLoadSourceBytes, verifyLoadSource } from "./verify-load-source.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
-export const schemaVersion = 8;
+export const schemaVersion = 9;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
@@ -20,7 +22,7 @@ const observationKeys = [
   "repository", "commit", "artifact_sha256", "environment", "observed_from", "observed_until", "source_runs", "metrics",
 ];
 const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed",
-  "horizondb_source_matches", "load_source_matches", ...requiredReports];
+  "horizondb_source_matches", "load_source_matches", "load_evaluations_match", ...requiredReports];
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digestPattern = /^(?!0+$)[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -83,7 +85,18 @@ export function drillInWindow({ start_ms, incident_ms, resumed_ms, end_ms }) {
   return start_ms <= incident_ms && incident_ms <= resumed_ms && resumed_ms <= end_ms;
 }
 
-function verifyObservations(evidence, policy, { commit, readArtifactDigest, readHorizonDbSource, readLoadSource, sourceDigests, now }) {
+export function loadEvaluationScopeMatches({ start_ms, end_ms, before_us, after_us, new_evaluations, concurrent_operators }) {
+  return concurrent_operators === new_evaluations &&
+    start_ms * 1000 <= before_us && before_us < after_us && after_us <= end_ms * 1000;
+}
+
+function evaluationDigests(evaluations) {
+  return Object.fromEntries(["actors", "before", "after"].map((name) => [name, sha256(evaluations[name])]));
+}
+
+function verifyObservations(evidence, policy, {
+  commit, readArtifactDigest, readHorizonDbSource, readLoadSource, readLoadEvaluations, sourceDigests, now,
+}) {
   requireCheck(typeof commit === "string" && commitPattern.test(commit), "Invalid candidate commit");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
     evidence.environment === policy.environment && evidence.artifact_sha256 === policy.artifact_sha256;
@@ -110,8 +123,18 @@ function verifyObservations(evidence, policy, { commit, readArtifactDigest, read
       `G6 ${name} raw evidence digest does not match the signed report`);
   }
   verifyHorizonDbSource(horizonDbSource, evidence.metrics.horizondb);
-  verifyLoadSource(loadSource, { load: evidence.metrics.load, sourceRun: evidence.source_runs.load, start, end });
-  return { subject_matches, artifact_matches, fresh, horizondb_source_matches: true, load_source_matches: true,
+  const { load } = evidence.metrics;
+  verifyLoadSource(loadSource, { load, sourceRun: evidence.source_runs.load, start, end });
+  const evaluations = readLoadEvaluations();
+  for (const [name, digest] of Object.entries(evaluationDigests(evaluations))) {
+    requireCheck(digest === load.evaluation_sha256[name],
+      `G6 load evaluation ${name} raw evidence digest does not match the signed report`);
+  }
+  const verdicts = verifyFreshLoadEvaluations(commit, evaluations.actors, loadSource, evaluations.before, evaluations.after);
+  const load_evaluations_match = loadEvaluationScopeMatches({ ...verdicts, start_ms: start, end_ms: end,
+    concurrent_operators: load.concurrent_operators });
+  requireCheck(load_evaluations_match, "G6 load evaluation observations must match the signed operator count and observation window");
+  return { subject_matches, artifact_matches, fresh, horizondb_source_matches: true, load_source_matches: true, load_evaluations_match,
     ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
 }
 
@@ -167,10 +190,15 @@ function readContext(policyPath, artifactPath) {
 }
 
 function sourceReaders(sourcesDir) {
-  let horizonDbSource, loadSource;
+  let horizonDbSource, loadSource, loadEvaluations;
   const readHorizonDbSource = () => horizonDbSource ??= readBounded(join(sourcesDir, "horizondb.evidence"),
     maxHorizonDbSourceBytes, "G6 horizondb raw evidence");
   const readLoadSource = () => loadSource ??= readBounded(join(sourcesDir, "load.evidence"), maxLoadSourceBytes, "G6 load raw evidence");
+  const readLoadEvaluations = () => loadEvaluations ??= {
+    actors: readBounded(join(sourcesDir, "load.actors.csv"), maxActorFixtureBytes, "G6 load evaluation actors raw evidence"),
+    before: readBounded(join(sourcesDir, "load.before.json"), maxEvaluationObservationBytes, "G6 load evaluation before raw evidence"),
+    after: readBounded(join(sourcesDir, "load.after.json"), maxEvaluationObservationBytes, "G6 load evaluation after raw evidence"),
+  };
   const digests = new Map();
   const sourceDigests = (name) => {
     if (!digests.has(name)) {
@@ -178,7 +206,7 @@ function sourceReaders(sourcesDir) {
     }
     return digests.get(name);
   };
-  return { readHorizonDbSource, readLoadSource, sourceDigests };
+  return { readHorizonDbSource, readLoadSource, readLoadEvaluations, sourceDigests };
 }
 
 export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir, artifactPath) {
@@ -198,6 +226,11 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
       !Object.hasOwn(section, "source_sha256"), `G6 observations: ${name} must be an object without a supplied source digest`);
     const source_sha256 = name === "horizondb" ? sha256(sources.readHorizonDbSource()) :
       name === "load" ? sha256(sources.readLoadSource()) : sources.sourceDigests(name);
+    if (name === "load") {
+      requireCheck(!Object.hasOwn(section, "evaluation_sha256"),
+        "G6 observations: load must not supply evaluation_sha256");
+      return [name, { ...section, source_sha256, evaluation_sha256: evaluationDigests(sources.readLoadEvaluations()) }];
+    }
     return [name, { ...section, source_sha256 }];
   }));
   const evidence = { schema_version: schemaVersion, purpose, ...observations, metrics };
