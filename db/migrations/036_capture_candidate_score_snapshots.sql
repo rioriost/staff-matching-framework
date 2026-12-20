@@ -38,9 +38,13 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER reject_candidate_snapshot_rewrite
-    BEFORE UPDATE OR TRUNCATE ON matching_core.candidate_score_snapshots
+    BEFORE UPDATE ON matching_core.candidate_score_snapshots
+    FOR EACH ROW EXECUTE FUNCTION matching_core.reject_candidate_snapshot_rewrite();
+CREATE TRIGGER reject_candidate_snapshot_truncate
+    BEFORE TRUNCATE ON matching_core.candidate_score_snapshots
     FOR EACH STATEMENT EXECUTE FUNCTION matching_core.reject_candidate_snapshot_rewrite();
 ALTER TABLE matching_core.candidate_score_snapshots ENABLE ALWAYS TRIGGER reject_candidate_snapshot_rewrite;
+ALTER TABLE matching_core.candidate_score_snapshots ENABLE ALWAYS TRIGGER reject_candidate_snapshot_truncate;
 
 -- Internal capture only. A snapshot is not an allocation, proposal publication, or PII authorization.
 CREATE FUNCTION matching_core.capture_candidate_score_snapshot(

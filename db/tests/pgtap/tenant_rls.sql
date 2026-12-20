@@ -3,7 +3,7 @@
 \set actor '00000000-0000-0000-0000-000000000099'
 
 BEGIN;
-SELECT plan(452);
+SELECT plan(467);
 
 -- Each fixture uses $1 for its tenant and $2 for its tenant-specific row ID.
 CREATE TEMP TABLE rls_cases (
@@ -89,6 +89,10 @@ INSERT INTO rls_cases (schema_name, table_name, policy_name, insert_clause) VALU
     ('matching_core', 'match_proposals', 'rls_mc_match_proposals',
      $sql$(tenant_id, proposal_id, order_id, staff_id, base_score_bp, final_score_bp)
            VALUES ($1, $2, $2, $2, 8000, 8500)$sql$),
+    ('matching_core', 'candidate_score_snapshots', 'candidate_snapshot_tenant',
+     $sql$(tenant_id, snapshot_id, branch_id, order_id, order_revision,
+           staff_id, staff_revision, operator_id, model_version, score_bp, observations, hybrid_rrf_score)
+           VALUES ($1, $2, $2, $2, 1, $2, 1, $2, 'dispatch-rrf-graph-v1', 5000, ARRAY[0.5, 1.2, 0.5, 0.5, 0.5], 0.02)$sql$),
     ('matching_core', 'durable_workflow_instances', 'rls_mc_durable_workflows',
      $sql$(tenant_id, order_id, staff_id, proposal_id, current_step)
            VALUES ($1, $2, $2, $2, 'step1_candidate_extracted')$sql$),
@@ -236,8 +240,12 @@ SELECT results_eq(
     'SELECT tenant_id FROM matching_core.v_published_staff_ai',
     ARRAY[:'tenant_a'::uuid], 'Only the approved own-tenant artifact is visible'
 );
-SELECT is(pg_temp.affected_rows(format('UPDATE %s SET tenant_id = tenant_id WHERE tenant_id = $1', relation), :'tenant_a'),
-          1::bigint, relation || ': tenant A can update its own row')
+SELECT CASE WHEN relation = 'matching_core.candidate_score_snapshots' THEN
+           throws_ok(format('UPDATE %s SET score_bp = 0 WHERE tenant_id = %L', relation, :'tenant_a'),
+                     '23514', NULL, relation || ': own-tenant evidence is immutable')
+       ELSE is(pg_temp.affected_rows(format('UPDATE %s SET tenant_id = tenant_id WHERE tenant_id = $1', relation), :'tenant_a'),
+               1::bigint, relation || ': tenant A can update its own row')
+       END
 FROM rls_tests ORDER BY sequence;
 SELECT is(pg_temp.affected_rows(format('UPDATE %s SET tenant_id = tenant_id WHERE tenant_id = $1', relation), :'tenant_b'),
           0::bigint, relation || ': tenant A cannot update tenant B rows')
@@ -247,7 +255,8 @@ SELECT is(pg_temp.affected_rows(format('DELETE FROM %s WHERE tenant_id = $1', re
 FROM rls_tests ORDER BY sequence;
 SELECT throws_ok(
     format('UPDATE %s SET tenant_id = %L WHERE tenant_id = %L', relation, :'tenant_b', :'tenant_a'),
-    CASE WHEN relation IN ('pii_vault.pii_access_audit_ledger', 'pii_vault.pii_audit_chain_serializers')
+    CASE WHEN relation IN ('pii_vault.pii_access_audit_ledger', 'pii_vault.pii_audit_chain_serializers',
+                           'matching_core.candidate_score_snapshots')
         THEN '23514' ELSE '42501' END,
     NULL, relation || ': moving an A row to tenant B is blocked'
 ) FROM rls_tests ORDER BY sequence;
