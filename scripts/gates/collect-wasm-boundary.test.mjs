@@ -21,7 +21,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const [command, ...args] = process.argv.slice(2);
-const { TEST_OS: os, TEST_MODE: mode } = process.env;
+const { TEST_OS: os, TEST_MODE: mode, TEST_DIAGNOSTIC } = process.env;
+const runs = TEST_DIAGNOSTIC === "true" ? 2000 : 1000000;
 const host = os === "linux" ? "x86_64-unknown-linux-gnu" : "aarch64-apple-darwin";
 const event = (name) => fs.appendFileSync("target/calls", name + "\\n");
 const fuzzDir = "crates/wasm-plugin-host/fuzz";
@@ -70,15 +71,16 @@ if (command === "uname") {
   assert.equal(process.env.ASAN_OPTIONS, "detect_leaks=1");
   assert.equal(process.env.LSAN_OPTIONS, "");
   assert.equal(process.env.CARGO_TERM_COLOR, "never");
-  assert.deepEqual(args.slice(0, 6), ["-seed=1", "-runs=1000000", "-max_len=512", "-timeout=10", "-detect_leaks=1",
+  assert.deepEqual(args.slice(0, 6), ["-seed=1", "-runs=" + runs, "-max_len=512", "-timeout=10", "-detect_leaks=1",
     "-rss_limit_mb=2048"]);
   const corpus = args[7];
   assert.equal(args[6], "-artifact_prefix=" + path.dirname(corpus) + "/.artifacts/");
-  assert.match(corpus, /^target\\/wasm-boundary-evidence\\/[^/]+\\/\\.corpus$/);
+  assert.equal(path.dirname(path.dirname(corpus)), "target/wasm-boundary-" + (TEST_DIAGNOSTIC === "true" ? "diagnostic" : "evidence"));
   assert.deepEqual(fs.readdirSync(corpus), []);
   const lines = ${JSON.stringify(rawFuzz)}.split(/(?<=\\n)/);
   fs.writeSync(1, lines[0]);
-  fs.writeSync(2, lines.slice(1).join("").replace("#1000000", mode === "fake-fuzz" ? "#999999" : "#1000000"));
+  fs.writeSync(2, lines.slice(1).join("").replaceAll("1000000", String(runs))
+    .replace("#" + runs, mode === "fake-fuzz" ? "#" + (runs - 1) : "#" + runs));
   if (mode === "leak") {
     fs.writeSync(2, ${JSON.stringify(leak)});
     process.exitCode = 77;
@@ -140,16 +142,17 @@ function fixture(t) {
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture");
   const sha = git("rev-parse", "HEAD");
-  const collect = ({ commit = sha, os = "linux", mode = "pass", customDriver = {} } = {}) => {
-    const result = spawnSync("bash", [script, commit], {
+  const collect = ({ commit = sha, os = "linux", mode = "pass", diagnostic = false, customDriver = {} } = {}) => {
+    const result = spawnSync("bash", [script, commit, ...(diagnostic ? ["--diagnose-macos"] : [])], {
       cwd, encoding: "utf8", timeout: 10_000,
       env: { ...env, PATH: join(cwd, "target/bin") + delimiter + env.PATH, TEST_OS: os, TEST_MODE: mode,
+        TEST_DIAGNOSTIC: String(diagnostic),
         ASAN_OPTIONS: "detect_leaks=0:suppressions=ignored", LSAN_OPTIONS: "suppressions=ignored",
         RUSTFLAGS: "-Zsanitizer=none", CARGO_ENCODED_RUSTFLAGS: "-Zsanitizer=none", ...customDriver },
     });
 
     assert.ifError(result.error);
-    const directory = result.stdout.match(/^Wasm boundary evidence: (.+)$/m)?.[1];
+    const directory = result.stdout.match(/^Wasm boundary (?:evidence|diagnostic): (.+)$/m)?.[1];
     return { ...result, directory, evidence: (name) => readFileSync(join(directory, name), "utf8") };
   };
   return { cwd, collect, git, oldCorpus, read, sha, write };
@@ -190,6 +193,34 @@ test("keeps diagnostic libFuzzer overrides out of native qualification", (t) => 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /Ignoring custom libFuzzer linkage/);
   assert.match(result.evidence("manifest.txt"), /^fuzz_driver=Cargo.lock-bundled-libfuzzer\nfuzz_rss_limit_mb=2048$/m);
+});
+
+test("short macOS controls retain failure logs but never produce qualification inputs", (t) => {
+  const { collect, cwd, read, sha } = fixture(t);
+  const linux = collect({ diagnostic: true });
+  assert.equal(linux.status, 2);
+  assert.match(linux.stderr, /requires a native macOS worker/);
+  const macos = { os: "macos", diagnostic: true };
+  const clean = collect(macos);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /\[DIAGNOSTIC ONLY\].*not G6 evidence/);
+  assert.match(clean.evidence("manifest.txt"), /^purpose=diagnostic$/m);
+  assert.match(clean.evidence("manifest.txt"), /^fuzz_exit_code=0\ntiming_exit_code=not_run\nverification_exit_code=0$/m);
+  const log = clean.evidence("fuzz.log");
+  assert.equal(log, rawFuzz.replaceAll("1000000", "2000"));
+  assert.throws(() => verifyWasmFuzz({ commit: sha, os: "macos", exit_code: 0, log }, sha, "macos", 1_000_000),
+    /DONE progress count must match iterations/);
+  const failed = collect({ ...macos, mode: "leak" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.evidence("manifest.txt"), /^fuzz_exit_code=77\ntiming_exit_code=not_run\nverification_exit_code=1$/m);
+  assert.equal(failed.evidence("fuzz.log"), log + leak);
+  assert.match(failed.evidence("verification.log"), /fuzz failure diagnostic/);
+  for (const result of [clean, failed]) {
+    assert.equal(result.directory.startsWith(join(cwd, "target/wasm-boundary-diagnostic", `macos-${sha}-`)), true);
+    assert.equal(readdirSync(result.directory).some((name) => name.endsWith(".json")), false);
+  }
+  assert.equal(existsSync(join(cwd, output)), false);
+  assert.equal(read("target/calls"), "metadata\nbuild\nfuzz finished\nmetadata\nbuild\nfuzz finished\n");
 });
 
 test("records the sanitizer's exact nonzero status and measures timing afterward", (t) => {

@@ -43,7 +43,10 @@ export function verifyWasmFuzz(report, commit, os, iterations) {
   if (report.os !== os) fail("os", `expected ${JSON.stringify(os)}`);
   if (report.exit_code !== 0) fail("exit_code", "expected 0");
 
-  const { log } = report;
+  verifyWasmFuzzLog(report.log, iterations);
+}
+
+export function verifyWasmFuzzLog(log, iterations) {
   if (typeof log !== "string" || log.length > MAX_LOG_BYTES ||
       Buffer.byteLength(log, "utf8") > MAX_LOG_BYTES || !log.trim()) {
     fail("log", `expected nonempty UTF-8 text of at most ${MAX_LOG_BYTES} bytes`);

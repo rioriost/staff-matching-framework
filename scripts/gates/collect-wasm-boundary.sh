@@ -3,11 +3,13 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash scripts/gates/collect-wasm-boundary.sh <full-commit-sha>
+Usage: bash scripts/gates/collect-wasm-boundary.sh <full-commit-sha> [--diagnose-macos]
 
 Use a clean Linux or macOS checkout and installed Rust 1.100.1,
 nightly-2026-12-19, cargo-fuzz 0.13.2, and Node.js. Keep the reported
 target/wasm-boundary-evidence subdirectory even if collection fails.
+--diagnose-macos runs a short sanitizer control, saves only diagnostic logs
+under target/wasm-boundary-diagnostic, and cannot produce G6 inputs.
 EOF
 }
 
@@ -20,9 +22,9 @@ if [[ $# -eq 1 && $1 == --help ]]; then
   usage
   exit 0
 fi
-if [[ $# -ne 1 || ! $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+if [[ $# -lt 1 || $# -gt 2 || ! $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ || ( $# -eq 2 && $2 != --diagnose-macos ) ]]; then
   usage >&2
-  preflight_fail 'Supply the full release commit SHA.'
+  preflight_fail 'Supply the full release commit SHA and, optionally, --diagnose-macos.'
 fi
 commit="$1"
 CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." \
@@ -67,6 +69,15 @@ nightly='nightly-2026-12-19'
 fuzz_version=0.13.2
 iterations=1000000
 rss_limit_mb=2048
+purpose=qualification
+label=evidence
+if [[ ${2:-} == --diagnose-macos ]]; then
+  [[ "$os" == macos ]] || preflight_fail '--diagnose-macos requires a native macOS worker.'
+  purpose=diagnostic
+  label=diagnostic
+  iterations=2000
+fi
+out_dir="target/wasm-boundary-$label"
 export RUSTUP_AUTO_INSTALL=0
 rustc="$(type -P rustc)" || preflight_fail 'Cannot resolve the rustc executable.'
 release_cargo="$(cargo +"$release" --version)" || preflight_fail "Rustup Cargo $release is required."
@@ -88,8 +99,7 @@ fuzz_tool="$(cargo +"$nightly" fuzz --version)" || preflight_fail "cargo-fuzz $f
 node_version="$(node --version)" || preflight_fail 'Cannot determine the Node.js version.'
 
 umask 077
-out_dir=target/wasm-boundary-evidence
-[[ ! -L target && ! -L "$out_dir" ]] || preflight_fail 'The evidence root must not be a symlink.'
+[[ ! -L target && ! -L "$out_dir" ]] || preflight_fail 'The output root must not be a symlink.'
 mkdir -p -- "$out_dir" || preflight_fail "Cannot create $out_dir."
 evidence="$(node - "$out_dir" "$os" "$commit" <<'NODE'
 const {mkdirSync} = require("node:fs");
@@ -100,11 +110,11 @@ mkdirSync(path, {mode: 0o700});
 console.log(path);
 NODE
 )" || preflight_fail 'Cannot create a private evidence directory.'
-printf 'Wasm boundary evidence: %s/%s\n' "$PWD" "$evidence"
+printf 'Wasm boundary %s: %s/%s\n' "$label" "$PWD" "$evidence"
 mkdir -- "$evidence/.corpus" "$evidence/.artifacts"
 manifest="$evidence/manifest.txt"
 printf '%s\n' \
-  "commit=$commit" "os=$os" "uname=$kernel" "rust_host=$host" "node=$node_version" \
+  "purpose=$purpose" "commit=$commit" "os=$os" "uname=$kernel" "rust_host=$host" "node=$node_version" \
   "release_toolchain=$release" "release_cargo=$release_cargo" "release_rustc=$release_rustc" \
   "fuzz_toolchain=$nightly" "fuzz_cargo=$nightly_cargo" "fuzz_rustc=$nightly_rustc" "cargo_fuzz=$fuzz_tool" \
   "fuzz_driver=Cargo.lock-bundled-libfuzzer" "fuzz_rss_limit_mb=$rss_limit_mb" \
@@ -115,7 +125,7 @@ export CARGO_TERM_COLOR=never RUSTC="$rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WR
 # cargo-fuzz appends inherited RUSTFLAGS after its instrumentation flags.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
 if [[ ${CUSTOM_LIBFUZZER_PATH+x} || ${CUSTOM_LIBFUZZER_STD_CXX+x} ]]; then
-  printf '[NOTICE] Ignoring custom libFuzzer linkage; qualification uses the bundled driver.\n' >&2
+  printf '[NOTICE] Ignoring custom libFuzzer linkage; using the bundled driver.\n' >&2
 fi
 unset CUSTOM_LIBFUZZER_PATH CUSTOM_LIBFUZZER_STD_CXX
 fuzz_dir=crates/wasm-plugin-host/fuzz
@@ -148,22 +158,24 @@ elif [[ "$build_exit" == 0 ]]; then
     > "$evidence/fuzz.log" 2>&1 || fuzz_exit=$?
 fi
 
-if [[ "$metadata_exit" == 0 ]]; then
+if [[ "$metadata_exit" == 0 && "$purpose" == qualification ]]; then
   timing_exit=0
   BENCHMARK_COMMIT="$commit" BENCHMARK_RUSTC="$release_rustc" \
     cargo +"$release" run --locked --release --quiet -p staff-matching-wasm-plugin-host \
     --example hook_timing -- 10000 > "$evidence/hook-timing.json" \
     2>"$evidence/hook-timing.stderr.log" || timing_exit=$?
+fi
 
+if [[ "$timing_exit" != not_run || "$fuzz_exit" != not_run ]]; then
   verify_exit=0
-  node --input-type=module - "$evidence" "$commit" "$os" "$fuzz_exit" "$iterations" \
+  node --input-type=module - "$evidence" "$commit" "$os" "$fuzz_exit" "$iterations" "$purpose" \
     > "$evidence/verification.log" 2>&1 <<'NODE' || verify_exit=$?
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { verifyWasmFuzz } from "./scripts/gates/verify-wasm-fuzz.mjs";
+import { verifyWasmFuzz, verifyWasmFuzzLog } from "./scripts/gates/verify-wasm-fuzz.mjs";
 import { verifyWasmTiming } from "./scripts/gates/verify-wasm-timing.mjs";
 
-const [dir, commit, os, fuzzExit, iterations] = process.argv.slice(2);
+const [dir, commit, os, fuzzExit, iterations, purpose] = process.argv.slice(2);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const read = (name) => decoder.decode(readFileSync(join(dir, name)));
 function check(name, verify) {
@@ -175,16 +187,20 @@ function check(name, verify) {
   }
 }
 
-if (fuzzExit !== "not_run") {
-  check("fuzz.json", () => {
-    const report = { commit, os, exit_code: Number(fuzzExit), log: read("fuzz.log") };
-    writeFileSync(join(dir, "fuzz.json"), `${JSON.stringify(report)}\n`, { flag: "wx" });
-    verifyWasmFuzz(report, commit, os, Number(iterations));
+if (purpose === "diagnostic") {
+  check("fuzz.log", () => verifyWasmFuzzLog(read("fuzz.log"), Number(iterations)));
+} else {
+  if (fuzzExit !== "not_run") {
+    check("fuzz.json", () => {
+      const report = { commit, os, exit_code: Number(fuzzExit), log: read("fuzz.log") };
+      writeFileSync(join(dir, "fuzz.json"), `${JSON.stringify(report)}\n`, { flag: "wx" });
+      verifyWasmFuzz(report, commit, os, Number(iterations));
+    });
+  }
+  check("hook-timing.json", () => {
+    verifyWasmTiming(JSON.parse(read("hook-timing.json")), commit, os);
   });
 }
-check("hook-timing.json", () => {
-  verifyWasmTiming(JSON.parse(read("hook-timing.json")), commit, os);
-});
 NODE
 fi
 
@@ -199,9 +215,14 @@ if [[ -n "$problem" ]]; then
 fi
 printf 'checkout=clean\n' >> "$manifest"
 
-if [[ "$metadata_exit" != 0 || "$build_exit" != 0 || "$fuzz_exit" != 0 || "$timing_exit" != 0 || "$verify_exit" != 0 ]]; then
+if [[ "$metadata_exit" != 0 || "$build_exit" != 0 || "$fuzz_exit" != 0 || "$verify_exit" != 0 ||
+      ( "$purpose" == qualification && "$timing_exit" != 0 ) ]]; then
   printf '[NOT VERIFIED] Wasm boundary: metadata=%s build=%s fuzz=%s timing=%s verification=%s. See %s.\n' \
     "$metadata_exit" "$build_exit" "$fuzz_exit" "$timing_exit" "$verify_exit" "$manifest" >&2
   exit 1
+fi
+if [[ "$purpose" == diagnostic ]]; then
+  printf '[DIAGNOSTIC ONLY] Native macOS sanitizer control completed; not G6 evidence.\n'
+  exit 0
 fi
 printf '[VERIFIED] Native Wasm boundary evidence passed both verifiers.\n'
