@@ -101,10 +101,13 @@ END;
 $$;
 
 SELECT is(pg_temp.run_capture('first'), true, 'The first authorized capture inserts a row');
-CREATE TEMP TABLE frozen_snapshot AS TABLE matching_core.candidate_score_snapshots;
+CREATE TEMP TABLE frozen_snapshot AS
+SELECT * FROM matching_core.candidate_score_snapshots
+WHERE tenant_id = :'tenant' AND snapshot_id = md5('capture:first')::uuid;
 SELECT is(pg_temp.run_capture(id), expected, 'Lean capture case: ' || id) FROM snapshot_cases ORDER BY id;
 SELECT is(
-    (SELECT to_jsonb(s) FROM matching_core.candidate_score_snapshots s WHERE snapshot_id = md5('capture:first')::uuid),
+    (SELECT to_jsonb(s) FROM matching_core.candidate_score_snapshots s
+        WHERE tenant_id = :'tenant' AND snapshot_id = md5('capture:first')::uuid),
     (SELECT to_jsonb(s) FROM frozen_snapshot s),
     'Retry preserves the exact timestamp, version, inputs and score');
 SELECT ok(EXISTS (
@@ -130,7 +133,7 @@ SELECT throws_ok(
     'UPDATE matching_core.candidate_score_snapshots SET score_bp = 0',
     '23514', 'A candidate scoring snapshot cannot be rewritten', 'Even privileged application SQL cannot rewrite evidence');
 SELECT throws_ok(
-    'TRUNCATE matching_core.candidate_score_snapshots',
+    'TRUNCATE matching_core.candidate_score_snapshots, matching_core.candidate_evaluations',
     '23514', 'A candidate scoring snapshot cannot be rewritten', 'No truncate is allowed');
 SELECT ok(EXISTS (
     SELECT FROM saas_control.stamp_copy_relations()
