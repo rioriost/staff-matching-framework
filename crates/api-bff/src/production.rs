@@ -10,7 +10,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use staff_matching_domain::AppRole;
 use staff_matching_solver::{try_solve_bipartite_allocation, BipartiteCandidateEdge};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    sync::Arc,
+};
 use tokio::sync::Semaphore;
 use tokio_postgres::{error::SqlState, Client, IsolationLevel, Transaction};
 use uuid::Uuid;
@@ -529,7 +532,7 @@ async fn allocate(
     }).await.map_err(unavailable)??;
     Ok(Json(json!({
         "tenant_id": tenant, "operator_id": operator,
-        "solver_pipeline": "verified_dispatch_edges / hybrid RRF + exact MCMF", "result": result
+        "solver_pipeline": "bounded_dispatch_edges / hybrid RRF + exact MCMF", "result": result
     })))
 }
 
@@ -548,10 +551,9 @@ async fn load_allocation_graph(
 ) -> Result<AllocationGraph, Response> {
     let (tx, branches) = tenant_transaction(&mut client, principal).await?;
     let tenant = principal.tenant;
-    let operator = principal.user;
     let order_rows = tx
         .query(
-            "SELECT branch_id, order_id, headcount_limit, job_code, title
+            "SELECT order_id, headcount_limit, job_code, title
          FROM matching_core.job_orders
          WHERE tenant_id = $1 AND branch_id = ANY($2) AND status = 'open'
          ORDER BY order_id LIMIT 1001",
@@ -559,7 +561,6 @@ async fn load_allocation_graph(
         )
         .await
         .map_err(unavailable)?;
-    let mut orders_by_branch: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
     let mut job_index = BTreeMap::new();
     let mut jobs = Vec::new();
     let mut job_caps = Vec::new();
@@ -567,37 +568,59 @@ async fn load_allocation_graph(
         return Err(graph_limit_exceeded());
     }
     for row in order_rows {
-        let order: Uuid = row.get(1);
-        orders_by_branch.entry(row.get(0)).or_default().push(order);
+        let order: Uuid = row.get(0);
         job_index.insert(order, jobs.len());
-        job_caps.push(usize::try_from(row.get::<_, i16>(2)).map_err(unavailable)?);
-        jobs.push((order, row.get::<_, String>(3), row.get::<_, String>(4)));
+        job_caps.push(usize::try_from(row.get::<_, i16>(1)).map_err(unavailable)?);
+        jobs.push((order, row.get::<_, String>(2), row.get::<_, String>(3)));
     }
     let target_index = delta_job_id
         .map(|id| job_index.get(&id).copied().ok_or_else(resource_not_found))
         .transpose()?;
 
     let order_ids: Vec<_> = jobs.iter().map(|(id, _, _)| *id).collect();
-    let eligible_edges: i64 = tx
-        .query_one(
-            "WITH verified AS MATERIALIZED (
-                SELECT branch_id, matching_core.verified_dispatch_order_ids(
-                    $1, branch_id, array_agg(order_id)
-                ) AS order_ids
-                FROM matching_core.job_orders
-                WHERE tenant_id = $1 AND order_id = ANY($2)
-                GROUP BY branch_id
-             )
-             SELECT count(*) FROM (
-                 SELECT 1 FROM verified v
-                 CROSS JOIN LATERAL matching_core.eligible_candidate_pairs($1, v.branch_id, v.order_ids)
-                 LIMIT $3
-             ) bounded",
+    let rows = tx
+        .query(
+            "SELECT e.eligible_count, e.order_id, e.staff_id, e.score_bp, s.display_code, s.masked_name
+             FROM matching_core.bounded_dispatch_edges($1, $2) e
+             LEFT JOIN matching_core.staff_profiles s ON s.tenant_id = $1 AND s.staff_id = e.staff_id
+             ORDER BY s.branch_id, e.order_id, e.staff_id
+             LIMIT $3",
             &[&tenant, &order_ids, &(MAX_DISPATCH_EDGES + 1)],
         )
         .await
-        .map_err(unavailable)?
-        .get(0);
+        .map_err(unavailable)?;
+    let first = rows
+        .first()
+        .ok_or_else(|| unavailable("Dispatch query did not return an admission count"))?;
+    let eligible_edges: i64 = first.try_get(0).map_err(unavailable)?;
+    if !(0..=MAX_DISPATCH_EDGES + 1).contains(&eligible_edges) {
+        return Err(unavailable(
+            "Dispatch query returned an invalid admission count",
+        ));
+    }
+    let sentinel = eligible_edges == 0 || eligible_edges > MAX_DISPATCH_EDGES;
+    let expected_rows = if sentinel { 1 } else { eligible_edges };
+    if rows.len() as i64 != expected_rows {
+        return Err(unavailable(
+            "Scored edges do not match the admitted allocation graph",
+        ));
+    }
+    if sentinel
+        && (first
+            .try_get::<_, Option<Uuid>>(1)
+            .map_err(unavailable)?
+            .is_some()
+            || first
+                .try_get::<_, Option<Uuid>>(2)
+                .map_err(unavailable)?
+                .is_some()
+            || first
+                .try_get::<_, Option<i64>>(3)
+                .map_err(unavailable)?
+                .is_some())
+    {
+        return Err(unavailable("Dispatch query scored an unadmitted graph"));
+    }
     if eligible_edges > MAX_DISPATCH_EDGES {
         return Err(graph_limit_exceeded());
     }
@@ -605,54 +628,36 @@ async fn load_allocation_graph(
     let mut staff_index = BTreeMap::new();
     let mut people = Vec::new();
     let mut edges = Vec::new();
-    for (branch, order_ids) in orders_by_branch {
-        let limit = eligible_edges + 1 - edges.len() as i64;
-        // LIMIT 1 keeps the staff lookup lateral so the planner cannot rerun scoring per profile.
-        let rows = tx
-            .query(
-                "SELECT e.order_id, e.staff_id, e.score_bp, s.display_code, s.masked_name
-             FROM (
-                 SELECT order_id, staff_id, score_bp
-                 FROM matching_core.verified_dispatch_edges($1, $2, $3, $4)
-                 ORDER BY order_id, staff_id LIMIT $5
-             ) e
-             CROSS JOIN LATERAL (
-                 SELECT display_code, masked_name FROM matching_core.staff_profiles
-                 WHERE tenant_id = $1 AND staff_id = e.staff_id LIMIT 1
-             ) s
-             ORDER BY e.order_id, e.staff_id",
-                &[&tenant, &branch, &operator, &order_ids, &limit],
-            )
-            .await
-            .map_err(unavailable)?;
-        if rows.len() as i64 == limit {
+    for row in rows.into_iter().take(eligible_edges as usize) {
+        let order: Uuid = row.try_get(1).map_err(unavailable)?;
+        let person: Uuid = row.try_get(2).map_err(unavailable)?;
+        let Some(&job_idx) = job_index.get(&order) else {
             return Err(unavailable(
-                "Scored edges exceed the admitted allocation graph",
+                "Dispatch query returned an order outside the requested snapshot",
+            ));
+        };
+        let staff_idx = match staff_index.entry(person) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let index = people.len();
+                people.push((
+                    person,
+                    row.try_get(4).map_err(unavailable)?,
+                    row.try_get(5).map_err(unavailable)?,
+                ));
+                *entry.insert(index)
+            }
+        };
+        if row.try_get::<_, i64>(0).map_err(unavailable)? != eligible_edges {
+            return Err(unavailable(
+                "Dispatch admission count changed within one graph",
             ));
         }
-        for row in rows {
-            let order: Uuid = row.get(0);
-            let person: Uuid = row.get(1);
-            let staff_idx = *staff_index.entry(person).or_insert_with(|| {
-                people.push((person, row.get::<_, String>(3), row.get::<_, String>(4)));
-                people.len() - 1
-            });
-            let Some(&job_idx) = job_index.get(&order) else {
-                return Err(unavailable(
-                    "Dispatch query returned an order outside the requested snapshot",
-                ));
-            };
-            edges.push(BipartiteCandidateEdge {
-                staff_idx,
-                job_idx,
-                score_bp: row.get(2),
-            });
-        }
-    }
-    if edges.len() as i64 != eligible_edges {
-        return Err(unavailable(
-            "Scored edges do not match the admitted allocation graph",
-        ));
+        edges.push(BipartiteCandidateEdge {
+            staff_idx,
+            job_idx,
+            score_bp: row.try_get(3).map_err(unavailable)?,
+        });
     }
     tx.commit().await.map_err(unavailable)?;
     Ok(AllocationGraph {

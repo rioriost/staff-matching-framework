@@ -39,6 +39,11 @@ SELECT to_regprocedure('matching_core.valid_embedding_norm(double precision[])')
 GRANT EXECUTE ON FUNCTION matching_core.valid_embedding_norm(double precision[]) TO :"runtime_role";
 \endif
 
+SELECT to_regprocedure('matching_core.bounded_dispatch_edges(uuid,uuid[])') IS NOT NULL AS has_bounded_dispatch \gset
+\if :has_bounded_dispatch
+GRANT EXECUTE ON FUNCTION matching_core.bounded_dispatch_edges(uuid, uuid[]) TO :"runtime_role";
+\endif
+
 SELECT to_regclass('contract_finance.staff_indefinite_employment_verifications') IS NOT NULL AS has_indefinite_verifications \gset
 \if :has_indefinite_verifications
 GRANT SELECT (tenant_id, branch_id, staff_id, workplace_id, org_unit_id, verified_at, valid_from, expires_on, revoked_at)

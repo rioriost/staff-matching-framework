@@ -564,6 +564,26 @@ private def productionCandidateSearchOracle : Json := Id.run do
     ("route", toJson route)])
 
 open Lean in
+private def boundedDispatchGraphOracle : Json :=
+  let cases : List (String × List String × List Nat) := [
+    ("empty_input", [], []),
+    ("unknown_unverified", ["unknown", "unverified"], []),
+    ("single_order", ["a1"], [125]),
+    ("multiple_orders_and_branches", ["a1", "a2", "b1", "unverified", "unknown"], [250, 125]),
+    ("reordered_and_duplicated", ["b1", "unknown", "a2", "a1", "unverified", "b1", "a1"], [250, 125]),
+    ("exact_cap", ["a", "b", "unverified", "unknown"], [12500, 12500]),
+    ("cap_plus_one", ["a", "b", "extra"], [12500, 12501]),
+    ("well_over_cap", ["c", "extra", "b", "a"], [12500, 12501, 12500]),
+    ("hidden_by_tenant_rls", ["a1"], [])
+  ]
+  toJson (cases.map fun (id, groups, populations) =>
+    let rows := boundedDispatchEdges (populations.map (fun n => List.replicate n ())) (fun _ _ => ())
+    let (count, edge) := rows.head!
+    Json.mkObj [("case_id", toJson id), ("requested_groups", toJson groups),
+      ("expected_eligible_count", toJson count), ("expected_rows", toJson rows.length),
+      ("expected_has_edges", toJson edge.isSome)])
+
+open Lean in
 private def candidateScoreCaptureOracle : Json := Id.run do
   let cases : List (String × Bool × Option Bool × Nat × Bool) :=
     [ ("fresh", true, none, 1, true), ("replay", true, some true, 1, true),
@@ -829,6 +849,7 @@ def main (args : List String) : IO Unit := do
   | ["--demo-candidate"] => IO.println demoCandidateOracle.compress
   | ["--production-candidate"] => IO.println productionCandidateOracle.compress
   | ["--production-candidate-search"] => IO.println productionCandidateSearchOracle.compress
+  | ["--bounded-dispatch-graph"] => IO.println boundedDispatchGraphOracle.compress
   | ["--candidate-score-capture"] => IO.println candidateScoreCaptureOracle.compress
   | ["--candidate-evaluations"] => IO.println candidateEvaluationOracle.compress
   | ["--publication-history"] => IO.println publicationHistoryOracle.compress
@@ -839,4 +860,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --candidate-score-capture | --candidate-evaluations | --publication-history | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --bounded-dispatch-graph | --candidate-score-capture | --candidate-evaluations | --publication-history | --ai-review | --allocation | --demo-placement]")

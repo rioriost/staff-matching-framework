@@ -101,6 +101,34 @@ theorem production_candidate_search_admits_only_bounded_complete_windows
       exact ⟨rfl, rfl⟩
   · simp [productionCandidateSearchWindow, h]
 
+/-- Each branch supplies its verified eligible edges. A missing payload is a count-only row. -/
+def boundedDispatchEdges (branches : List (List α)) (score : List α → α → β) :
+    List (Nat × Option (α × β)) :=
+  let retained := branches.flatten.take 25001
+  let count := retained.length
+  if count = 0 ∨ count = 25001 then [(count, none)]
+  else retained.map (fun edge => (count, some (edge, score retained edge)))
+
+theorem bounded_dispatch_edges_are_complete_or_return_one_count_only_row
+    (branches : List (List α)) (score : List α → α → β) :
+    let eligible := branches.flatten
+    boundedDispatchEdges branches score =
+      if eligible.length = 0 then [(0, none)]
+      else if 25000 < eligible.length then [(25001, none)]
+      else eligible.map (fun edge => (eligible.length, some (edge, score eligible edge))) := by
+  dsimp [boundedDispatchEdges]
+  by_cases h : 25000 < branches.flatten.length
+  · have capped : 25001 ≤ branches.flatten.length := h
+    rw [List.length_take, Nat.min_eq_left capped, if_pos (Or.inr rfl),
+      if_neg (Nat.ne_of_gt (Nat.zero_lt_of_lt h)), if_pos h]
+  · have complete : branches.flatten.length ≤ 25000 := Nat.le_of_not_gt h
+    rw [List.take_of_length_le (Nat.le_trans complete (by decide : 25000 ≤ 25001))]
+    have notCapped : branches.flatten.length ≠ 25001 :=
+      Nat.ne_of_lt (Nat.lt_of_le_of_lt complete (by decide))
+    by_cases empty : branches.flatten.length = 0
+    · simp only [empty, true_or, if_true]
+    · rw [if_neg (fun hc => hc.elim empty notCapped), if_neg empty, if_neg h]
+
 /-- `none`: refuse; `some false`: return the unchanged snapshot; `some true`: insert. -/
 def candidateScoreCapture (authorized : Bool) (prior : Option Bool) (population : Nat)
     (scored : Bool) : Option Bool :=

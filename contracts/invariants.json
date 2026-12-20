@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 222,
+  "theorems_count": 223,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -108,6 +108,23 @@
       "rust_target": "crates/api-bff::production::{job_candidates,candidate_search_window}",
       "rust_tests": ["crates/api-bff::production::tests::lean4_production_candidate_search_matches_tls_router"],
       "sql_tests": ["db/tests/production_api_fixture.sql"],
+      "ci_gates": ["G0", "G1", "G6"]
+    },
+    {
+      "id": "INV-SOLVER-44",
+      "name": "production_allocation_admits_only_complete_bounded_dispatch_graphs",
+      "lean_module": "StaffMatchingSpec.CandidateEligibility",
+      "lean_theorem": "bounded_dispatch_edges_are_complete_or_return_one_count_only_row",
+      "lean_definitions": ["boundedDispatchEdges"],
+      "sub_theorems": [],
+      "proof_suites": ["bounded-dispatch-graph", "matching-feature-score", "production-tls"],
+      "requires_postgres": true,
+      "requires_tls": true,
+      "description": "Lean models the envelope over verified edge populations across the requested orders' branches: empty and oversized populations return one count-only row (0 or 25001), and every admitted edge is scored with the complete population before emission. PostgreSQL checks the Lean envelopes under production grants and FORCE RLS, compares admitted identities and scores to the full order-local scorer, and checks that denied inputs do not reach scoring. TLS verifies the allocation caller's assigned-branch scope and global boundary. The model does not certify the SQL query plan or its latency.",
+      "rust_target": "crates/api-bff::production::load_allocation_graph",
+      "rust_tests": ["crates/api-bff::tests::production_checks_allocation_limits_across_assigned_branches"],
+      "db_target": "db/migrations/038_score_bounded_dispatch_graph.sql::matching_core.bounded_dispatch_edges",
+      "sql_tests": ["db/tests/pgtap/joint/bounded_dispatch_graph.sql"],
       "ci_gates": ["G0", "G1", "G6"]
     },
     {
@@ -931,6 +948,10 @@
       "oracle": ["--production-candidate-search"],
       "oracle_env": "STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH",
       "rust": {"staff-matching-api-bff": ["production::tests::lean4_production_candidate_search_matches_tls_router"]}
+    },
+    "bounded-dispatch-graph": {
+      "oracle": ["--bounded-dispatch-graph"],
+      "postgres": { "file": "db/tests/pgtap/joint/bounded_dispatch_graph.sql", "variable": "bounded_dispatch_file", "assertions": 17 }
     },
     "candidate-score-capture": {
       "oracle": ["--candidate-score-capture"],
