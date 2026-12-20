@@ -19,11 +19,39 @@ test("reads elapsed (not latency), counts failed and evaluation requests, and ha
   const bytes = encodeLoadSource(run, [{ name: "a.csv", csv: quoted }, { name: "b.csv", csv: batch }]);
   const load = { requests: 3, errors: 2, search_samples_us: [42_000], batch_samples_us: [71_000] };
   assert.deepEqual(deriveLoadSource(bytes), {
-    source_run: run, ...load, evaluation_samples: 1, first_sample_ms: 1001, last_sample_end_ms: 1072,
+    source_run: run, ...load,
+    successful_samples: { "staffmatch-search": 1, "staffmatch-evaluate": 0, "staffmatch-batch": 0 },
+    first_sample_ms: 1001, last_sample_end_ms: 1072,
   });
-  const observations = { load, sourceRun: run, start: 1001, end: 1072 };
-  assert.doesNotThrow(() => verifyLoadSource(bytes, observations));
-  assert.throws(() => verifyLoadSource(bytes, { ...observations, end: 1071 }), /signed observation window/);
+});
+
+test("qualifies only successful workload counts without removing failures from timing or error totals", () => {
+  const started = 1000;
+  const { engines, metrics } = syntheticLoadEvidence(run, started);
+  const observations = { load: metrics, sourceRun: run, start: started, end: started + 3000 };
+  const original = encodeLoadSource(run, engines);
+  assert.doesNotThrow(() => verifyLoadSource(original, observations));
+  assert.throws(() => verifyLoadSource(original, { ...observations, end: started + 2077 }), /signed observation window/);
+
+  for (const [engine, label, minimum] of [
+    [0, "staffmatch-search", 500], [1, "staffmatch-batch", 30], [0, "staffmatch-evaluate", 1],
+  ]) {
+    const replaced = engines.map(({ name, csv }, i) => ({
+      name, csv: i === engine ? csv.replace(`,${label},true`, `,${label},false`) : csv,
+    }));
+    assert.throws(() => verifyLoadSource(encodeLoadSource(run, replaced), {
+      ...observations, load: { ...metrics, errors: 1 },
+    }), new RegExp(`expected at least ${minimum} successful ${label} samples`));
+  }
+
+  const withFailure = engines.map(({ name, csv }, i) => ({
+    name, csv: i === 1 ? `${csv}1300,1799,staffmatch-batch,false\n` : csv,
+  }));
+  assert.doesNotThrow(() => verifyLoadSource(encodeLoadSource(run, withFailure), {
+    ...observations,
+    load: { ...metrics, requests: metrics.requests + 1, errors: 1,
+      batch_samples_us: [...metrics.batch_samples_us, 1_799_000] },
+  }));
 });
 
 test("rejects ambiguous CSV and aggregated or unclassified samples instead of dropping rows", () => {
@@ -64,6 +92,14 @@ test("preparer preserves exact exported bytes, orders engines, and does not over
   const paths = fixture.engines.map(({ name }) => join(dir, name)).reverse();
   const result = () => spawnSync(process.execPath, ["scripts/gates/prepare-load-source.mjs", run, dir, ...paths],
     { encoding: "utf8", timeout: 10_000 });
+  const evaluation = join(dir, fixture.engines[0].name);
+  const originalCsv = fixture.engines[0].csv;
+  writeFileSync(evaluation, originalCsv.replace(",staffmatch-evaluate,true", ",staffmatch-evaluate,false"));
+  const failed = result();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /expected at least 1 successful staffmatch-evaluate samples/);
+  assert.equal(failed.stdout, "");
+  writeFileSync(evaluation, originalCsv);
   const initial = result();
   assert.equal(initial.status, 0, initial.stderr);
   assert.match(initial.stderr, /^\[UNSIGNED\]/);

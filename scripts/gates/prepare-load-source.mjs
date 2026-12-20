@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readBounded } from "./read-regular-file.mjs";
-import { deriveLoadSource, encodeLoadSource, maxLoadSourceBytes, readLoadCsv } from "./verify-load-source.mjs";
+import { deriveLoadSource, encodeLoadSource, maxLoadSourceBytes, readLoadCsv,
+  requireSuccessfulLoadSamples } from "./verify-load-source.mjs";
 
 try {
   const [sourceRun, directory, ...paths] = process.argv.slice(2);
@@ -16,7 +17,7 @@ try {
   }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const bytes = encodeLoadSource(sourceRun, engines);
   const metrics = deriveLoadSource(bytes);
-  if (metrics.evaluation_samples === 0) throw new Error("G6 load source: missing evaluation samples");
+  requireSuccessfulLoadSamples(metrics);
   writeFileSync(join(directory, "load.evidence"), bytes, { flag: "wx", mode: 0o600 });
   const { requests, errors, search_samples_us, batch_samples_us } = metrics;
   process.stdout.write(`${JSON.stringify({ requests, errors, search_samples_us, batch_samples_us })}\n`);

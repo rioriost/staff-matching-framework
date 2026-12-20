@@ -107,10 +107,17 @@ structure LoadSourceReport where
 private def elapsedMicros (rows : List LoadSourceRow) (label : String) : List Nat :=
   (rows.filter (·.label == label)).map (·.elapsed_ms * 1000)
 
-/-- The exported rows have already been decoded, validated, and ordered by engine name. -/
+private def successfulSamples (rows : List LoadSourceRow) (label : String) : Nat :=
+  (rows.filter fun row => row.label == label && row.success).length
+
+/-- The exported rows have already been decoded, validated, and ordered by engine name.
+    Only successes meet sample minima; every row contributes to the signed observations. -/
 def loadSourcePasses (rows : List LoadSourceRow) (rawRun signedRun : String)
     (startMs endMs : Nat) (report : LoadSourceReport) : Bool :=
-  decide (rawRun = signedRun ∧ (rows.any (·.label == "staffmatch-evaluate")) = true ∧
+  decide (rawRun = signedRun ∧
+    500 ≤ successfulSamples rows "staffmatch-search" ∧
+    30 ≤ successfulSamples rows "staffmatch-batch" ∧
+    1 ≤ successfulSamples rows "staffmatch-evaluate" ∧
     (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
     report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
     report.search_samples_us = elapsedMicros rows "staffmatch-search" ∧
@@ -119,12 +126,15 @@ def loadSourcePasses (rows : List LoadSourceRow) (rawRun signedRun : String)
 theorem load_source_passes_iff (rows : List LoadSourceRow) (rawRun signedRun : String)
     (startMs endMs : Nat) (report : LoadSourceReport) :
     loadSourcePasses rows rawRun signedRun startMs endMs report = true ↔
-      rawRun = signedRun ∧ (rows.any (·.label == "staffmatch-evaluate")) = true ∧
+      rawRun = signedRun ∧
+      500 ≤ (rows.filter fun row => row.label == "staffmatch-search" && row.success).length ∧
+      30 ≤ (rows.filter fun row => row.label == "staffmatch-batch" && row.success).length ∧
+      1 ≤ (rows.filter fun row => row.label == "staffmatch-evaluate" && row.success).length ∧
       (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
       report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
       report.search_samples_us = (rows.filter (·.label == "staffmatch-search")).map (·.elapsed_ms * 1000) ∧
       report.batch_samples_us = (rows.filter (·.label == "staffmatch-batch")).map (·.elapsed_ms * 1000) := by
-  simp [loadSourcePasses, elapsedMicros]
+  simp [loadSourcePasses, successfulSamples, elapsedMicros]
 
 structure PitrObservation where
   restore_point_ms : Nat

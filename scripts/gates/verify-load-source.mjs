@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 export const maxLoadSourceBytes = 64 * 1024 ** 2;
+export const minSearchSamples = 500;
+export const minBatchSamples = 30;
 const decode = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 const runPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const enginePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.csv$/;
@@ -86,9 +88,9 @@ function collectEngine(text, ordinal, result) {
     result.last_sample_end_ms = Math.max(result.last_sample_end_ms, start + ms);
     result.requests++;
     if (row[success] === "false") result.errors++;
+    else result.successful_samples[row[label]]++;
     if (row[label] === "staffmatch-search") result.search_samples_us.push(ms * 1000);
     if (row[label] === "staffmatch-batch") result.batch_samples_us.push(ms * 1000);
-    if (row[label] === "staffmatch-evaluate") result.evaluation_samples++;
   }
   check(result.requests > initialRequests, `${location}: no samples`);
 }
@@ -123,7 +125,8 @@ export function deriveLoadSource(bytes) {
   const { source_run, engines } = source;
   check(Array.isArray(engines) && engines.length > 0, "expected at least one engine export");
   const result = { requests: 0, errors: 0, search_samples_us: [], batch_samples_us: [],
-    evaluation_samples: 0, first_sample_ms: Infinity, last_sample_end_ms: 0 };
+    successful_samples: Object.fromEntries(labels.map((label) => [label, 0])),
+    first_sample_ms: Infinity, last_sample_end_ms: 0 };
   const digests = new Set();
   let lastEngine = "";
   for (const [index, engine] of engines.entries()) {
@@ -140,10 +143,17 @@ export function deriveLoadSource(bytes) {
   return { source_run, ...result };
 }
 
+export function requireSuccessfulLoadSamples({ successful_samples }) {
+  for (const [label, min] of [
+    ["staffmatch-search", minSearchSamples], ["staffmatch-batch", minBatchSamples], ["staffmatch-evaluate", 1],
+  ]) {
+    check(successful_samples[label] >= min, `expected at least ${min} successful ${label} samples`);
+  }
+}
+
 export function verifyLoadSource(bytes, { load, sourceRun, start, end }) {
   const actual = deriveLoadSource(bytes);
   check(actual.source_run === sourceRun, "source run does not match the signed load reference");
-  check(actual.evaluation_samples > 0, "missing evaluation samples");
   check(start <= actual.first_sample_ms && actual.last_sample_end_ms <= end,
     "samples must be inside the signed observation window");
   for (const key of ["requests", "errors"]) {
@@ -154,4 +164,5 @@ export function verifyLoadSource(bytes, { load, sourceRun, start, end }) {
     check(reported.length === actual[key].length && actual[key].every((sample, i) => sample === reported[i]),
       `${key} does not match the raw engine samples`);
   }
+  requireSuccessfulLoadSamples(actual);
 }

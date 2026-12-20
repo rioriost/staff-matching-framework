@@ -1,4 +1,5 @@
 import { verifyRustMutationEvidence } from "./verify-rust-mutations.mjs";
+import { minBatchSamples, minSearchSamples } from "./verify-load-source.mjs";
 import { verifyWasmFuzz } from "./verify-wasm-fuzz.mjs";
 import { verifyWasmTiming } from "./verify-wasm-timing.mjs";
 
@@ -133,8 +134,8 @@ function verifyLoad(metrics) {
   integer(load.concurrent_operators, `${path}.concurrent_operators`, 500);
   integer(load.batch_items, `${path}.batch_items`, 10_000);
   const summary = {
-    search_p95_us: p95(latencySamples(load.search_samples_us, `${path}.search_samples_us`, 500)),
-    batch_max_us: latencySamples(load.batch_samples_us, `${path}.batch_samples_us`, 30)
+    search_p95_us: p95(latencySamples(load.search_samples_us, `${path}.search_samples_us`, minSearchSamples)),
+    batch_max_us: latencySamples(load.batch_samples_us, `${path}.batch_samples_us`, minBatchSamples)
       .reduce((max, sample) => Math.max(max, sample), 0),
     requests: load.requests,
     errors: load.errors,

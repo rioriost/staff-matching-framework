@@ -60,7 +60,7 @@ check("load_source", ({ rows, raw_run, signed_run, report, start, end }) => {
     verifyLoadSource(bytes, { load: report, sourceRun: signed_run, start, end });
     return true;
   } catch (error) {
-    assert.match(error.message, /^G6 load source: (?:source run |missing evaluation |samples |(?:requests|errors|search_samples_us|batch_samples_us) does not match)/);
+    assert.match(error.message, /^G6 load source: (?:source run |expected at least \d+ successful |samples |(?:requests|errors|search_samples_us|batch_samples_us) does not match)/);
     return false;
   }
 });

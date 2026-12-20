@@ -75,20 +75,34 @@ private def loadCases : List Json :=
     ("allowed", toJson (loadPasses o))]
 
 private def loadSourceCases : List Json :=
-  let rows : List LoadSourceRow := [
-    ⟨1000, 12, "staffmatch-search", true⟩, ⟨1001, 14, "staffmatch-search", false⟩,
-    ⟨1002, 7, "staffmatch-evaluate", true⟩, ⟨1003, 23, "staffmatch-batch", true⟩]
-  let report : LoadSourceReport := ⟨4, 1, [12000, 14000], [23000]⟩
+  let rows : List LoadSourceRow :=
+    [⟨1000, 12, "staffmatch-search", true⟩, ⟨1001, 14, "staffmatch-search", true⟩] ++
+    List.replicate 498 ⟨1001, 12, "staffmatch-search", true⟩ ++
+    [⟨1002, 7, "staffmatch-evaluate", true⟩] ++
+    List.replicate 30 ⟨1003, 23, "staffmatch-batch", true⟩
+  let searchTail := List.replicate 498 12000
+  let report : LoadSourceReport := ⟨531, 0, [12000, 14000] ++ searchTail, List.replicate 30 23000⟩
+  let fail (index : Nat) := List.modify (fun (row : LoadSourceRow) => { row with success := false }) index rows
+  let singleErrorReport := { report with errors := 1 }
+  let mixed := rows ++ [
+    ⟨1010, 19, "staffmatch-search", false⟩, ⟨1010, 20, "staffmatch-batch", false⟩,
+    ⟨1010, 12, "staffmatch-evaluate", false⟩]
+  let mixedReport : LoadSourceReport := ⟨534, 3, report.search_samples_us ++ [19000],
+    report.batch_samples_us ++ [20000]⟩
   let run := "synthetic/load"
   let cases : List (List LoadSourceRow × String × Nat × Nat × LoadSourceReport) := [
     (rows, run, 1000, 1026, report), (rows, run, 900, 1100, report),
-    (rows, "synthetic/other", 1000, 1026, report), (rows, run, 1001, 1026, report),
-    (rows, run, 1000, 1025, report), (rows, run, 1000, 1026, { report with requests := 5 }),
-    (rows, run, 1000, 1026, { report with errors := 0 }),
-    (rows, run, 1000, 1026, { report with search_samples_us := [14000, 12000] }),
-    (rows, run, 1000, 1026, { report with search_samples_us := [12000] }),
-    (rows, run, 1000, 1026, { report with batch_samples_us := [22000] }),
-    (rows.filter (·.label != "staffmatch-evaluate"), run, 1000, 1026, { report with requests := 3 })]
+    (fail 0, run, 1000, 1026, singleErrorReport), (fail 501, run, 1000, 1026, singleErrorReport),
+    (fail 500, run, 1000, 1026, singleErrorReport),
+    (mixed, run, 1000, 1030, mixedReport),
+    (rows, "synthetic/other", 1000, 1026, report),
+    (rows, run, 1001, 1026, report), (rows, run, 1000, 1025, report),
+    (mixed, run, 1000, 1029, mixedReport),
+    (rows, run, 1000, 1026, { report with requests := 532 }),
+    (mixed, run, 1000, 1030, { mixedReport with errors := 0 }),
+    (rows, run, 1000, 1026, { report with search_samples_us := [14000, 12000] ++ searchTail }),
+    (mixed, run, 1000, 1030, { mixedReport with search_samples_us := report.search_samples_us }),
+    (rows, run, 1000, 1026, { report with batch_samples_us := 22000 :: List.replicate 29 23000 })]
   cases.map fun (actual, signedRun, startMs, endMs, signed) => Json.mkObj [
     ("rows", toJson (actual.map fun r => Json.mkObj [
       ("started_ms", toJson r.started_ms), ("elapsed_ms", toJson r.elapsed_ms),
