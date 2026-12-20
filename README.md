@@ -330,6 +330,8 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 
 最終リリース判定は、候補コミットをクリーンに checkout した隔離環境で実行します。`STAFFMATCH_G6_TRUST_POLICY` には、リリース管理者が checkout の外に配置した信頼ポリシーを指定します。署名者の公開鍵・対象リポジトリ・環境・成果物の SHA-256 を、証跡の提出者ではなく管理側で固定します。[証跡の形式と署名前の確認事項](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-evidence)を参照してください。
 
+署名前は `node scripts/gates/prepare-g6-evidence.mjs OBSERVATIONS_JSON SOURCES_DIR` で、実測値と元ファイルから署名対象の JSON を生成します。同じ信頼ポリシーを指定し、標準出力を checkout 外の新しいファイルに保存します。候補・環境・成果物の不一致、閾値未達、原本不足のいずれかがあれば出力しません。これは署名、証跡の出所確認、Lean 検証、リリース判定の代わりではありません。
+
 ```bash
 STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence

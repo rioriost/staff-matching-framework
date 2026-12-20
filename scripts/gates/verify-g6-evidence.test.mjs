@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { verifyG6Evidence } from "./verify-g6-evidence.mjs";
@@ -114,4 +117,107 @@ test("the shell gate does not certify G6 when evidence is missing", () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /\[NOT VERIFIED\] G6 requires separate evidence/);
   assert.doesNotMatch(result.stdout, /\[PASS\] G6/);
+});
+
+function signingFixture(t) {
+  const base = mkdtempSync(join(tmpdir(), "staffmatch-g6-prepare-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const cwd = join(base, "candidate");
+  const sources = join(base, "sources");
+  const policyPath = join(base, "trust.json");
+  const input = join(base, "observations.json");
+  mkdirSync(join(cwd, "scripts"), { recursive: true });
+  mkdirSync(sources);
+  cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
+  writeFileSync(policyPath, encode(policy));
+  const git = (...args) => {
+    const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null",
+      "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 0, result.error ?? result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture");
+  const revision = git("rev-parse", "HEAD");
+  const current = Date.now();
+  const timestamp = (offset) => new Date(current + offset).toISOString().slice(0, 19) + "Z";
+  const report = fixture();
+  const observations = {
+    repository: policy.repository, commit: revision, artifact_sha256: policy.artifact_sha256, environment: policy.environment,
+    observed_from: timestamp(-60_000), observed_until: timestamp(-1000),
+    source_runs: report.source_runs, metrics: validMetrics(revision),
+  };
+  Object.assign(observations.metrics.pitr, {
+    restore_point_ms: current - 21_000, incident_ms: current - 20_000, resumed_ms: current - 10_000,
+  });
+  const rawPath = (name) => join(sources, `${name}.evidence`);
+  for (const [name, section] of Object.entries(observations.metrics)) {
+    delete section.source_sha256;
+    writeFileSync(rawPath(name), Buffer.from(`synthetic ${name}\0\n`));
+  }
+  const prepare = (draft = observations, trust = policyPath) => {
+    writeFileSync(input, Buffer.isBuffer(draft) ? draft : `${JSON.stringify(draft)}\n`);
+    const result = spawnSync(process.execPath, ["scripts/gates/prepare-g6-evidence.mjs", input, sources],
+      { cwd, env: { ...process.env, STAFFMATCH_G6_TRUST_POLICY: trust }, timeout: 10_000 });
+    assert.ifError(result.error);
+    return { ...result, stderr: result.stderr.toString() };
+  };
+  const context = {
+    commit: revision, proofPassed: true, now: current,
+    sourceDigests: (name) => createHash("sha256").update(readFileSync(rawPath(name))).digest("hex"),
+  };
+  return { cwd, observations, prepare, context, rawPath };
+}
+
+test("prepares exact signable bytes with hashes of all six original files without granting admission", (t) => {
+  const { prepare, context, rawPath } = signingFixture(t);
+  const result = prepare();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^\[UNSIGNED\]/);
+  assert.doesNotMatch(result.stderr, /\[PASS\]/);
+  const bytes = result.stdout;
+  assert.deepEqual(bytes, encode(JSON.parse(bytes)));
+  const signature = sign(null, bytes, privateKey);
+  assert.doesNotThrow(() => verifyG6Evidence(bytes, signature, policy, context));
+  assert.throws(() => verifyG6Evidence(bytes, Buffer.alloc(64), policy, context), /signature/);
+  assert.throws(() => verifyG6Evidence(bytes, signature, policy, { ...context, proofPassed: false }), /full Lean proof/);
+  writeFileSync(rawPath("stamp"), "changed synthetic evidence");
+  assert.throws(() => verifyG6Evidence(bytes, signature, policy, context), /stamp raw evidence digest/);
+});
+
+test("does not prepare payloads for stale or failing observations, ambiguous claims, or missing originals", (t) => {
+  const { observations, prepare, rawPath } = signingFixture(t);
+  const bad = (draft, diagnostic) => {
+    const result = prepare(draft);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, diagnostic);
+  };
+  bad({ ...observations, commit }, /does not match the candidate/);
+  bad({ ...observations, artifact_sha256: "4".repeat(64) }, /does not match the candidate/);
+  bad({ ...observations, observed_from: "2000-01-01T00:00:00Z" }, /observation window/);
+  bad(Buffer.from(`{"repository":"wrong",${JSON.stringify(observations).slice(1)}`), /without duplicate keys/);
+  const badMetrics = structuredClone(observations);
+  badMetrics.metrics.coverage.source_sha256 = "a".repeat(64);
+  bad(badMetrics, /without a supplied source digest/);
+  const failed = structuredClone(observations);
+  failed.metrics.prerequisites.wasm.macos.fuzz.exit_code = 1;
+  bad(failed, /wasm\.macos\.fuzz/);
+  unlinkSync(rawPath("horizondb"));
+  bad(observations, /horizondb raw evidence: ENOENT/);
+});
+
+test("preparation still requires the unmodified candidate and external trust policy", (t) => {
+  const { cwd, prepare } = signingFixture(t);
+  const inside = join(cwd, "scripts/gates/verify-g6-evidence.test.mjs");
+  const untrusted = prepare(undefined, inside);
+  assert.equal(untrusted.status, 1);
+  assert.equal(untrusted.stdout.length, 0);
+  assert.match(untrusted.stderr, /outside the candidate checkout/);
+  writeFileSync(inside, "dirty candidate\n");
+  const dirty = prepare();
+  assert.equal(dirty.status, 1);
+  assert.equal(dirty.stdout.length, 0);
+  assert.match(dirty.stderr, /clean candidate checkout/);
 });
