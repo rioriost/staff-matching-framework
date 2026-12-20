@@ -6,27 +6,34 @@ import { deriveLoadSource, maxLoadSourceBytes, minBatchSamples, readLoadText,
 const engineCount = 5;
 const actorsPerEngine = 100;
 const actorCount = engineCount * actorsPerEngine;
+export const maxActorFixtureBytes = 40 * 1024;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const actorRow = new RegExp(`^(\\d{3}),(${uuid}),(${uuid})$`);
 const actorMarker = "STAFFMATCH_ACTOR_";
-const readyPattern = /^STAFFMATCH_ACTOR_READY actor=(\d{3}) at_ms=(\d+) evaluate_start_ms=(\d+) evaluate_elapsed_ms=(\d+)\r?$/;
+const readyPattern = new RegExp(
+  `^STAFFMATCH_ACTOR_READY actor=(\\d{3}) at_ms=(\\d+) evaluate_start_ms=(\\d+) evaluate_elapsed_ms=(\\d+) snapshot_id=(${uuid}) recorded_us=(\\d+)\\r?$`);
 const endPattern = /^STAFFMATCH_ACTOR_END actor=(\d{3}) at_ms=(\d+)\r?$/;
 
 function check(ok, reason) {
   if (!ok) throw new Error(`G6 workload audit: ${reason}`);
 }
 
-export function auditActorFixture(text) {
+export function parseActorFixture(text) {
   const rows = text.replace(/\r?\n$/, "").split(/\r?\n/);
   check(rows.length === actorCount, `expected exactly ${actorCount} actor rows without a header`);
   const snapshots = new Set();
-  for (const [index, row] of rows.entries()) {
+  return rows.map((row, index) => {
     const match = actorRow.exec(row);
     check(match && Number(match[1]) === index, `actor row ${index + 1}: expected ordered actor ID, job UUID and snapshot UUID`);
     check(!snapshots.has(match[3]), `actor row ${index + 1}: reused evaluation snapshot`);
     snapshots.add(match[3]);
-  }
-  return { operators: rows.length, evaluation_snapshots: snapshots.size };
+    return { actor: match[1], job_id: match[2], snapshot_id: match[3] };
+  });
+}
+
+export function auditActorFixture(text) {
+  const actors = parseActorFixture(text);
+  return { operators: actors.length, evaluation_snapshots: actors.length };
 }
 
 function time(value, location) {
@@ -54,9 +61,12 @@ function readActorMarkers(log, location, seen) {
       const elapsed = time(ready[4], location);
       check(start > 0 && Number.isSafeInteger(start + elapsed) && start + elapsed <= ms,
         `${location}: ready marker precedes the evaluation completion`);
+      const recordedUs = time(ready[6], location);
+      check(recordedUs > 0, `${location}: invalid recorded_us in verdict receipt`);
       const key = `${start}:${elapsed}`;
       evaluations.set(key, (evaluations.get(key) ?? 0) + 1);
-      windows.set(actor, { start: ms, end: null });
+      windows.set(actor, { start: ms, end: null,
+        receipt: { actor: ready[1], snapshot_id: ready[5], recorded_us: recordedUs } });
       seen.add(actor);
     } else {
       const window = windows.get(actor);
@@ -70,7 +80,7 @@ function readActorMarkers(log, location, seen) {
   return { windows, evaluations };
 }
 
-export function auditLoadWindow(bytes) {
+export function observeLoadWindow(bytes) {
   const seen = new Set();
   const engines = [];
   let batchStart = Infinity;
@@ -104,9 +114,15 @@ export function auditLoadWindow(bytes) {
   const windowStart = Math.max(...intervals.map((window) => window.start));
   const windowEnd = Math.min(...intervals.map((window) => window.end));
   check(windowStart <= batchStart && batchEnd <= windowEnd, "batch attempts must lie inside the common actor window");
-  return { source_run: result.source_run, engines: engines.length, operators: seen.size,
+  const summary = { source_run: result.source_run, engines: engines.length, operators: seen.size,
     window_start_ms: windowStart, window_end_ms: windowEnd, batch_start_ms: batchStart, batch_end_ms: batchEnd,
     batch_attempts: batches };
+  const receipts = intervals.map((window) => window.receipt).sort((a, b) => Number(a.actor) - Number(b.actor));
+  return { summary, receipts };
+}
+
+export function auditLoadWindow(bytes) {
+  return observeLoadWindow(bytes).summary;
 }
 
 if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
@@ -115,7 +131,7 @@ if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(pr
     check(file && !extra.length && (mode === "actors" || mode === "window"),
       "usage: node scripts/gates/audit-g6-load.mjs actors ACTORS_CSV | window LOAD_EVIDENCE");
     const result = mode === "actors" ?
-      auditActorFixture(readLoadText(readBounded(file, 40 * 1024, "actor fixture"), "actor fixture")) :
+      auditActorFixture(readLoadText(readBounded(file, maxActorFixtureBytes, "actor fixture"), "actor fixture")) :
       auditLoadWindow(readBounded(file, maxLoadSourceBytes, "load source"));
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {

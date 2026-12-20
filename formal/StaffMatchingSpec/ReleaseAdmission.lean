@@ -222,6 +222,40 @@ theorem load_operator_window_covers_all_batches (engines : List LoadWindowEngine
   simp only [loadOperatorWindowPasses, decide_eq_true_eq] at h
   exact ⟨h.1, h.2.1, fun engine he => (h.2.2.1 engine he).1, h.2.2.2.2.1, h.2.2.2.2.2.2⟩
 
+structure LoadVerdictWitness where
+  before_owner : Nat
+  after_owner : Nat
+  before_digest : Nat
+  after_digest : Nat
+  snapshot : Nat
+  receipt_snapshot : Nat
+  prior_exists : Bool
+  verdict : String
+  reason : String
+  recorded_us : Option Nat
+  receipt_us : Nat
+
+/-- A decoded observation pair and its audited JMeter receipt for each fixture
+    row. The collector's authenticity and the database clock are external. -/
+def freshLoadVerdictsPass (sameTarget : Bool) (beforeUs afterUs : Nat)
+    (rows : List LoadVerdictWitness) : Bool :=
+  decide (sameTarget = true ∧ 0 < beforeUs ∧ beforeUs < afterUs ∧
+    rows.length = 500 ∧ (rows.map (·.before_owner)).Nodup ∧ (rows.map (·.snapshot)).Nodup ∧
+    (∀ r ∈ rows, r.before_owner = r.after_owner ∧ r.before_digest = r.after_digest ∧
+      r.snapshot = r.receipt_snapshot ∧ r.prior_exists = false ∧
+      r.verdict = "ACCEPT" ∧ r.reason = "VERIFIED_REQUIREMENTS" ∧
+      r.recorded_us = some r.receipt_us ∧ beforeUs < r.receipt_us ∧ r.receipt_us ≤ afterUs))
+
+theorem fresh_load_verdicts_bind_every_receipt (sameTarget : Bool) (beforeUs afterUs : Nat)
+    (rows : List LoadVerdictWitness) (h : freshLoadVerdictsPass sameTarget beforeUs afterUs rows = true) :
+    sameTarget = true ∧ rows.length = 500 ∧ (rows.map (·.before_owner)).Nodup ∧ (rows.map (·.snapshot)).Nodup ∧
+    (∀ r ∈ rows, r.before_owner = r.after_owner ∧ r.before_digest = r.after_digest ∧
+      r.snapshot = r.receipt_snapshot ∧ r.prior_exists = false ∧
+      r.verdict = "ACCEPT" ∧ r.reason = "VERIFIED_REQUIREMENTS" ∧
+      r.recorded_us = some r.receipt_us ∧ beforeUs < r.receipt_us ∧ r.receipt_us ≤ afterUs) := by
+  simp only [freshLoadVerdictsPass, decide_eq_true_eq] at h
+  exact ⟨h.1, h.2.2.2⟩
+
 structure PitrObservation where
   restore_point_ms : Nat
   incident_ms : Nat

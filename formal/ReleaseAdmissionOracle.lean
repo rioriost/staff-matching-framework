@@ -210,6 +210,35 @@ private def loadWindowCases : List Json :=
           ("evaluation_elapsed_ms", toJson a.evaluation_elapsed_ms)]))]
     Json.mkObj [("engines", toJson engineJson), ("allowed", toJson (loadOperatorWindowPasses engines))]
 
+private def freshLoadVerdictCases : List Json :=
+  let base : List LoadVerdictWitness := (List.range 500).map fun i =>
+    ⟨i, i, i + 1, i + 1, i, i, false, "ACCEPT", "VERIFIED_REQUIREMENTS", some (1001 + i), 1001 + i⟩
+  let edit (f : LoadVerdictWitness → LoadVerdictWitness) := base.modify f 0
+  let cases : List (Bool × Nat × Nat × List LoadVerdictWitness) := [
+    (true, 1000, 1500, base), (true, 999, 1501, base),
+    (false, 1000, 1500, base), (true, 1501, 1500, base), (true, 0, 1500, base),
+    (true, 1001, 1500, base), (true, 1000, 1499, base),
+    (true, 1000, 1500, base.take 499),
+    (true, 1000, 1500, edit fun w => { w with before_owner := 1, after_owner := 1 }),
+    (true, 1000, 1500, edit fun w => { w with after_owner := 501 }),
+    (true, 1000, 1500, edit fun w => { w with after_digest := 501 }),
+    (true, 1000, 1500, edit fun w => { w with snapshot := 1, receipt_snapshot := 1 }),
+    (true, 1000, 1500, edit fun w => { w with receipt_snapshot := 499 }),
+    (true, 1000, 1500, edit fun w => { w with prior_exists := true }),
+    (true, 1000, 1500, edit fun w => { w with verdict := "REJECT" }),
+    (true, 1000, 1500, edit fun w => { w with reason := "SKILL_FIT" }),
+    (true, 1000, 1500, edit fun w => { w with recorded_us := none }),
+    (true, 1000, 1500, edit fun w => { w with receipt_us := 1002 })]
+  cases.map fun (sameTarget, before, after, rows) => Json.mkObj [
+    ("same_target", toJson sameTarget), ("before_us", toJson before), ("after_us", toJson after),
+    ("rows", toJson (rows.map fun r => Json.mkObj [
+      ("before_owner", toJson r.before_owner), ("after_owner", toJson r.after_owner),
+      ("before_digest", toJson r.before_digest), ("after_digest", toJson r.after_digest),
+      ("snapshot", toJson r.snapshot), ("receipt_snapshot", toJson r.receipt_snapshot),
+      ("prior_exists", toJson r.prior_exists), ("verdict", toJson r.verdict), ("reason", toJson r.reason),
+      ("recorded_us", toJson r.recorded_us), ("receipt_us", toJson r.receipt_us)])),
+    ("allowed", toJson (freshLoadVerdictsPass sameTarget before after rows))]
+
 private def pitrCases : List Json :=
   let pass : PitrObservation := {
     restore_point_ms := 1000000, incident_ms := 1100000, resumed_ms := 2000000,
@@ -443,6 +472,7 @@ def json : Json :=
   Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
     ("load_source", toJson loadSourceCases),
     ("load_actor_fixture", toJson loadActorFixtureCases), ("load_operator_window", toJson loadWindowCases),
+    ("load_fresh_verdicts", toJson freshLoadVerdictCases),
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),

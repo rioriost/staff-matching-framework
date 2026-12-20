@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 225,
+  "theorems_count": 226,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -601,6 +601,18 @@
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
       "description": "For the standard JMeter workload, the unsigned preflight expects 500 ordered actor IDs and unique evaluation snapshots. Its export audit requires 100 distinct actors per engine across five engines and a one-to-one same-engine match of readiness markers to successful evaluation rows. All 30 sequential successful batches must be within every observed actor interval and on the one designated batch engine. Clock synchronization, actor authentication and fresh database writes require separate evidence.",
+      "ci_gates": ["G0"]
+    },
+    {
+      "id": "INV-RELEASE-46",
+      "name": "load_verdict_observations_exclude_replays_and_bind_actual_receipts",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.fresh_load_verdicts_bind_every_receipt",
+      "lean_definitions": ["ReleaseAdmission.freshLoadVerdictsPass"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "Before and after observations of the same isolated load fixture must cover 500 distinct scoped owners of unchanged snapshots. For each, there must be no prior evaluation and a new stored ACCEPT/VERIFIED_REQUIREMENTS verdict within the database observation interval, with snapshot and exact microsecond timestamp matching the audited workload receipt. No external database authenticity, timing, or G6 admission is implied.",
       "ci_gates": ["G0"]
     },
     {

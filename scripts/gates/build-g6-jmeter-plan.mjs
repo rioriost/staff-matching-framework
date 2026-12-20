@@ -216,7 +216,14 @@ try {
 if (!(entries instanceof Map) || entries.size() != ${bucketSize} ||
     !(0..<${bucketSize}).every { i ->
         def value = entries[Integer.toString(${bucketSize} * bucket + i).padLeft(3, '0')]
-        value instanceof String && value ==~ /[A-Za-z0-9._~-]+/
+        if (!(value instanceof String)) return false
+        def parts = value.split(/[|]/, -1)
+        parts.length == 8 && parts[0] == 'v2' && (parts[1] ==~ uuid) && (parts[2] ==~ uuid) &&
+            (parts[3] == 'shared' || parts[3] ==~ uuid) && parts[4] == 'Operator' &&
+            (parts[5] ==~ /[1-9][0-9]{0,19}/) && (parts[6] ==~ /[1-9][0-9]{0,18}/) &&
+            new BigInteger(parts[5]) <= 18_446_744_073_709_551_615G &&
+            new BigInteger(parts[6]) <= Long.MAX_VALUE &&
+            (parts[7] ==~ /[0-9a-f]{64}/)
     }) {
     log.warn('Invalid or unavailable G6 actor credential bucket')
     return
@@ -279,21 +286,31 @@ if (prev.responseCode != '200' || !(data instanceof Map) ||
     fail('Expected HTTP 200 and the scoped ACCEPT verdict receipt')
     return
 }
+long recordedUs
 try {
-    java.time.OffsetDateTime.parse(data.recorded_at)
-} catch (java.time.format.DateTimeParseException ignored) {
-    fail('Expected the receipt recorded_at to be a date-time with offset')
+    def recorded = java.time.OffsetDateTime.parse(data.recorded_at).toInstant()
+    if (recorded.nano % 1000 != 0) {
+        fail('Expected PostgreSQL microsecond precision in recorded_at')
+        return
+    }
+    recordedUs = Math.addExact(Math.multiplyExact(recorded.epochSecond, 1_000_000L), recorded.nano.intdiv(1000) as long)
+} catch (java.time.format.DateTimeParseException | ArithmeticException ignored) {
+    fail('Expected a representable receipt recorded_at')
     return
 }
-// The isolated DB check, not comparison of client and server clocks, establishes freshness.
+if (recordedUs <= 0 || recordedUs > 9_007_199_254_740_991L) {
+    fail('Expected recorded_at to be a positive safe epoch microsecond value')
+    return
+}
+// The database observations establish freshness without comparing server and JMeter clocks.
 long now = System.nanoTime()
 vars.putObject('g6_end_ns', now + ${config.active}_000_000_000L)
 vars.putObject('g6_batch_ns', now + ${config.batchDelay}_000_000_000L)
 vars.put('g6_active', 'true')
 vars.put('g6_ready', 'true')
-log.warn('STAFFMATCH_ACTOR_READY actor={} at_ms={} evaluate_start_ms={} evaluate_elapsed_ms={}',
+log.warn('STAFFMATCH_ACTOR_READY actor={} at_ms={} evaluate_start_ms={} evaluate_elapsed_ms={} snapshot_id={} recorded_us={}',
     vars.get('actor'), Math.max(System.currentTimeMillis(), prev.startTime + prev.time),
-    prev.startTime, prev.time)`);
+    prev.startTime, prev.time, data.snapshot_id, recordedUs)`);
 
 const searchResult = (mode) => httpAssertion(mode, "Verify eligible candidates for the actor's job", jsonValidation + `
 if (prev.responseCode != '200' || !(data instanceof Map) || !(data.job instanceof Map) ||

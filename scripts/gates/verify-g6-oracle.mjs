@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { auditActorFixture, auditLoadWindow } from "./audit-g6-load.mjs";
 import { collectHorizonDbRuntime } from "./collect-horizondb-runtime.mjs";
@@ -7,6 +8,7 @@ import { syntheticLoadCsv, syntheticLoadWorkerLog, syntheticWasmFuzzLog, validMe
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, evidenceAdmitted, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
+import { verifyFreshLoadEvaluations } from "./verify-g6-evaluations.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 import { encodeLoadSource, verifyLoadSource } from "./verify-load-source.mjs";
 
@@ -76,20 +78,56 @@ check("load_actor_fixture", ({ rows }) => {
     return false;
   }
 });
-check("load_operator_window", ({ engines }) => {
-  const bytes = encodeLoadSource("synthetic/standard-plan", engines.map(({ exports, actors }, i) => ({
+const actorSlot = (actor) => String(actor).padStart(3, "0");
+const snapshotId = (actor) => `be000000-0000-4000-8000-000000000${actorSlot(actor)}`;
+const fixtureJobId = "c0000000-0000-4000-8000-000000000001";
+function loadPlanSource(engines, receipt = (actor) => ({ snapshot: actor, recorded: 1001 + actor })) {
+  return encodeLoadSource("synthetic/standard-plan", engines.map(({ exports, actors }, i) => ({
     name: `engine-${i + 1}.csv`, csv: syntheticLoadCsv(exports.rows),
     worker_log: syntheticLoadWorkerLog(exports.batch_marks) + actors.map((a) => {
-      const actor = String(a.actor).padStart(3, "0");
-      return `WARN STAFFMATCH_ACTOR_READY actor=${actor} at_ms=${a.ready_ms} evaluate_start_ms=${a.evaluation_started_ms} evaluate_elapsed_ms=${a.evaluation_elapsed_ms}\n` +
+      const actor = actorSlot(a.actor);
+      const recorded = receipt(a.actor);
+      return `WARN STAFFMATCH_ACTOR_READY actor=${actor} at_ms=${a.ready_ms} evaluate_start_ms=${a.evaluation_started_ms} evaluate_elapsed_ms=${a.evaluation_elapsed_ms} snapshot_id=${snapshotId(recorded.snapshot)} recorded_us=${recorded.recorded}\n` +
         `WARN STAFFMATCH_ACTOR_END actor=${actor} at_ms=${a.ended_ms}\n`;
     }).join(""),
   })));
+}
+check("load_operator_window", ({ engines }) => {
   try {
-    auditLoadWindow(bytes);
+    auditLoadWindow(loadPlanSource(engines));
     return true;
   } catch (error) {
     assert.match(error.message, /^(?:G6 workload audit: |G6 load source: expected at least \d+ successful )/);
+    return false;
+  }
+});
+const freshVerdictEngines = oracle.load_operator_window.find((c) => c.allowed).engines;
+const verdictActors = Buffer.from(Array.from({ length: 500 }, (_, actor) =>
+  `${actorSlot(actor)},${fixtureJobId},${snapshotId(actor)}\n`).join(""));
+const verdictActorsHash = createHash("sha256").update(verdictActors).digest("hex");
+check("load_fresh_verdicts", ({ same_target, before_us, after_us, rows }) => {
+  const observation = (before) => Buffer.from(JSON.stringify({
+    schema: 1, candidate_commit: commit, fixture_run: "10000000-0000-4000-8000-000000000001",
+    tenant_id: "10000000-0000-4000-8000-000000000002", actors_sha256: verdictActorsHash,
+    db_target_sha256: (before || same_target ? "a" : "b").repeat(64),
+    observed_us: before ? before_us : after_us,
+    placement: { generation: "1", mode: "shared_rls" },
+    actors: rows.map((r, actor) => ({
+      actor: actorSlot(actor), job_id: fixtureJobId, snapshot_id: snapshotId(r.snapshot),
+      operator_id: `00000000-0000-4000-8000-000000000${actorSlot(before ? r.before_owner : r.after_owner)}`,
+      snapshot_sha256: (before ? r.before_digest : r.after_digest).toString(16).padStart(64, "0"),
+      evaluation: (before ? r.prior_exists : r.recorded_us !== null) ?
+        { verdict: r.verdict, reason_code: r.reason, recorded_us: r.recorded_us } : null,
+    })),
+  }));
+  const load = loadPlanSource(freshVerdictEngines, (actor) => ({
+    snapshot: rows[actor]?.receipt_snapshot ?? actor, recorded: rows[actor]?.receipt_us ?? (1001 + actor),
+  }));
+  try {
+    verifyFreshLoadEvaluations(commit, verdictActors, load, observation(true), observation(false));
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^G6 evaluation evidence: /);
     return false;
   }
 });
