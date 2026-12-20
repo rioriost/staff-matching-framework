@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 230,
+  "theorems_count": 233,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -660,13 +660,13 @@
       "lean_theorem": "AnalyticsCohort.guarded_aggregate_blank_iff",
       "lean_definitions": [
         "AnalyticsCohort.OperatorKey", "AnalyticsCohort.observedValue", "AnalyticsCohort.contributingRows",
-        "AnalyticsCohort.contributingStaff", "AnalyticsCohort.operatorScope", "AnalyticsCohort.tenantScope",
+        "AnalyticsCohort.contributingStaff", "AnalyticsCohort.operatorScope", "AnalyticsCohort.branchScope",
         "AnalyticsCohort.guardedAggregate", "AnalyticsCohort.guardedDelta", "AnalyticsCohort.retentionDelta",
         "AnalyticsCohort.prohibitedAnalyticsColumns", "AnalyticsCohort.analyticsProjectionAllowed"
       ],
       "sub_theorems": [
         "AnalyticsCohort.retention_observed_iff", "AnalyticsCohort.operator_scope_iff",
-        "AnalyticsCohort.tenant_scope_iff", "AnalyticsCohort.contributing_rows_iff",
+        "AnalyticsCohort.branch_scope_iff", "AnalyticsCohort.contributing_rows_iff",
         "AnalyticsCohort.contributing_staff_iff", "AnalyticsCohort.contributing_staff_nodup",
         "AnalyticsCohort.duplicate_staff_cannot_raise_count",
         "AnalyticsCohort.guarded_aggregate_ignores_ineligible_row",
@@ -675,7 +675,22 @@
       ],
       "proof_suites": ["analytics-cohort"],
       "requires_source_check": "analytics-cohort",
-      "description": "Lean specifies tenant and operator scoping, distinct staff with observed values, the five-contributor threshold, blank dependent retention deltas and the exclusion of designated analytics columns. Generated examples check the actual model source and its mirror projections. Native DAX execution, live PII scans, deployed authorization and multi-query inference remain separate checks.",
+      "description": "Lean specifies scoped operators, distinct staff with observed values, the five-contributor threshold, blank dependent retention deltas and the exclusion of designated analytics columns. Generated examples check the actual model source and its mirror projections. Native DAX execution, live PII scans, deployed authorization and multi-query inference remain separate checks.",
+      "ci_gates": ["G0", "G5-local"]
+    },
+    {
+      "id": "INV-ANALYTICS-49",
+      "name": "analytics_facts_and_operators_require_the_same_authorized_branch",
+      "lean_module": "StaffMatchingSpec.AnalyticsCohort",
+      "lean_theorem": "AnalyticsCohort.authorized_branch_iff",
+      "lean_definitions": ["AnalyticsCohort.authorizedBranch"],
+      "sub_theorems": [
+        "AnalyticsCohort.guarded_aggregate_ignores_out_of_scope_branch",
+        "AnalyticsCohort.retention_delta_ignores_out_of_scope_branch"
+      ],
+      "proof_suites": ["analytics-cohort"],
+      "requires_source_check": "analytics-cohort",
+      "description": "Under the trusted single-branch session contract, facts and operators are confined to the same tenant and branch. Missing branches disclose nothing, and sibling placements cannot affect the threshold or branch benchmark even when they reuse an operator ID. Source checks require both mirror keys, both model filters, and the triplet join; authoritative claim issuance and runtime Fabric/Copilot authorization remain external.",
       "ci_gates": ["G0", "G5-local"]
     },
     {

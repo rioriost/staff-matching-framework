@@ -2117,7 +2117,7 @@ async fn fabric_nl_analytics_handler(
         "tenant_id": caller_tenant,
         "analysis_source": "demo_fixture",
         "semantic_model": "StaffMatching_HorizonDB_DirectLake_IQ",
-        "headline_conclusion": "架空の分析例：オペレータA（佐藤）の6ヶ月定着率は 94.2%、オペレータB（鈴木）は 78.4%（差 +15.8pt、例示 p = 0.0038）です。",
+        "headline_conclusion": "架空の分析例（同じ支店内）：オペレータA（佐藤）の6ヶ月定着率は 94.2%、オペレータB（鈴木）は 78.4%（差 +15.8pt、例示 p = 0.0038）です。",
         "operator_comparison": [
             {
                 "operator_id": "op-a",
@@ -2157,7 +2157,7 @@ async fn fabric_nl_analytics_handler(
         ],
         "recommended_action": "オペレータBの個人重みベクトル w_u のうち `commute_ergonomics` を 1050bp → 1650bp、`predicted_retention` を 1150bp → 1700bp にキャリブレーションすることで、6ヶ月定着率を +11.4pt 改善できると予測されます。",
         "executed_dax_query": null,
-        "example_dax_query": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[tenant_id], 'DimOperator'[operator_id], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
+        "example_dax_query": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[tenant_id], 'DimOperator'[branch_id], 'DimOperator'[operator_id], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
         "privacy_governance": {
             "fabric_rls_applied": null,
             "ols_hidden_columns": null,

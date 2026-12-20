@@ -1,6 +1,6 @@
 namespace StaffMatchingSpec.AnalyticsCohort
 
-abbrev OperatorKey := String × String
+abbrev OperatorKey := String × String × String
 
 inductive Metric where
   | retention | commute | overtime
@@ -13,10 +13,11 @@ structure Placement where
   commuteMinutes : Option Int
   overtimeMinutes : Option Int
 
-/-- The authenticated tenant and the dimension filter context. Fact filters already in force are
-    represented by the input placements and are retained for both retention rates. -/
+/-- The authenticated tenant and optional branch, and the dimension filter context. Fact filters
+    already in force are represented by the input placements and retained for both rates. -/
 structure Context where
   tenantId : String
+  branchId : Option String
   dimension : List OperatorKey
   selectedPairs : Option (List OperatorKey)
 
@@ -31,14 +32,22 @@ def observedValue (metric : Metric) (row : Placement) : Option Int :=
   | .commute => row.commuteMinutes
   | .overtime => row.overtimeMinutes
 
-private def eligible (metric : Metric) (tenant : String) (operators : List OperatorKey)
+def authorizedBranch (ctx : Context) (key : OperatorKey) : Bool :=
+  key.1.length == 36 && key.2.1.length == 36 && key.1 == ctx.tenantId && ctx.branchId == some key.2.1
+
+theorem authorized_branch_iff (ctx : Context) (key : OperatorKey) :
+    authorizedBranch ctx key = true ↔
+      key.1.length = 36 ∧ key.2.1.length = 36 ∧ key.1 = ctx.tenantId ∧ ctx.branchId = some key.2.1 := by
+  simp [authorizedBranch, and_assoc]
+
+private def eligible (metric : Metric) (ctx : Context) (operators : List OperatorKey)
     (row : Placement) : Bool :=
-  row.operatorKey.1 == tenant && operators.contains row.operatorKey &&
+  authorizedBranch ctx row.operatorKey && operators.contains row.operatorKey &&
     row.staffId.isSome && row.staffId != some "" && (observedValue metric row).isSome
 
-def contributingRows (metric : Metric) (tenant : String) (operators : List OperatorKey)
+def contributingRows (metric : Metric) (ctx : Context) (operators : List OperatorKey)
     (rows : List Placement) : List Placement :=
-  rows.filter (eligible metric tenant operators)
+  rows.filter (eligible metric ctx operators)
 
 private def distinct : List String → List String
   | [] => []
@@ -49,15 +58,15 @@ def contributingStaff (rows : List Placement) : List String :=
 
 def operatorScope (ctx : Context) : List OperatorKey :=
   ctx.dimension.filter fun key =>
-    key.1 == ctx.tenantId && (ctx.selectedPairs.getD ctx.dimension).contains key
+    authorizedBranch ctx key && (ctx.selectedPairs.getD ctx.dimension).contains key
 
-def tenantScope (ctx : Context) : List OperatorKey :=
+def branchScope (ctx : Context) : List OperatorKey :=
   ctx.dimension.filter fun key =>
-    key.1 == ctx.tenantId && (operatorScope ctx).any (fun selected => selected.1 == key.1)
+    authorizedBranch ctx key && decide (operatorScope ctx ≠ [])
 
-def guardedAggregate (metric : Metric) (tenant : String) (operators : List OperatorKey)
+def guardedAggregate (metric : Metric) (ctx : Context) (operators : List OperatorKey)
     (rows : List Placement) : Option Amount :=
-  let observed := contributingRows metric tenant operators rows
+  let observed := contributingRows metric ctx operators rows
   if 5 ≤ (contributingStaff observed).length then
     let sum := (observed.filterMap (observedValue metric)).foldr (· + ·) 0
     some (match metric with
@@ -66,16 +75,16 @@ def guardedAggregate (metric : Metric) (tenant : String) (operators : List Opera
       | .overtime => ⟨sum * 100, observed.length * 2700⟩)
   else none
 
-def guardedDelta (op tenant : Option Amount) : Option Amount :=
-  match op, tenant with
+def guardedDelta (op branch : Option Amount) : Option Amount :=
+  match op, branch with
   | some a, some b =>
     some ⟨a.numerator * b.denominator - b.numerator * a.denominator,
       a.denominator * b.denominator⟩
   | _, _ => none
 
 def retentionDelta (ctx : Context) (rows : List Placement) : Option Amount :=
-  guardedDelta (guardedAggregate .retention ctx.tenantId (operatorScope ctx) rows)
-    (guardedAggregate .retention ctx.tenantId (tenantScope ctx) rows)
+  guardedDelta (guardedAggregate .retention ctx (operatorScope ctx) rows)
+    (guardedAggregate .retention ctx (branchScope ctx) rows)
 
 def prohibitedAnalyticsColumns : List String :=
   ["encrypted_pii_class_a", "encrypted_pii_class_b", "legal_full_name", "mobile_phone", "email",
@@ -135,29 +144,19 @@ theorem retention_observed_iff (row : Placement) (value : Int) :
 
 theorem operator_scope_iff (ctx : Context) (key : OperatorKey) :
     key ∈ operatorScope ctx ↔
-      key ∈ ctx.dimension ∧ key.1 = ctx.tenantId ∧
+      key ∈ ctx.dimension ∧ authorizedBranch ctx key = true ∧
         key ∈ ctx.selectedPairs.getD ctx.dimension := by
   simp [operatorScope, and_assoc]
 
-theorem tenant_scope_iff (ctx : Context) (key : OperatorKey) :
-    key ∈ tenantScope ctx ↔
-      key ∈ ctx.dimension ∧ key.1 = ctx.tenantId ∧ operatorScope ctx ≠ [] := by
-  simp only [tenantScope, List.mem_filter, Bool.and_eq_true, beq_iff_eq, List.any_eq_true, and_assoc]
-  constructor
-  · rintro ⟨hDim, hTenant, witness, hMem, _⟩
-    exact ⟨hDim, hTenant, fun h => by simp [h] at hMem⟩
-  · rintro ⟨hDim, hTenant, hNonempty⟩
-    cases h : operatorScope ctx with
-    | nil => exact False.elim (hNonempty h)
-    | cons witness rest =>
-      have hMem : witness ∈ operatorScope ctx := by simp [h]
-      exact ⟨hDim, hTenant, witness, List.mem_cons_self ..,
-        (operator_scope_iff ctx witness).mp hMem |>.2.1.trans hTenant.symm⟩
+theorem branch_scope_iff (ctx : Context) (key : OperatorKey) :
+    key ∈ branchScope ctx ↔
+      key ∈ ctx.dimension ∧ authorizedBranch ctx key = true ∧ operatorScope ctx ≠ [] := by
+  simp [branchScope, and_assoc]
 
-theorem contributing_rows_iff (metric : Metric) (tenant : String) (operators : List OperatorKey)
+theorem contributing_rows_iff (metric : Metric) (ctx : Context) (operators : List OperatorKey)
     (rows : List Placement) (row : Placement) :
-    row ∈ contributingRows metric tenant operators rows ↔
-      row ∈ rows ∧ row.operatorKey.1 = tenant ∧ row.operatorKey ∈ operators ∧
+    row ∈ contributingRows metric ctx operators rows ↔
+      row ∈ rows ∧ authorizedBranch ctx row.operatorKey = true ∧ row.operatorKey ∈ operators ∧
         row.staffId.isSome = true ∧ row.staffId ≠ some "" ∧ (observedValue metric row).isSome = true := by
   simp [contributingRows, eligible, and_assoc]
 
@@ -186,32 +185,45 @@ theorem duplicate_staff_cannot_raise_count (rows : List Placement) (row : Placem
   simpa [contributingStaff, List.filterMap_cons, hStaff, distinct] using
     List.insert_of_mem (a := staff) (l := contributingStaff rows) hDuplicate
 
-theorem guarded_aggregate_ignores_ineligible_row (metric : Metric) (tenant : String)
+theorem guarded_aggregate_ignores_ineligible_row (metric : Metric) (ctx : Context)
     (operators : List OperatorKey) (rows : List Placement) (row : Placement)
-    (h : row.operatorKey.1 ≠ tenant ∨ row.operatorKey ∉ operators ∨
+    (h : authorizedBranch ctx row.operatorKey = false ∨ row.operatorKey ∉ operators ∨
       row.staffId = none ∨ row.staffId = some "" ∨ observedValue metric row = none) :
-    guardedAggregate metric tenant operators (row :: rows) =
-      guardedAggregate metric tenant operators rows := by
-  have hEligible : eligible metric tenant operators row = false := by
+    guardedAggregate metric ctx operators (row :: rows) =
+      guardedAggregate metric ctx operators rows := by
+  have hEligible : eligible metric ctx operators row = false := by
     rcases h with h | h | h | h | h <;> simp [eligible, h]
   simp [guardedAggregate, contributingRows, hEligible]
 
-theorem guarded_aggregate_blank_iff (metric : Metric) (tenant : String)
+theorem guarded_aggregate_ignores_out_of_scope_branch (metric : Metric) (ctx : Context)
+    (operators : List OperatorKey) (rows : List Placement) (row : Placement)
+    (h : ctx.branchId ≠ some row.operatorKey.2.1) :
+    guardedAggregate metric ctx operators (row :: rows) = guardedAggregate metric ctx operators rows := by
+  apply guarded_aggregate_ignores_ineligible_row
+  left
+  simp [authorizedBranch, h]
+
+theorem retention_delta_ignores_out_of_scope_branch (ctx : Context)
+    (rows : List Placement) (row : Placement) (h : ctx.branchId ≠ some row.operatorKey.2.1) :
+    retentionDelta ctx (row :: rows) = retentionDelta ctx rows := by
+  simp only [retentionDelta, guarded_aggregate_ignores_out_of_scope_branch _ _ _ _ _ h]
+
+theorem guarded_aggregate_blank_iff (metric : Metric) (ctx : Context)
     (operators : List OperatorKey) (rows : List Placement) :
-    guardedAggregate metric tenant operators rows = none ↔
-      (contributingStaff (contributingRows metric tenant operators rows)).length < 5 := by
-  by_cases h : 5 ≤ (contributingStaff (contributingRows metric tenant operators rows)).length
+    guardedAggregate metric ctx operators rows = none ↔
+      (contributingStaff (contributingRows metric ctx operators rows)).length < 5 := by
+  by_cases h : 5 ≤ (contributingStaff (contributingRows metric ctx operators rows)).length
   · cases metric <;> simp [guardedAggregate, h, Nat.not_lt.mpr h]
   · simp [guardedAggregate, h, Nat.lt_of_not_ge h]
 
-theorem guarded_delta_blank_iff (op tenant : Option Amount) :
-    guardedDelta op tenant = none ↔ op = none ∨ tenant = none := by
-  cases op <;> cases tenant <;> simp [guardedDelta]
+theorem guarded_delta_blank_iff (op branch : Option Amount) :
+    guardedDelta op branch = none ↔ op = none ∨ branch = none := by
+  cases op <;> cases branch <;> simp [guardedDelta]
 
 theorem retention_delta_suppressed_iff (ctx : Context) (rows : List Placement) :
     retentionDelta ctx rows = none ↔
-      (contributingStaff (contributingRows .retention ctx.tenantId (operatorScope ctx) rows)).length < 5 ∨
-      (contributingStaff (contributingRows .retention ctx.tenantId (tenantScope ctx) rows)).length < 5 := by
+      (contributingStaff (contributingRows .retention ctx (operatorScope ctx) rows)).length < 5 ∨
+      (contributingStaff (contributingRows .retention ctx (branchScope ctx) rows)).length < 5 := by
   simp only [retentionDelta, guarded_delta_blank_iff, guarded_aggregate_blank_iff]
 
 end StaffMatchingSpec.AnalyticsCohort

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const fact = "'FactPlacements'";
 const dimension = "'DimOperator'";
 const retention = "Retention Rate 6M %";
-const delta = "Operator Retention Delta vs Tenant Avg";
+const delta = "Operator Retention Delta vs Branch Avg";
 const average = `AVERAGEX(ContributingRows, ${fact} __FIELD__)`;
 const baseMeasures = [
   {
@@ -26,9 +26,9 @@ const baseMeasures = [
   },
 ];
 const measureNames = [...baseMeasures.map(({ name }) => name), delta];
-const factColumns = { tenant_id: "string", operator_id: "string", staff_id: "string",
+const operatorKeyColumns = { tenant_id: "string", branch_id: "string", operator_id: "string" };
+const factColumns = { ...operatorKeyColumns, staff_id: "string",
   ...Object.fromEntries(baseMeasures.map(({ field, type }) => [field, type])) };
-const dimensionColumns = { tenant_id: "string", operator_id: "string" };
 
 const prohibitedAnalyticsColumns = [
   "encrypted_pii_class_a", "encrypted_pii_class_b", "legal_full_name", "mobile_phone", "email",
@@ -49,6 +49,12 @@ export function assertAnalyticsProjections(mirroring, bim, grounding) {
       projectionAllowed(includedColumns) && includedColumns.every((name) => !exclusions.has(name.toLowerCase())),
     `Prohibited or missing mirror projection: ${targetDeltaTable}`);
   }
+  for (const name of ["FactPlacements", "DimOperator"]) {
+    const sources = mirroring.mirroredTables.filter(({ targetDeltaTable }) => targetDeltaTable === name);
+    assert.equal(sources.length, 1, `Expected one scoped mirror projection: ${name}`);
+    assert.ok(Object.keys(operatorKeyColumns).every((column) => sources[0].includedColumns.includes(column)),
+    `Missing scoped keys in mirror projection: ${name}`);
+  }
   for (const table of bim.model.tables) {
     assert.ok(projectionAllowed(table.columns.map(({ name }) => name)),
       `Prohibited model projection: ${table.name}`);
@@ -56,10 +62,20 @@ export function assertAnalyticsProjections(mirroring, bim, grounding) {
   const fieldNames = (text) => Array.from(text.matchAll(/\[\s*([A-Za-z_]\w*)\s*\]/g), (match) => match[1]);
   const synonyms = Object.values(grounding.linguisticSynonyms).flat();
   assert.ok(projectionAllowed(synonyms.flatMap(fieldNames)), "Prohibited grounding synonym");
-  for (const scenario of grounding.goldenAnalyticalScenarios) {
-    assert.ok(projectionAllowed(fieldNames(scenario.exampleDaxQuery)),
-      `Prohibited analytical example projection: ${scenario.scenarioId}`);
-  }
+  const scenarios = grounding.goldenAnalyticalScenarios;
+  assert.ok(Array.isArray(scenarios) && scenarios.length === 1, "Expected one supported golden analytical scenario");
+  const [golden] = scenarios;
+  assert.ok(golden?.scenarioId === "SCENARIO-OP-RETENTION-GAP-01" &&
+    golden.naturalLanguagePromptJa?.includes("オペレータAとオペレータB"),
+    "Missing Operator A vs Operator B retention scenario in copilot-grounding.json");
+  assert.equal(typeof golden.exampleDaxQuery, "string", "Missing golden analytical DAX query");
+  assert.ok(projectionAllowed(fieldNames(golden.exampleDaxQuery)),
+    `Prohibited analytical example projection: ${golden.scenarioId}`);
+  recognize(golden.exampleDaxQuery, `
+    EVALUATE SUMMARIZECOLUMNS(${dimension}[tenant_id], ${dimension}[branch_id], ${dimension}[operator_id],
+      "Retention6M", [${retention}], "AvgCommuteMin", [${baseMeasures[1].name}],
+      "OvertimeLoadPct", [${baseMeasures[2].name}])
+  `, golden.scenarioId);
 }
 
 export function assertAnalyticsProjectionOracle(oracle) {
@@ -74,7 +90,7 @@ export function assertAnalyticsProjectionOracle(oracle) {
 // identifiers are single tokens; unknown operators, comments and unconsumed tokens are rejected.
 function tokens(source, label) {
   assert.equal(typeof source, "string", `Expected a DAX expression for ${label}`);
-  const token = /[ \t\r\n]+|'[A-Za-z_][A-Za-z_0-9]*'|\[[A-Za-z_0-9 %]+\]|[0-9]+(?:\.[0-9]+)?|[A-Za-z_][A-Za-z_0-9]*|&&|\|\||>=|<>|[(),{}=*-]/y;
+  const token = /[ \t\r\n]+|'[A-Za-z_][A-Za-z_0-9]*'|"(?:\||[A-Za-z_][A-Za-z_0-9]*)"|\[[A-Za-z_0-9 %]+\]|[0-9]+(?:\.[0-9]+)?|[A-Za-z_][A-Za-z_0-9]*|&&|\|\||>=|<>|==|[(),{}=&*-]/y;
   const result = [];
   while (token.lastIndex < source.length) {
     const offset = token.lastIndex;
@@ -157,7 +173,7 @@ export function compileCohortPolicy(bim) {
   onlyKeys(factTable, ["name", "columns", "measures"], "FactPlacements table");
   onlyKeys(dimensionTable, ["name", "columns"], "DimOperator table");
   columns(factTable, factColumns);
-  columns(dimensionTable, dimensionColumns);
+  columns(dimensionTable, operatorKeyColumns);
 
   const role = indexed(model.roles, ["TenantIsolatedAnalyticsReader"], "model role")
     .get("TenantIsolatedAnalyticsReader");
@@ -166,7 +182,11 @@ export function compileCohortPolicy(bim) {
   const tablePermissions = indexed(role.tablePermissions, [...tables.keys()], "analytics table permission");
   for (const [name, permission] of tablePermissions) {
     onlyKeys(permission, ["name", "filterExpression"], `${name} permission`);
-    recognize(permission.filterExpression, "[tenant_id] = CUSTOMDATA()", `${name} tenant filter`);
+    recognize(permission.filterExpression, `
+      VAR ScopeKey = CUSTOMDATA()
+      RETURN NOT(ISBLANK(ScopeKey)) && LEN([tenant_id]) == 36 && LEN([branch_id]) == 36 &&
+        ([tenant_id] & "|" & [branch_id]) == ScopeKey
+    `, `${name} branch filter`);
   }
 
   const measures = indexed(factTable.measures, measureNames, "FactPlacements measure");
@@ -175,10 +195,10 @@ export function compileCohortPolicy(bim) {
   }
   const guards = baseMeasures.map(({ name, field, observation, aggregate }) => {
     const parameters = recognize(measures.get(name).expression, `
-      VAR Operators = SUMMARIZE(${dimension}, ${dimension}[tenant_id], ${dimension}[operator_id])
+      VAR Operators = SUMMARIZE(${dimension}, ${dimension}[tenant_id], ${dimension}[branch_id], ${dimension}[operator_id])
       VAR ContributingRows = CALCULATETABLE(
         FILTER(${fact}, ${fact}[staff_id] <> BLANK() && ${observation}),
-        KEEPFILTERS(TREATAS(Operators, ${fact}[tenant_id], ${fact}[operator_id]))
+        KEEPFILTERS(TREATAS(Operators, ${fact}[tenant_id], ${fact}[branch_id], ${fact}[operator_id]))
       )
       VAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, ${fact}[staff_id]))
       RETURN IF(ContributingStaff >= __MINIMUM__, ${aggregate}, BLANK())
@@ -193,9 +213,9 @@ export function compileCohortPolicy(bim) {
   });
   recognize(measures.get(delta).expression, `
     VAR OpRet = [${retention}]
-    VAR Tenants = VALUES(${dimension}[tenant_id])
-    VAR TenantRet = CALCULATE([${retention}], REMOVEFILTERS(${dimension}), Tenants)
-    RETURN IF(ISBLANK(OpRet) || ISBLANK(TenantRet), BLANK(), OpRet - TenantRet)
+    VAR BranchKeys = SUMMARIZE(${dimension}, ${dimension}[tenant_id], ${dimension}[branch_id])
+    VAR BranchRet = CALCULATE([${retention}], REMOVEFILTERS(${dimension}), BranchKeys)
+    RETURN IF(ISBLANK(OpRet) || ISBLANK(BranchRet), BLANK(), OpRet - BranchRet)
   `, delta);
   return guards;
 }
@@ -208,31 +228,35 @@ export function assertDeclaredCohortConstants(guards) {
   }
 }
 
+const syntheticId = (value) => typeof value === "string" && /^[a-z0-9][a-z0-9-]*$/.test(value);
+
 function assertKey(row, label) {
-  for (const key of ["tenant_id", "operator_id"]) {
-    assert.ok(typeof row?.[key] === "string" && /^[a-z][a-z0-9-]*$/.test(row[key]),
+  for (const key of Object.keys(operatorKeyColumns)) {
+    assert.ok(syntheticId(row?.[key]),
       `Invalid synthetic ${key} in ${label}`);
   }
 }
 
-function pair(row) {
-  return `${row.tenant_id}/${row.operator_id}`;
+function operatorKey(row) {
+  return `${row.tenant_id}/${row.branch_id}/${row.operator_id}`;
 }
 
 // `placements` already reflects other fact filters. REMOVEFILTERS(DimOperator) resets only the
 // dimension selection, not the fact context or either security filter. Keys use a restricted
 // ASCII alphabet; numerical observations are bounded integers, not general DAX data types.
-function evaluate(guards, { tenant_id: tenant, dimension: dim, selected_pairs: selected, placements: rows }) {
-  const selectedPairs = selected === null ? null : new Set(selected.map(pair));
-  const visibleDim = dim.filter((row) => row.tenant_id === tenant);
-  const operatorDim = visibleDim.filter((row) => selectedPairs === null || selectedPairs.has(pair(row)));
-  const tenantValues = new Set(operatorDim.map((row) => row.tenant_id));
-  const baselineDim = visibleDim.filter((row) => tenantValues.has(row.tenant_id));
-  const facts = rows.filter((row) => row.tenant_id === tenant);
+function evaluate(guards, { tenant_id: tenant, branch_id: branch, dimension: dim, selected_pairs: selected, placements: rows }) {
+  const scope = branch === null ? null : `${tenant}|${branch}`;
+  const authorized = (row) => scope !== null && row.tenant_id.length === 36 && row.branch_id.length === 36 &&
+    `${row.tenant_id}|${row.branch_id}` === scope;
+  const selectedPairs = selected === null ? null : new Set(selected.map(operatorKey));
+  const visibleDim = dim.filter(authorized);
+  const operatorDim = visibleDim.filter((row) => selectedPairs === null || selectedPairs.has(operatorKey(row)));
+  const baselineDim = operatorDim.length > 0 ? visibleDim : [];
+  const facts = rows.filter(authorized);
 
   function aggregate({ field, binary, minimum, scale, divisor }, operators) {
-    const pairs = new Set(operators.map(pair));
-    const contributors = facts.filter((row) => pairs.has(pair(row)) &&
+    const keys = new Set(operators.map(operatorKey));
+    const contributors = facts.filter((row) => keys.has(operatorKey(row)) &&
       row.staff_id !== null && row.staff_id !== "" &&
       (binary ? row[field] === 0 || row[field] === 1 : row[field] !== null));
     if (new Set(contributors.map((row) => row.staff_id)).size < minimum) return null;
@@ -247,17 +271,17 @@ function evaluate(guards, { tenant_id: tenant, dimension: dim, selected_pairs: s
 }
 
 export function assertCohortOracle(guards, oracle) {
-  assert.equal(oracle?.schema_version, 1, "Expected analytics cohort oracle schema version 1");
+  assert.equal(oracle?.schema_version, 2, "Expected analytics cohort oracle schema version 2");
   assert.ok(Array.isArray(oracle.cases) && oracle.cases.length > 0 && oracle.cases.length === oracle.case_count,
     "Expected a nonempty analytics cohort oracle with a matching case count");
   const seen = new Set();
   const shown = new Set();
   const suppressed = new Set();
   for (const test of oracle.cases) {
-    const { name, tenant_id: tenant, dimension: dim, selected_pairs: selected, placements, expected } = test;
+    const { name, tenant_id: tenant, branch_id: branch, dimension: dim, selected_pairs: selected, placements, expected } = test;
     assert.ok(typeof name === "string" && name.length > 0 && !seen.has(name), `Invalid analytics case ${name}`);
     seen.add(name);
-    assert.ok(typeof tenant === "string" && /^[a-z][a-z0-9-]*$/.test(tenant), `Invalid synthetic tenant in ${name}`);
+    assert.ok(syntheticId(tenant) && (branch === null || syntheticId(branch)), `Invalid synthetic tenant/branch in ${name}`);
     assert.ok(Array.isArray(dim) && (selected === null || Array.isArray(selected)) && Array.isArray(placements),
       `Invalid synthetic data in ${name}`);
     for (const row of [...dim, ...(selected ?? []), ...placements]) assertKey(row, name);

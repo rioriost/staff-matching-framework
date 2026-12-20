@@ -11,6 +11,7 @@
         "columns": [
           { "name": "assignment_id", "dataType": "string" },
           { "name": "tenant_id", "dataType": "string" },
+          { "name": "branch_id", "dataType": "string" },
           { "name": "operator_id", "dataType": "string" },
           { "name": "job_id", "dataType": "string" },
           { "name": "staff_id", "dataType": "string" },
@@ -22,22 +23,22 @@
           {
             "name": "Retention Rate 6M %",
             "description": "結果が確定した配置の180日定着率。結果があるスタッフが5人未満なら非表示。",
-            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && 'FactPlacements'[retained_180d] IN { 0, 1 }),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[retained_180d]) * 100.0, BLANK())"
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[branch_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && 'FactPlacements'[retained_180d] IN { 0, 1 }),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[branch_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[retained_180d]) * 100.0, BLANK())"
           },
           {
             "name": "Avg Commute Minutes",
             "description": "配置ごとの平均片道通勤時間（分）。実測値があるスタッフが5人未満なら非表示。",
-            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_commute_minutes]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[actual_commute_minutes]), BLANK())"
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[branch_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_commute_minutes]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[branch_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, AVERAGEX(ContributingRows, 'FactPlacements'[actual_commute_minutes]), BLANK())"
           },
           {
             "name": "36 Agreement Utilization %",
             "description": "配置ごとの36協定月間残業上限(2700分=45h)に対する平均消化率。実測値があるスタッフが5人未満なら非表示。",
-            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_monthly_overtime_min]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, DIVIDE(AVERAGEX(ContributingRows, 'FactPlacements'[actual_monthly_overtime_min]), 2700.0) * 100.0, BLANK())"
+            "expression": "VAR Operators = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[branch_id], 'DimOperator'[operator_id])\nVAR ContributingRows = CALCULATETABLE(\n    FILTER('FactPlacements', 'FactPlacements'[staff_id] <> BLANK() && NOT(ISBLANK('FactPlacements'[actual_monthly_overtime_min]))),\n    KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[branch_id], 'FactPlacements'[operator_id]))\n)\nVAR ContributingStaff = COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))\nRETURN IF(ContributingStaff >= 5, DIVIDE(AVERAGEX(ContributingRows, 'FactPlacements'[actual_monthly_overtime_min]), 2700.0) * 100.0, BLANK())"
           },
           {
-            "name": "Operator Retention Delta vs Tenant Avg",
-            "description": "比較対象のテナント内における全オペレーターとの差（pt）。どちらかの定着率が非表示なら差も非表示。",
-            "expression": "VAR OpRet = [Retention Rate 6M %]\nVAR Tenants = VALUES('DimOperator'[tenant_id])\nVAR TenantRet = CALCULATE([Retention Rate 6M %], REMOVEFILTERS('DimOperator'), Tenants)\nRETURN IF(ISBLANK(OpRet) || ISBLANK(TenantRet), BLANK(), OpRet - TenantRet)"
+            "name": "Operator Retention Delta vs Branch Avg",
+            "description": "認可された支店内における全オペレーターとの差（pt）。どちらかの定着率が非表示なら差も非表示。",
+            "expression": "VAR OpRet = [Retention Rate 6M %]\nVAR BranchKeys = SUMMARIZE('DimOperator', 'DimOperator'[tenant_id], 'DimOperator'[branch_id])\nVAR BranchRet = CALCULATE([Retention Rate 6M %], REMOVEFILTERS('DimOperator'), BranchKeys)\nRETURN IF(ISBLANK(OpRet) || ISBLANK(BranchRet), BLANK(), OpRet - BranchRet)"
           }
         ]
       },
@@ -45,6 +46,7 @@
         "name": "DimOperator",
         "columns": [
           { "name": "tenant_id", "dataType": "string" },
+          { "name": "branch_id", "dataType": "string" },
           { "name": "operator_id", "dataType": "string" },
           { "name": "skill_weight_bp", "dataType": "int64" },
           { "name": "graph_weight_bp", "dataType": "int64" },
@@ -61,11 +63,11 @@
         "tablePermissions": [
           {
             "name": "FactPlacements",
-            "filterExpression": "[tenant_id] = CUSTOMDATA()"
+            "filterExpression": "VAR ScopeKey = CUSTOMDATA()\nRETURN NOT(ISBLANK(ScopeKey)) && LEN([tenant_id]) == 36 && LEN([branch_id]) == 36 && ([tenant_id] & \"|\" & [branch_id]) == ScopeKey"
           },
           {
             "name": "DimOperator",
-            "filterExpression": "[tenant_id] = CUSTOMDATA()"
+            "filterExpression": "VAR ScopeKey = CUSTOMDATA()\nRETURN NOT(ISBLANK(ScopeKey)) && LEN([tenant_id]) == 36 && LEN([branch_id]) == 36 && ([tenant_id] & \"|\" & [branch_id]) == ScopeKey"
           }
         ]
       }

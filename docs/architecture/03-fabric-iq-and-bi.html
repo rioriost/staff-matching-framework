@@ -31,8 +31,8 @@
       <ul class="sidebar-nav">
         <li><a href="#fabric-architecture" class="current">1. HorizonDB × Fabric 統合全体像</a></li>
         <li><a href="#ontology-design">2. Fabric IQ ビジネスオントロジー定義</a></li>
-        <li><a href="#operator-retention-walkthrough">3. 「オペレータA vs B 定着率分析」完全トレース</a></li>
-        <li><a href="#dax-and-spark">4. Semantic Model DAX &amp; 因果推論モデル</a></li>
+        <li><a href="#operator-retention-walkthrough">3. 同じ支店内のオペレータ定着率比較例</a></li>
+        <li><a href="#dax-and-spark">4. Semantic Model の集計例と分析ソース</a></li>
         <li><a href="#analytics-scenarios">5. M365 Copilot 解析シナリオカタログ (10選)</a></li>
         <li><a href="#fabric-pii-governance">6. Fabric/Copilot におけるPIIアクセス制御</a></li>
       </ul>
@@ -59,7 +59,7 @@
           <span class="req-tag emerald">Requirement 03 — Federated Analytics</span>
         </div>
         <p>
-          Microsoft 公式の HorizonDB Federated Analytics パターンに準拠し、OLTP ワークロード（HorizonDB）に一切の集計負荷をかけずに、<strong>① Database Mirroring (OneLake Delta 変換) → ② SQL Analytics Endpoint → ③ Direct Lake Semantic Model → ④ Fabric IQ Ontology &amp; Data Agent → ⑤ Microsoft 365 Copilot</strong> のパイプラインを構成します。
+          OLTP ワークロード（HorizonDB）から分析処理を分離するため、<strong>① Database Mirroring (OneLake Delta 変換) → ② SQL Analytics Endpoint → ③ Direct Lake Semantic Model → ④ Fabric IQ Ontology &amp; Data Agent → ⑤ Microsoft 365 Copilot</strong> を目標構成とします。図は構想であり、デプロイ済みの接続や動作を示すものではありません。
         </p>
 
         <div class="diagram-frame">
@@ -77,28 +77,23 @@
           <span class="req-tag emerald">Fabric IQ Ontology</span>
         </div>
         <p>
-          M365 Copilot が「定着率」「オペレーターの目利き力」「早期離職の原因」「抵触日リスク」といった業務概念を正確に理解し、単なる件数集計ではなく<strong>交絡因子（案件自体の難易度や時給差）を統制した因果的な分析</strong>を行えるよう、Fabric IQ 上に以下のドメインオントロジーと分析ルールを定義します。
+          以下は業務概念と分析ルールの構想例です。同じテナント・支店の中で定着率を比較します。配置実績の集計を超える分析（案件の難易度や時給差を調整する因果分析など）には、承認済みの追加データと検証が必要です。
         </p>
 
         <pre><code># Fabric IQ Ontology Definition (YAML表現: staffing_agency_ontology.yaml)
 ontology_name: StaffingMatchingIntelligenceOntology
 version: "2.0"
-security_mode: entra_obo_passthrough_with_k_anonymity
+security_scope: authorized_single_tenant_and_branch
 minimum_cohort_size: 5  # k-匿名性ガード: 対象スタッフ数5名未満のセルは個別特定防止のため非開示
 
 entities:
   - name: Operator
-    source_table: fabric_mirror.dim_operators
-    key: operator_id
+    semantic_model_table: DimOperator
+    key: [tenant_id, branch_id, operator_id]
     synonyms: ["オペレーター", "コーディネーター", "マッチング担当者", "営業担当"]
-    attributes:
-      - { name: operator_code, label: "オペレーター識別子" }
-      - { name: branch_name, label: "所属支店" }
-      - { name: tenure_months, label: "在籍月数" }
-      - { name: primary_specialty, label: "主担当職種領域" }
 
   - name: MatchProposalAndEvaluation
-    source_table: fabric_mirror.fact_proposal_evaluations
+    # 構想上のエンティティ。同梱の分析モデルや実ソースの定義ではない。
     key: proposal_id
     synonyms: ["マッチング提案", "推薦", "オペレーター評価", "採点結果"]
     attributes:
@@ -112,18 +107,13 @@ entities:
       - { name: ojt_match_flag, label: "OJT体制とブランク有無の適合フラグ" }
 
   - name: PlacementOutcome
-    source_table: fabric_mirror.fact_placement_outcomes
-    key: placement_id
+    semantic_model_table: FactPlacements
+    key: assignment_id
     synonyms: ["配属実績", "就業実績", "定着結果"]
     attributes:
-      - { name: retained_30d, label: "30日定着フラグ" }
-      - { name: retained_90d, label: "90日定着フラグ" }
       - { name: retained_180d, label: "180日定着フラグ" }
-      - { name: early_termination_reason_cat, label: "早期終了理由カテゴリ" }
-      - { name: propensity_score_difficulty, label: "案件難易度傾向スコア (Confounder Control)" }
-      - { name: shap_commute_contribution, label: "定着に対する通勤条件のSHAP寄与度" }
-      - { name: shap_ojt_env_contribution, label: "定着に対する職場OJT適合のSHAP寄与度" }
-      - { name: shap_wage_contribution, label: "定着に対する時給満足度のSHAP寄与度" }
+      - { name: actual_commute_minutes, label: "実測通勤分数" }
+      - { name: actual_monthly_overtime_min, label: "実測月間残業分数" }
 
 analytical_rules:
   - rule_id: compare_operator_retention_with_root_cause
@@ -132,137 +122,57 @@ analytical_rules:
       - "定着率に大きな差があるかチェック"
       - "その差の原因は何かを分析"
     required_steps:
-      1: "指標ごとに観測値がある一意のスタッフが5人以上か確認する。集計が抑制された場合は値や人数を開示しない。統計検出力は別途確認する。"
-      2: "Raw 90日定着率の差と二項比率の差の検定 (z検定 / Fisher正確確率検定 p値) を算出する。"
-      3: "案件難易度 (propensity_score_difficulty: 職種・時給帯・派遣先ベース離職率) で層別化または傾向スコア重み付け (IPTW) した『調整後定着率差』を算出し、担当案件の偏りが原因かオペレーターの選定ノウハウが原因かを切り分ける。"
-      4: "fact_proposal_evaluations から両オペレーターの『システム高スコア候補の却下率』『重視している評価タグ』『配属された案件の通勤時間・乗換回数・OJT適合率・時給差』および SHAP 寄与度の差を比較し、上位3つの原因を定量根拠付きで提示する。"</code></pre>
+      1: "許可された同じテナント・支店内で、指標ごとに観測値がある一意のスタッフが5人以上か確認する。抑制された値や人数は開示しない。"
+      2: "6ヶ月定着率を比較する。支店平均との差分を使う場合も、比較対象は許可された支店内だけとする。"
+      3: "要因を分析する場合は、承認済みデータに基づき統計検出力と交絡調整の前提を別途検証する。集計値だけで有意差や原因を断定しない。"</code></pre>
       </section>
 
       <!-- 3. Walkthrough of User's Exact Prompt -->
       <section id="operator-retention-walkthrough" class="section-card">
         <div class="section-header">
-          <h2>3. 実践トレース：「オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」</h2>
-          <span class="req-tag amber">M365 Copilot Execution Walkthrough</span>
+          <h2>3. 分析例：同じ支店内でのオペレータA・Bの定着率比較</h2>
+          <span class="req-tag amber">Illustrative Scenario</span>
         </div>
         <p>
-          支店責任者が Microsoft Teams または M365 Copilot BizChat から上記の質問を入力した際、裏側の Fabric Data Agent・Semantic Model・Spark 因果推論テーブルがどのように連携して回答を生成するかをステップバイステップで示します。
+          支店責任者が、参照を許可された同じ支店内で担当者を比較するシナリオです。プロンプトは認可の根拠ではありません。
         </p>
 
         <div class="info-box primary" style="margin-bottom: 18px;">
           <h4>💬 ユーザー入力 (M365 Copilot):</h4>
           <p style="font-weight: 700; color: #0f172a; margin-bottom: 0;">
-            「オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください」
+            「オペレータAとオペレータBでは、参照が許可された同じ支店内で、マッチングした人材の定着率に大きな差があるかをチェックし、その差の要因を分析してください」
           </p>
         </div>
 
         <div class="info-box emerald">
-          <h4>🤖 M365 Copilot + Fabric IQ Data Agent の生成回答（実行結果イメージ）:</h4>
-          <p><strong>【結論：統計的に有意な定着率の差（+14.2ポイント）が確認されました】</strong></p>
-          <ul>
-            <li><strong>単純90日定着率の比較（直近12ヶ月・確定配属分）:</strong>
-              <ul>
-                <li><strong>オペレータA:</strong> <strong>88.4%</strong>（配属 112名中 99名が90日以上継続）</li>
-                <li><strong>オペレータB:</strong> <strong>74.2%</strong>（配属 97名中 72名が90日以上継続）</li>
-                <li><strong>差分:</strong> <strong>+14.2 pt</strong>（二項比率の差の検定 $z = 2.66, p = 0.0039 &lt; 0.01$ で統計的に有意な差あり）</li>
-              </ul>
-            </li>
-            <li><strong>担当案件の難易度（交絡因子）を調整した後の比較（傾向スコアIPTW調整済み）:</strong>
-              <ul>
-                <li>担当業界・時給帯・派遣先企業の過去離職率を揃えた調整後でも、<strong>オペレータA 87.1% vs オペレータB 76.0%（差 +11.1 pt, $p = 0.008$）</strong> と依然として大きな差が残ります。したがって、差の約78%は「担当案件の当たり外れ」ではなく<strong>「マッチング時の選定・評価プロセスの違い」</strong>に起因しています。</li>
-              </ul>
-            </li>
-          </ul>
-          <p><strong>【差を生んでいる3つの主要原因（Fabric IQ 評価ログ &amp; SHAP要因分解）】</strong></p>
-          <ol>
-            <li>
-              <strong>原因①（寄与度 52%）：システム高スコア候補に対する「実質通勤負荷（バス乗継・乗換回数）」の事前スクリーニング差</strong><br/>
-              ・オペレータAは、スキル一致度が高くシステム基本スコアが85点以上の候補であっても、<code>[バス乗継あり]</code> または <code>[乗換2回以上かつ通勤50分超]</code> のペアに対して <strong>34.0% を「不適切（通勤負荷懸念）」として却下</strong>し、平均通勤38分・乗換0.8回の案件へ再配置しています。<br/>
-              ・一方、オペレータBはシステム提案の上位をそのまま受容する割合が高く（却下率 6.2%）、配属者の平均通勤時間は54分・乗換1.9回となっており、Bの早期離職者25名中11名（44%）が「通勤負担・体調不良」を理由に30〜60日で退社しています。
-            </li>
-            <li>
-              <strong>原因②（寄与度 31%）：スタッフの「ブランク期間」と派遣先部署の「OJT受入体制タグ」の照合有無</strong><br/>
-              ・オペレータAの個人学習モデル（$\Delta w_A$）では <code>ojt_env_compatibility</code> の重みが <strong>+0.16</strong> と高く、実務ブランク6ヶ月以上のスタッフを必ず <code>ojt_support_level = 'high'</code> の部署へマッチングしています（該当層の定着率 91.3%）。<br/>
-              ・オペレータBではブランク有スタッフを即戦力求める <code>ojt_support_level = 'low'</code> 部署へ配置したケースが14件あり、うち8件（57.1%）が「業務スピード・教育体制ギャップ」で早期終了しています。
-            </li>
-            <li>
-              <strong>原因③（寄与度 17%）：月末繁忙期の残業許容ギャップの事前確認</strong><br/>
-              ・オペレータAは求人票の表記残業時間だけでなく、過去3ヶ月の実稼働データ（<code>timesheets</code> 平均残業）を参照して打診時にミスマッチを防いでいます。
-            </li>
-          </ol>
-          <p><strong>【推奨アクション】</strong><br/>
-            1. オペレータAの学習済み重みプロファイル（通勤乗換ペナルティ強化・ブランク×OJTクロス特徴量）を、オペレータBの「推奨プリセット」としてワンクリック適用できます（見込み90日定着率改善：+8.5〜+10.2pt）。<br/>
-            2. 現在オペレータBが担当中のオープン案件18件に対して、上記基準で再採点したリストをワークベンチに出力しますか？
-          </p>
+          <h4>回答のイメージ（架空のデモ。Copilot の実行結果ではありません）</h4>
+          <p>6ヶ月定着率はオペレータAが94.2%、Bが78.4%（差15.8ポイント）という設定です。平均通勤時間や36協定残業消化率は追加調査の候補であり、集計結果だけでは統計的有意差や原因を示せません。</p>
+          <p><code>Operator Retention Delta vs Branch Avg</code> を参照する場合も、比較の基準は許可された同じ支店内の配置です。集計が抑制された指標の値や人数は表示しません。</p>
         </div>
       </section>
 
-      <!-- 4. DAX & SQL Queries behind Fabric IQ -->
+      <!-- 4. Semantic Model Query -->
       <section id="dax-and-spark" class="section-card">
         <div class="section-header">
-          <h2>4. Fabric SQL Analytics &amp; Direct Lake Semantic Model の設計例</h2>
-          <span class="req-tag emerald">DAX &amp; Analytical SQL</span>
+          <h2>4. Semantic Model の集計例と分析ソース</h2>
+          <span class="req-tag emerald">Illustrative DAX</span>
         </div>
-        <p>以下の SQL は分析ビューの構想例です。配置件数の条件は一意のスタッフ数による抑制ではなく、プライバシー保護の証跡として使えません。</p>
-        <pre><code>-- Fabric SQL Analytics Endpoint: オペレーター間の定着率差・評価傾向・原因分解ビュー
-CREATE OR ALTER VIEW analytics.v_operator_retention_causal_summary AS
-WITH base_stats AS (
-    SELECT
-        p.tenant_id,
-        p.branch_id,
-        p.operator_id,
-        o.operator_code,
-        COUNT(p.placement_id) AS total_placements,
-        AVG(CAST(p.retained_90d AS FLOAT)) AS raw_retention_90d,
-        -- 案件難易度傾向スコア (Propensity Score) の逆確率重み付け (IPTW) による交絡調整後定着率
-        SUM(CAST(p.retained_90d AS FLOAT) * p.iptw_weight) / NULLIF(SUM(p.iptw_weight), 0) AS adjusted_retention_90d,
-        AVG(CAST(p.commute_minutes AS FLOAT)) AS avg_commute_min,
-        AVG(CAST(p.transfer_count AS FLOAT)) AS avg_transfers,
-        AVG(CAST(p.ojt_match_flag AS FLOAT)) AS ojt_alignment_rate,
-        AVG(p.shap_commute_contribution) AS mean_shap_commute,
-        AVG(p.shap_ojt_env_contribution) AS mean_shap_ojt
-    FROM fabric_mirror.fact_placement_outcomes p
-    JOIN fabric_mirror.dim_operators o
-      ON o.tenant_id = p.tenant_id AND o.operator_id = p.operator_id
-    WHERE p.placement_start_date &gt;= DATEADD(month, -12, CAST(GETDATE() AS DATE))
-    GROUP BY p.tenant_id, p.branch_id, p.operator_id, o.operator_code
-),
-eval_behavior AS (
-    SELECT
-        tenant_id,
-        operator_id,
-        COUNT(*) AS total_evaluated_proposals,
-        AVG(CASE WHEN system_base_score &gt;= 0.80 AND operator_judgment = 'unsuitable' THEN 1.0 ELSE 0.0 END)
-            AS high_score_veto_rate,
-        AVG(CASE WHEN ARRAY_CONTAINS(rejection_reason_tags, 'commute_burden') THEN 1.0 ELSE 0.0 END)
-            AS commute_veto_share,
-        AVG(CASE WHEN ARRAY_CONTAINS(rejection_reason_tags, 'ojt_env_gap') THEN 1.0 ELSE 0.0 END)
-            AS ojt_veto_share
-    FROM fabric_mirror.fact_proposal_evaluations
-    GROUP BY tenant_id, operator_id
-)
-SELECT
-    b.tenant_id,
-    b.branch_id,
-    b.operator_id,
-    b.operator_code,
-    -- 配置件数の例示フィルター。人数ベースの抑制は別途必要。
-    CASE WHEN b.total_placements &gt;= 5 THEN b.total_placements ELSE NULL END AS safe_placement_count,
-    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.raw_retention_90d, 4) ELSE NULL END AS raw_retention_90d,
-    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.adjusted_retention_90d, 4) ELSE NULL END AS adjusted_retention_90d,
-    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.avg_commute_min, 1) ELSE NULL END AS avg_commute_min,
-    CASE WHEN b.total_placements &gt;= 5 THEN ROUND(b.ojt_alignment_rate, 4) ELSE NULL END AS ojt_alignment_rate,
-    e.high_score_veto_rate,
-    e.commute_veto_share,
-    e.ojt_veto_share
-FROM base_stats b
-LEFT JOIN eval_behavior e
-  ON e.tenant_id = b.tenant_id AND e.operator_id = b.operator_id;</code></pre>
+        <p>宣言上のミラー投影は <code>FactPlacements</code> と <code>DimOperator</code> の両方に <code>branch_id</code> を必要とします。<code>DimOperator</code> はテナント・支店・担当者の組で1行です。次はゴールデンシナリオとデモ API に共通する DAX の例です。グループ化は認可に代わるものではありません。</p>
+        <pre><code>EVALUATE SUMMARIZECOLUMNS(
+    'DimOperator'[tenant_id],
+    'DimOperator'[branch_id],
+    'DimOperator'[operator_id],
+    "Retention6M", [Retention Rate 6M %],
+    "AvgCommuteMin", [Avg Commute Minutes],
+    "OvertimeLoadPct", [36 Agreement Utilization %]
+)</code></pre>
+        <p>ミラー定義が参照する <code>app_tenant</code> のテーブルは、現在の PostgreSQL マイグレーションに存在しません。設計上の列名は実データの存在を示しません。定着、通勤、残業は承認済みの実績データから供給し、経路推定や契約上の予定を実測値として代用しないでください。</p>
       </section>
 
       <!-- 5. 10 Analytical Scenarios -->
       <section id="analytics-scenarios" class="section-card">
         <div class="section-header">
-          <h2>5. M365 Copilot / Fabric IQ で即座に回答可能な10大解析シナリオ</h2>
+          <h2>5. M365 Copilot / Fabric IQ の分析シナリオ構想（10選）</h2>
           <span class="req-tag">Scenario Catalog</span>
         </div>
         <div class="table-wrap">
@@ -279,8 +189,8 @@ LEFT JOIN eval_behavior e
               <tr>
                 <td>1</td>
                 <td><strong>オペレーター間比較・原因分析</strong></td>
-                <td>「オペレータAとBではマッチング人材の定着率に大きな差があるかチェックし、原因を分析して」</td>
-                <td>IPTW傾向スコア調整、SHAP要因分解、<code>fact_proposal_evaluations</code> 却下タグ比較</td>
+                <td>「許可された支店内でオペレータAとBの定着率に差があるかチェックし、要因を分析して」</td>
+                <td>6ヶ月定着率・通勤時間・36協定残業消化率の集計。因果分析には別途データと検証が必要</td>
               </tr>
               <tr>
                 <td>2</td>
@@ -303,7 +213,7 @@ LEFT JOIN eval_behavior e
               <tr>
                 <td>5</td>
                 <td><strong>熟練オペレーターの暗黙知抽出</strong></td>
-                <td>「全社で最も定着率が高い上位5名のオペレーターが、システム提案を却下する時に共通して見ているポイントは？」</td>
+                <td>「許可された支店内で最も定着率が高い上位5名のオペレーターが、システム提案を却下する時に共通して見ているポイントは？」</td>
                 <td><code>operator_preference_models</code> の重み残差クラスタリングと評価コメント要約</td>
               </tr>
               <tr>
@@ -348,26 +258,28 @@ LEFT JOIN eval_behavior e
           <span class="req-tag rose">Analytical Security &amp; Privacy Governance</span>
         </div>
         <p>
-          Microsoft 公式ドキュメントが警告する通り、<strong>HorizonDB 側の PostgreSQL RLS ポリシーは OneLake のミラーテーブルへ自動的にはコピーされません</strong>。そのため、本フレームワークでは以下の4層のセキュリティ制御を Fabric 連携に必須適用します。
+          <strong>HorizonDB 側の PostgreSQL RLS ポリシーは OneLake のミラーテーブルへ自動的にはコピーされません</strong>。以下は Fabric 連携をデプロイするときに必要な制御であり、実環境で適用済みという意味ではありません。
         </p>
         <div class="grid-2">
           <div class="info-box rose">
             <h4>1. 物理的非ミラー原則 (`pii_vault` の完全除外)</h4>
-            <p>Fabric Database Mirroring のレプリケーション対象テーブルリストには <code>fabric_mirror.*</code> のみを登録し、<code>pii_vault.*</code>（氏名・連絡先・住所・マイナンバー）は物理的にミラーリング対象から除外します。OneLake 上に平文・暗号文を問わず個人特定データは一切存在しません。</p>
+            <p>ミラーは承認済みの必要列だけを投影し、<code>pii_vault</code> 由来の個人情報、担当者氏名、自由記述の早期終了理由を除外する設計です。実データからの除外は OneLake の全対象パーティションで別途検証します。</p>
           </div>
           <div class="info-box indigo">
-            <h4>2. Entra ID パススルーによる OneLake &amp; Semantic Model RLS</h4>
-            <p>M365 Copilot から Fabric Data Agent へのアクセスには On-Behalf-Of (OBO) トークンを使用し、ユーザーの <code>tenant_id</code> クレーム・<code>branch_ids</code> クレーム・<code>analytic_role</code> クレームを Semantic Model の Dynamic RLS 式で評価します。</p>
+            <h4>2. セマンティックモデルのテナント・支店 RLS</h4>
+            <p>既存の読み取りロール <code>TenantIsolatedAnalyticsReader</code> は、<code>CUSTOMDATA()</code> の値と同じテナント・支店の行だけを <code>FactPlacements</code> と <code>DimOperator</code> から公開する設計です。現在有効な所属を検証したサーバーが発行する承認済みの分析セッションだけが、正規形式の UUID を連結した <code>tenant_uuid|branch_uuid</code> を渡します。未設定・空欄・旧形式（テナント UUID のみ）では行を公開しません。1セッションは1支店のみとし、複数支店を合算した閲覧は対象外です。</p>
           </div>
           <div class="info-box emerald">
             <h4>3. 列レベル/オブジェクトレベル制御 (CLS / OLS)</h4>
-            <p>派遣料金の原価内訳・営業粗利・債権未収情報は <code>tenant_finance</code> または <code>tenant_manager</code> ロールのみに OLS で公開し、一般オペレーターが Copilot に尋ねても参照できません。</p>
+            <p>派遣料金の原価内訳・営業粗利・債権未収情報を扱う場合は、承認済みのロールに限定する別の OLS 設計と確認が必要です。</p>
           </div>
           <div class="info-box amber">
             <h4>4. 再識別防止のための k-匿名性ルール ($k \ge 5$)</h4>
             <p>同梱の DAX 定義では、指標の計算に使う一意のスタッフが5人未満の場合、その指標を <code>BLANK()</code> にします。この集計ガードだけで再識別や明細へのアクセスを防げるわけではなく、実環境での検証が必要です。</p>
           </div>
         </div>
+        <p><a href="https://learn.microsoft.com/en-us/fabric/security/service-admin-row-level-security">セマンティックモデルの RLS</a> はモデルの書き込み権限を持つユーザーや Workspace の Contributor 以上には適用されません。制限対象者には OneLake の生データへの直接アクセスや明細照会を可能にする <a href="https://learn.microsoft.com/en-us/power-bi/connect-data/service-datasets-permissions">Build 権限</a> を付与せず、いずれもモデルの保護の代わりにしません。Build 権限それ自体がモデルの RLS を無効にするわけではありません。</p>
+        <p>ローカルチェックと Lean の照合はデプロイ構成のソースを検査するもので、トークン発行や実ユーザー ID、ネイティブ Copilot からの <code>CUSTOMDATA()</code> の受け渡し、Direct Lake の動作、完全なモデルの作成やデプロイを確認するものではありません。モデルの RLS・明細制御・抑制・再識別防止は、実環境で別途検証が必要です。</p>
       </section>
 
       <footer class="footer">

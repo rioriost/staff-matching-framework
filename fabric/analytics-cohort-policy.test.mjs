@@ -24,14 +24,17 @@ for (const [name, mutate, error] of [
   ["non-distinct contributors", change(firstMeasure,
     "COUNTROWS(SUMMARIZE(ContributingRows, 'FactPlacements'[staff_id]))", "COUNTROWS(ContributingRows)"), /Unexpected DAX/],
   ["incorrect operator scope", change(firstMeasure,
-    "'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]",
-    "'FactPlacements'[tenant_id], 'FactPlacements'[job_id]"), /Unsupported DAX/],
+    "'FactPlacements'[branch_id]", "'FactPlacements'[job_id]"), /Unsupported DAX/],
   ["overwritten fact context", change(firstMeasure,
-    "KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id]))",
-    "TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[operator_id])"), /Unexpected DAX/],
+    "KEEPFILTERS(TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[branch_id], 'FactPlacements'[operator_id]))",
+    "TREATAS(Operators, 'FactPlacements'[tenant_id], 'FactPlacements'[branch_id], 'FactPlacements'[operator_id])"), /Unexpected DAX/],
   ["retention delta's incomplete blank guard", change(deltaMeasure, "||", "&&"), /Unsupported DAX/],
+  ["retention baseline drops branch keys", change(deltaMeasure, ", BranchKeys)", ")"), /Unexpected DAX/],
   ["ungoverned calculation at the end", change(firstMeasure, ", BLANK())", ", BLANK()) * 0"), /Unexpected DAX/],
   ["missing fact RLS", (bim) => { bim.model.roles[0].tablePermissions.shift(); }, /permission count/],
+  ["tenant-only fact RLS", (bim) => {
+    bim.model.roles[0].tablePermissions[0].filterExpression = "[tenant_id] = CUSTOMDATA()";
+  }, /FactPlacements branch filter/],
   ["weakened dimension RLS", (bim) => {
     bim.model.roles[0].tablePermissions[1].filterExpression += " || 1 = 1";
   }, /Unexpected DAX/],
@@ -44,6 +47,29 @@ for (const [name, mutate, error] of [
     assert.throws(() => compileCohortPolicy(mutated), error);
   });
 }
+
+test("requires both branch-scoped mirror projections", () => {
+  for (const table of ["FactPlacements", "DimOperator"]) {
+    const unscopedMirror = structuredClone(mirror);
+    const projection = unscopedMirror.mirroredTables.find(({ targetDeltaTable }) => targetDeltaTable === table);
+    projection.includedColumns = projection.includedColumns.filter((column) => column !== "branch_id");
+    assert.throws(() => assertAnalyticsProjections(unscopedMirror, source, grounding),
+      /Missing scoped keys in mirror projection/);
+  }
+});
+
+test("requires the golden comparison to group by branch and project only guarded measures", () => {
+  for (const [from, to] of [
+    ["'DimOperator'[branch_id], ", ""],
+    ["[Retention Rate 6M %]", "'FactPlacements'[staff_id]"],
+  ]) {
+    const unscopedGrounding = structuredClone(grounding);
+    const scenario = unscopedGrounding.goldenAnalyticalScenarios[0];
+    scenario.exampleDaxQuery = scenario.exampleDaxQuery.replace(from, to);
+    assert.throws(() => assertAnalyticsProjections(mirror, source, unscopedGrounding),
+      /Unexpected DAX expression length in SCENARIO-OP-RETENTION-GAP-01/);
+  }
+});
 
 test("rejects exclusion drift and reintroduction of sensitive mirror, model or grounding fields", () => {
   assertAnalyticsProjections(mirror, source, grounding);
@@ -75,20 +101,24 @@ test("rejects exclusion drift and reintroduction of sensitive mirror, model or g
 test("checks source-derived threshold and scaling against expected results", () => {
   const baseline = compileCohortPolicy(source);
   assertDeclaredCohortConstants(baseline);
-  const input = { tenant_id: "tenant-a", operator_id: "operator-a" };
+  const input = {
+    tenant_id: "00000000-0000-0000-0000-000000000011",
+    branch_id: "00000000-0000-0000-0000-000000000022",
+    operator_id: "operator-a",
+  };
   const placements = Array.from({ length: 5 }, (_, i) => ({
     ...input, staff_id: `staff-${i}`, retained_180d: 1,
     actual_commute_minutes: 0, actual_monthly_overtime_min: 2700,
   }));
   const blank = { "Retention Rate 6M %": null, "Avg Commute Minutes": null,
-    "36 Agreement Utilization %": null, "Operator Retention Delta vs Tenant Avg": null };
+    "36 Agreement Utilization %": null, "Operator Retention Delta vs Branch Avg": null };
   const value = (numerator) => ({ numerator, denominator: 1 });
   const visible = { "Retention Rate 6M %": value(100), "Avg Commute Minutes": value(0),
-    "36 Agreement Utilization %": value(100), "Operator Retention Delta vs Tenant Avg": value(0) };
-  const caseBase = { tenant_id: "tenant-a", dimension: [input], selected_pairs: null };
+    "36 Agreement Utilization %": value(100), "Operator Retention Delta vs Branch Avg": value(0) };
+  const caseBase = { tenant_id: input.tenant_id, branch_id: input.branch_id, dimension: [input], selected_pairs: null };
   const oraclePath = process.env.STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH;
   const oracle = oraclePath ? JSON.parse(readFileSync(oraclePath, "utf8")) :
-    { schema_version: 1, case_count: 2, cases: [
+    { schema_version: 2, case_count: 2, cases: [
       { ...caseBase, name: "four", placements: placements.slice(0, 4), expected: blank },
       { ...caseBase, name: "five", placements, expected: visible },
     ] };

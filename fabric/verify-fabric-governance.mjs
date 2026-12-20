@@ -24,7 +24,6 @@ const copilotIq = JSON.parse(
   fs.readFileSync(path.join(baseDir, "copilot-iq/copilot-grounding.json"), "utf8")
 );
 
-// 1. Verify mandatory tags on Fabric mirroring config
 if (
   mirroring.mandatoryGovernanceTags?.SecurityControl !== "Ignore" ||
   mirroring.mandatoryGovernanceTags?.CostControl !== "Ignore"
@@ -34,7 +33,6 @@ if (
 
 assertAnalyticsProjections(mirroring, modelBim, copilotIq);
 
-// 3. Recognize complete DAX definitions and their model/RLS context, then optionally run the Lean oracle.
 const policy = compileCohortPolicy(modelBim);
 const oraclePath = process.env.STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH;
 const oracleSource = args.length ? 0 : oraclePath;
@@ -47,17 +45,5 @@ if (oracleSource !== undefined) {
   throw new Error("Expected STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH or --cohort-oracle with Lean JSON on stdin");
 }
 assertDeclaredCohortConstants(policy);
-
-// 4. Verify Operator A vs Operator B golden scenario in copilot-grounding.json
-const golden = copilotIq.goldenAnalyticalScenarios.find(
-  (s) => s.scenarioId === "SCENARIO-OP-RETENTION-GAP-01"
-);
-if (!golden || !golden.naturalLanguagePromptJa.includes("オペレータAとオペレータB")) {
-  throw new Error("Missing Operator A vs Operator B retention scenario in copilot-grounding.json");
-}
-if (typeof golden.exampleDaxQuery !== "string"
-  || /\[\s*Cohort Size\s*\]|\b(?:COUNTROWS|DISTINCTCOUNT(?:NOBLANK)?)\s*\(/i.test(golden.exampleDaxQuery)) {
-  throw new Error("The Copilot example must not project a raw cohort count");
-}
 
 console.log("[OK] Static Fabric configuration checks passed. No native DAX execution, deployed authorization, live OneLake data, or Copilot output was verified.");

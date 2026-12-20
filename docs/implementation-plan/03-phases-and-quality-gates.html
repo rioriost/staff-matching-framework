@@ -343,7 +343,7 @@
           <h4>Gate G5 (Fabric IQ &amp; Privacy Governance Gate) 必須合格基準</h4>
           <ul>
             <li><strong>G5-1 (OneLake PII ゼロ混入証明):</strong> OneLake Delta テーブルの全スキーマ・全パーティションを自動スキャンし、<code>pii_vault</code> 由来カラムおよび平文の氏名・電話番号・メールアドレス・詳細番地の混入が <strong>0件</strong> であること。</li>
-            <li><strong>G5-2 ($k$-匿名化・越境防止テスト):</strong> 対象スタッフ数が 4名以下の条件で M365 Copilot に質問した際、個別値が返らず <code>SUPPRESSED_K_ANONYMITY</code> となること（100%遮断）、および他テナント・権限外支店のデータが集計に含まれないこと。</li>
+            <li><strong>G5-2 ($k$-匿名化・越境防止テスト):</strong> 観測値のある一意のスタッフが4人以下なら M365 Copilot が値や人数を返さず <code>SUPPRESSED_K_ANONYMITY</code> となり（100%遮断）、5人の許可済み対照では集計値だけを返すこと。正規の制限付き利用者で接続し、別テナント・別支店で同じ担当者 ID を再利用したデータを足しても、対象支店の集計と支店平均との差分が変わらないことを確認する。支店スコープのないセッション、許可されていない支店の指定、明細照会からもデータを取得できないこと。</li>
             <li><strong>G5-3 (定着率因果分析の統計的正確性):</strong> 既知の因果効果（例：オペレータBの通勤時間軽視により定着率が -14.3pt 低下）を埋め込んだ合成データセットに対し、Fabric IQ Agent が主要原因トップ2と統計的有意性を <strong>100% 正確に特定・説明</strong> できること。</li>
           </ul>
         </div>

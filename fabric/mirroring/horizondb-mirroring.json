@@ -64,6 +64,7 @@
       "includedColumns": [
         "assignment_id",
         "tenant_id",
+        "branch_id",
         "job_id",
         "staff_id",
         "operator_id",
@@ -94,6 +95,7 @@
       "targetDeltaTable": "DimOperator",
       "includedColumns": [
         "tenant_id",
+        "branch_id",
         "operator_id",
         "skill_weight_bp",
         "graph_weight_bp",

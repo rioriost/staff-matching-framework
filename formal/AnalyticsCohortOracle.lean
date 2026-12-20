@@ -6,14 +6,19 @@ namespace AnalyticsCohortOracle
 open StaffMatchingSpec.AnalyticsCohort
 open Lean (Json toJson)
 
-private def opA : OperatorKey := ("tenant-one", "operator-a")
-private def opB : OperatorKey := ("tenant-one", "operator-b")
-private def foreignA : OperatorKey := ("tenant-two", "operator-a")
-private def foreignC : OperatorKey := ("tenant-two", "operator-c")
-private def orphan : OperatorKey := ("tenant-one", "operator-c")
+private def tenantA := "00000000-0000-0000-0000-000000000011"
+private def tenantB := "00000000-0000-0000-0000-000000000022"
+private def branchA := "00000000-0000-0000-0000-000000000033"
+private def branchB := "00000000-0000-0000-0000-000000000044"
+private def opA : OperatorKey := (tenantA, branchA, "operator-a")
+private def opB : OperatorKey := (tenantA, branchA, "operator-b")
+private def siblingA : OperatorKey := (tenantA, branchB, "operator-a")
+private def foreignA : OperatorKey := (tenantB, branchA, "operator-a")
+private def foreignC : OperatorKey := (tenantB, branchA, "operator-c")
+private def orphan : OperatorKey := (tenantA, branchA, "operator-c")
 
 private def ctx : Context :=
-  ⟨opA.1, [opA, opB, foreignA, foreignC, opA], some [opA, foreignA, foreignC]⟩
+  ⟨tenantA, some branchA, [opA, opB, siblingA, foreignA, foreignC, opA], some [opA, siblingA, foreignA, foreignC]⟩
 
 private def staff (n : Nat) : Option String := some ("staff-" ++ toString n)
 
@@ -22,6 +27,7 @@ private def placement (op : OperatorKey) (n : Nat) : Placement :=
 
 private def noise : List Placement := [
   placement opB 20, placement opB 21, placement orphan 22, placement foreignA 23, placement foreignC 24,
+  placement siblingA 33, placement siblingA 34,
   { placement opA 25 with staffId := none },
   { placement opA 26 with staffId := some "" },
   { placement opA 27 with retained := none, commuteMinutes := none, overtimeMinutes := none }
@@ -59,8 +65,8 @@ private def cases : List (String × Context × List Placement) :=
     ("overtime-blank-only", ctx, cohort opA 4 ++ [missingOvertime]),
     ("observed-duplicate-and-unobserved-new-id", ctx, cohort opA 4 ++
       [{ placement opA 4 with retained := none }, placement opA 1]),
-    ("tenant-baseline-visible-operator-blank", ctx, cohort opA 4 ++ [placement opB 5, placement opB 6]),
-    ("tenant-and-operator-zero-delta", ctx, zeroRows ++ [{ placement opB 9 with retained := some 0 }]),
+    ("branch-baseline-visible-operator-blank", ctx, cohort opA 4 ++ [placement opB 5, placement opB 6]),
+    ("branch-and-operator-zero-delta", ctx, zeroRows ++ [{ placement opB 9 with retained := some 0 }]),
     ("same-staff-in-two-operators", { ctx with selectedPairs := some [opA, opB] },
       cohort opA 4 ++ cohort opB 4),
     ("all-dimension-operators", { ctx with selectedPairs := none }, cohort opA 4 ++ noise),
@@ -69,15 +75,25 @@ private def cases : List (String × Context × List Placement) :=
     ("other-tenant-selection", { ctx with selectedPairs := some [foreignA] }, cohort opA 7 ++ noise),
     ("absent-dimension-pair", { ctx with selectedPairs := some [orphan] }, cohort orphan 7 ++ noise),
     ("other-tenant-data-only", ctx, cohort foreignA 7 ++ cohort foreignC 7),
-    ("other-tenant-with-its-own-scope", { ctx with tenantId := foreignA.1 },
-      cohort foreignA 7 ++ cohort foreignC 4 ++ noise)
+    ("other-tenant-with-its-own-scope", { ctx with tenantId := tenantB },
+      cohort foreignA 7 ++ cohort foreignC 4 ++ noise),
+    ("sibling-branch-cannot-raise-five", ctx, cohort opA 4 ++ [placement siblingA 5]),
+    ("sibling-branch-cannot-change-released-baseline", ctx,
+      zeroRows ++ cohort opB 5 ++ [placement siblingA 55, placement siblingA 57]),
+    ("sibling-branch-selected", { ctx with selectedPairs := some [siblingA] }, cohort opA 7 ++ cohort siblingA 7),
+    ("sibling-branch-with-its-own-scope", { ctx with branchId := some branchB }, cohort opA 7 ++ cohort siblingA 5),
+    ("no-branch", { ctx with branchId := none }, cohort opA 7 ++ cohort siblingA 7),
+    ("short-branch-does-not-authorize-matching-source-row",
+      { ctx with branchId := some "short", dimension := [(tenantA, "short", "operator-a")], selectedPairs := none },
+      cohort (tenantA, "short", "operator-a") 7)
   ]
 
 private def keyJson (key : OperatorKey) : Json :=
-  Json.mkObj [("tenant_id", toJson key.1), ("operator_id", toJson key.2)]
+  Json.mkObj [("tenant_id", toJson key.1), ("branch_id", toJson key.2.1), ("operator_id", toJson key.2.2)]
 
 private def placementJson (row : Placement) : Json :=
-  Json.mkObj [("tenant_id", toJson row.operatorKey.1), ("operator_id", toJson row.operatorKey.2),
+  Json.mkObj [("tenant_id", toJson row.operatorKey.1), ("branch_id", toJson row.operatorKey.2.1),
+    ("operator_id", toJson row.operatorKey.2.2),
     ("staff_id", toJson row.staffId), ("retained_180d", toJson row.retained),
     ("actual_commute_minutes", toJson row.commuteMinutes),
     ("actual_monthly_overtime_min", toJson row.overtimeMinutes)]
@@ -87,15 +103,15 @@ private def amountJson : Option Amount → Json
   | some value => Json.mkObj [("numerator", toJson value.numerator), ("denominator", toJson value.denominator)]
 
 private def caseJson (name : String) (context : Context) (rows : List Placement) : Json :=
-  let run metric := amountJson (guardedAggregate metric context.tenantId (operatorScope context) rows)
+  let run metric := amountJson (guardedAggregate metric context (operatorScope context) rows)
   Json.mkObj [
-    ("name", toJson name), ("tenant_id", toJson context.tenantId),
+    ("name", toJson name), ("tenant_id", toJson context.tenantId), ("branch_id", toJson context.branchId),
     ("dimension", toJson (context.dimension.map keyJson)),
     ("selected_pairs", toJson (context.selectedPairs.map (List.map keyJson))),
     ("placements", toJson (rows.map placementJson)),
     ("expected", Json.mkObj [("Retention Rate 6M %", run .retention), ("Avg Commute Minutes", run .commute),
       ("36 Agreement Utilization %", run .overtime),
-      ("Operator Retention Delta vs Tenant Avg", amountJson (retentionDelta context rows))])
+      ("Operator Retention Delta vs Branch Avg", amountJson (retentionDelta context rows))])
   ]
 
 private def unitFields (unit : OneLakeScanUnit) : List (String × Json) :=
@@ -151,7 +167,7 @@ def json : Json :=
   let projectionCases :=
     [["tenant_id", "operator_id", "retained_180d"], ["tenant_id", "actual_commute_minutes"]] ++
       prohibitedAnalyticsColumns.flatMap fun column => [[column], ["tenant_id", column.toUpper]]
-  Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.length),
+  Json.mkObj [("schema_version", toJson (2 : Nat)), ("case_count", toJson cases.length),
     ("cases", toJson (cases.map fun (name, context, rows) => caseJson name context rows)),
     ("prohibited_columns", toJson prohibitedAnalyticsColumns),
     ("projection_cases", toJson (projectionCases.map fun columns =>

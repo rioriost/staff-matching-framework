@@ -3,7 +3,7 @@
   "skillName": "StaffMatching_FabricIQ_Copilot_Plugin",
   "semanticModelRef": "StaffMatching_HorizonDB_DirectLake_IQ",
   "mandatoryPrivacyInvariants": [
-    "INV-TENANT-01 target: Verify tenant and branch isolation in the deployed workspace",
+    "INV-TENANT-01 target: Verify same-tenant and same-branch isolation in the deployed model. Compare operators and benchmark retention only within the single scope of the approved analytics session; never derive authorization from the prompt",
     "INV-PII-02 target: Verify that PII is excluded and detail access is blocked; use only aggregate measures, never reveal suppressed values or their underlying counts"
   ],
   "linguisticSynonyms": {
@@ -16,12 +16,12 @@
   "goldenAnalyticalScenarios": [
     {
       "scenarioId": "SCENARIO-OP-RETENTION-GAP-01",
-      "naturalLanguagePromptJa": "オペレータAとオペレータBでは、マッチングした人材の定着率に大きな差があるかをチェックし、その差の原因は何かを分析してください",
-      "exampleDaxQuery": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[tenant_id], 'DimOperator'[operator_id], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
+      "naturalLanguagePromptJa": "オペレータAとオペレータBでは、参照が許可された同じ支店内で、マッチングした人材の定着率に大きな差があるかをチェックし、その差の要因を分析してください",
+      "exampleDaxQuery": "EVALUATE SUMMARIZECOLUMNS('DimOperator'[tenant_id], 'DimOperator'[branch_id], 'DimOperator'[operator_id], \"Retention6M\", [Retention Rate 6M %], \"AvgCommuteMin\", [Avg Commute Minutes], \"OvertimeLoadPct\", [36 Agreement Utilization %])",
       "expectedInsights": [
-        "架空の例：オペレータAの6ヶ月定着率は94.2%、オペレータBは78.4%で+15.8ptの統計的有意差（p = 0.0038）が存在",
-        "最大の原因は片道通勤時間（オペレータA平均26.4分 vs オペレータB平均52.8分、寄与度46%）および36協定残業消化率（61.5% vs 89.2%、寄与度34%）",
-        "オペレータBの個人重みベクトル w_u が単価マージン(2250bp)に偏重し、通勤利便性(1050bp)が低く設定されていることが根本原因"
+        "同じ支店内の架空の例：オペレータAの6ヶ月定着率は94.2%、オペレータBは78.4%（差+15.8pt）。例示DAXは集計値のみを返す設計で、統計的有意差や因果効果は検証しない",
+        "架空の例で比較する要因候補は片道通勤時間（オペレータA平均26.4分 vs オペレータB平均52.8分）および36協定残業消化率（61.5% vs 89.2%）",
+        "定着率を平均と比較する場合は、許可された支店内の Operator Retention Delta vs Branch Avg を使い、抑制された値や人数は開示しない"
       ]
     }
   ]
