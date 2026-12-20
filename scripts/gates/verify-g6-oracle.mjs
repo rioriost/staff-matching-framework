@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { auditActorFixture, auditLoadWindow } from "./audit-g6-load.mjs";
 import { collectHorizonDbRuntime } from "./collect-horizondb-runtime.mjs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { syntheticLoadCsv, syntheticLoadWorkerLog, syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
@@ -61,6 +62,34 @@ check("load_source", ({ engines, raw_run, signed_run, report, start, end }) => {
     return true;
   } catch (error) {
     assert.match(error.message, /^G6 load source: (?:source run |expected at least \d+ successful |samples |(?:requests|errors|search_samples_us|batch_samples_us|batch_items) does not match|engine \d+: (?:batch marker |missing batch markers ))/);
+    return false;
+  }
+});
+check("load_actor_fixture", ({ rows }) => {
+  const fixture = rows.map(([actor, snapshot]) =>
+    `${String(actor).padStart(3, "0")},c0000000-0000-4000-8000-000000000001,${snapshot}\n`).join("");
+  try {
+    auditActorFixture(fixture);
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^G6 workload audit: (?:expected exactly 500 |actor row \d+: )/);
+    return false;
+  }
+});
+check("load_operator_window", ({ engines }) => {
+  const bytes = encodeLoadSource("synthetic/standard-plan", engines.map(({ exports, actors }, i) => ({
+    name: `engine-${i + 1}.csv`, csv: syntheticLoadCsv(exports.rows),
+    worker_log: syntheticLoadWorkerLog(exports.batch_marks) + actors.map((a) => {
+      const actor = String(a.actor).padStart(3, "0");
+      return `WARN STAFFMATCH_ACTOR_READY actor=${actor} at_ms=${a.ready_ms} evaluate_start_ms=${a.evaluation_started_ms} evaluate_elapsed_ms=${a.evaluation_elapsed_ms}\n` +
+        `WARN STAFFMATCH_ACTOR_END actor=${actor} at_ms=${a.ended_ms}\n`;
+    }).join(""),
+  })));
+  try {
+    auditLoadWindow(bytes);
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^(?:G6 workload audit: |G6 load source: expected at least \d+ successful )/);
     return false;
   }
 });

@@ -88,7 +88,7 @@ function collectBatchMarks(log, expected, location, result) {
   check(expected.size === 0, `${location}: missing batch markers for successful batch samples`);
 }
 
-function collectEngine(text, workerLog, ordinal, result) {
+function collectEngine(text, workerLog, ordinal, result, observeSample) {
   const location = `engine ${ordinal}`;
   check(typeof text === "string" && !text.includes("\0"), `${location}: invalid CSV text`);
   const rows = records(text, location);
@@ -113,16 +113,19 @@ function collectEngine(text, workerLog, ordinal, result) {
     result.first_sample_ms = Math.min(result.first_sample_ms, start);
     result.last_sample_end_ms = Math.max(result.last_sample_end_ms, start + ms);
     result.requests++;
-    if (row[success] === "false") result.errors++;
-    else result.successful_samples[row[label]]++;
-    if (row[label] === "staffmatch-search") result.search_samples_us.push(ms * 1000);
-    if (row[label] === "staffmatch-batch") {
+    const sampleLabel = row[label];
+    const succeeded = row[success] === "true";
+    if (!succeeded) result.errors++;
+    else result.successful_samples[sampleLabel]++;
+    if (sampleLabel === "staffmatch-search") result.search_samples_us.push(ms * 1000);
+    if (sampleLabel === "staffmatch-batch") {
       result.batch_samples_us.push(ms * 1000);
-      if (row[success] === "true") {
+      if (succeeded) {
         const key = `${start}:${ms}`;
         batches.set(key, (batches.get(key) ?? 0) + 1);
       }
     }
+    observeSample?.(sampleLabel, succeeded, start, ms);
   }
   check(result.requests > initialRequests, `${location}: no samples`);
   collectBatchMarks(workerLog, batches, location, result);
@@ -142,7 +145,7 @@ export function readLoadText(bytes, label) {
   }
 }
 
-export function deriveLoadSource(bytes) {
+export function deriveLoadSource(bytes, observeEngine) {
   check(bytes.length <= maxLoadSourceBytes, "source exceeds the 64 MiB limit");
   let text, source;
   try {
@@ -173,7 +176,8 @@ export function deriveLoadSource(bytes) {
     const digest = createHash("sha256").update(engine.csv).digest("hex");
     check(!digests.has(digest), "duplicate engine CSV contents");
     digests.add(digest);
-    collectEngine(engine.csv, engine.worker_log, index + 1, result);
+    const ordinal = index + 1;
+    collectEngine(engine.csv, engine.worker_log, ordinal, result, observeEngine?.(engine.worker_log, ordinal));
   }
   return { source_run, ...result, batch_items: result.batch_items === Infinity ? null : result.batch_items };
 }

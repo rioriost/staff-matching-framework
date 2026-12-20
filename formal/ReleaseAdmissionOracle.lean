@@ -157,6 +157,59 @@ private def loadSourceCases : List Json :=
       ("search_samples_us", toJson signed.search_samples_us), ("batch_samples_us", toJson signed.batch_samples_us)]),
     ("allowed", toJson (loadSourcePasses actual run signedRun startMs endMs signed))]
 
+private def loadActorFixtureCases : List Json :=
+  let rows := (List.range 500).map fun n =>
+    (n, s!"be000000-0000-4000-8000-000000000{n / 100}{n / 10 % 10}{n % 10}")
+  [rows, rows.take 499, rows.reverse, rows ++ rows.take 1,
+    rows.modify (fun (_, id) => (499, id)) 0,
+    rows.modify (fun (actor, _) => (actor, "be000000-0000-4000-8000-000000000001")) 0]
+    |>.map fun r => Json.mkObj [("rows", toJson r), ("allowed", toJson (loadActorFixturePasses r))]
+
+private def loadWindowCases : List Json :=
+  let batchRows : List LoadSourceRow :=
+    (List.range 30).map fun n => ⟨2000 + n * 10, 5, "staffmatch-batch", true⟩
+  let base : List LoadWindowEngine := (List.range 5).map fun shard =>
+    let actors : List LoadActorInterval := (List.range 100).map fun i =>
+      ⟨shard * 100 + i, 2000, 2295, 1000 + shard, 15⟩
+    let evaluations : List LoadSourceRow := actors.map fun a =>
+      ⟨a.evaluation_started_ms, a.evaluation_elapsed_ms, "staffmatch-evaluate", true⟩
+    let searches : List LoadSourceRow := actors.map fun _ => ⟨2010, 5, "staffmatch-search", true⟩
+    ⟨actors, evaluations ++ searches ++ (if shard = 0 then batchRows else [])⟩
+  let actorEdit (shard : Nat) (edit : LoadActorInterval → LoadActorInterval) :=
+    base.modify (fun e => { e with actors := e.actors.modify edit 0 }) shard
+  let rowEdit (index : Nat) (edit : LoadSourceRow → LoadSourceRow) :=
+    base.modify (fun e => { e with rows := e.rows.modify edit index }) 0
+  let cases := [
+    base,
+    base.map (fun e => { e with actors := e.actors.map (fun a => { a with ready_ms := 1500, ended_ms := 3000 }) }),
+    actorEdit 4 (fun a => { a with ready_ms := 2001 }),
+    actorEdit 4 (fun a => { a with ended_ms := 2294 }),
+    actorEdit 0 (fun a => { a with ended_ms := a.ready_ms }),
+    actorEdit 1 (fun a => { a with actor := 1 }),
+    actorEdit 1 (fun a => { a with actor := 500 }),
+    actorEdit 1 (fun a => { a with evaluation_started_ms := 1990 }),
+    actorEdit 1 (fun a => { a with evaluation_elapsed_ms := 16 }),
+    base.take 4,
+    base.modify (fun e => { e with actors := e.actors.drop 1 }) 0,
+    rowEdit 0 (fun r => { r with success := false }),
+    rowEdit 100 (fun r => { r with success := false }),
+    rowEdit 200 (fun r => { r with success := false }),
+    rowEdit 201 (fun r => { r with started_ms := 2004 }),
+    base.modify (fun e => { e with rows := e.rows.take 229 }) 0,
+    (base.modify (fun e => { e with rows := e.rows.take 200 }) 0).modify
+      (fun e => { e with rows := e.rows ++ batchRows }) 1]
+  cases.map fun engines =>
+    let engineJson := engines.map fun e =>
+      let exports := loadSourceEngineJson ⟨e.rows, e.rows.filterMap fun r =>
+        if r.success && r.label == "staffmatch-batch" then some ⟨r.started_ms, r.elapsed_ms, 10000⟩ else none⟩
+      Json.mkObj [
+        ("exports", exports),
+        ("actors", toJson (e.actors.map fun a => Json.mkObj [
+          ("actor", toJson a.actor), ("ready_ms", toJson a.ready_ms), ("ended_ms", toJson a.ended_ms),
+          ("evaluation_started_ms", toJson a.evaluation_started_ms),
+          ("evaluation_elapsed_ms", toJson a.evaluation_elapsed_ms)]))]
+    Json.mkObj [("engines", toJson engineJson), ("allowed", toJson (loadOperatorWindowPasses engines))]
+
 private def pitrCases : List Json :=
   let pass : PitrObservation := {
     restore_point_ms := 1000000, incident_ms := 1100000, resumed_ms := 2000000,
@@ -389,6 +442,7 @@ private def fabricCases : List Json :=
 def json : Json :=
   Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
     ("load_source", toJson loadSourceCases),
+    ("load_actor_fixture", toJson loadActorFixtureCases), ("load_operator_window", toJson loadWindowCases),
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),

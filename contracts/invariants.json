@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 223,
+  "theorems_count": 225,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -590,6 +590,18 @@
       "requires_source_check": "release-admission",
       "description": "G6 binds counts and ordered microsecond arrays to the original per-request engine exports for the signed run and window. It requires at least 500 successful searches, 30 successful batches and one successful evaluation, retaining failures in the aggregates. Each engine must have exactly one in-range worker marker per successful batch timestamp/duration, counting duplicates. The signed batch size must equal the minimum staff count in those markers. Azure provenance, scenario scale and completeness of the provided files still require independent review.",
       "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-45",
+      "name": "standard_load_workload_has_distinct_operators_and_full_batch_overlap",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.load_operator_window_covers_all_batches",
+      "lean_definitions": ["ReleaseAdmission.loadOperatorWindowPasses", "ReleaseAdmission.loadActorFixturePasses"],
+      "sub_theorems": ["ReleaseAdmission.load_actor_fixture_passes_iff"],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "For the standard JMeter workload, the unsigned preflight expects 500 ordered actor IDs and unique evaluation snapshots. Its export audit requires 100 distinct actors per engine across five engines and a one-to-one same-engine match of readiness markers to successful evaluation rows. All 30 sequential successful batches must be within every observed actor interval and on the one designated batch engine. Clock synchronization, actor authentication and fresh database writes require separate evidence.",
+      "ci_gates": ["G0"]
     },
     {
       "id": "INV-AUDIT-21",

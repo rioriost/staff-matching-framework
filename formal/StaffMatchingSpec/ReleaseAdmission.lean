@@ -163,6 +163,65 @@ theorem load_source_passes_iff (engines : List LoadSourceEngine) (rawRun signedR
       (engines.flatMap fun engine => engine.batch_marks.map (·.candidate_staff)).min? = some report.batch_items := by
   simp [loadSourcePasses, successfulSamples, elapsedMicros, successfulBatchTimes]
 
+def loadActorFixturePasses (rows : List (Nat × String)) : Bool :=
+  decide (rows.map Prod.fst = List.range 500 ∧ (rows.map Prod.snd).Nodup)
+
+theorem load_actor_fixture_passes_iff (rows : List (Nat × String)) :
+    loadActorFixturePasses rows = true ↔
+      rows.map Prod.fst = List.range 500 ∧ (rows.map Prod.snd).Nodup := by
+  simp [loadActorFixturePasses]
+
+structure LoadActorInterval where
+  actor : Nat
+  ready_ms : Nat
+  ended_ms : Nat
+  evaluation_started_ms : Nat
+  evaluation_elapsed_ms : Nat
+
+structure LoadWindowEngine where
+  actors : List LoadActorInterval
+  rows : List LoadSourceRow
+
+private def loadWindowBatches (engine : LoadWindowEngine) : List LoadSourceRow :=
+  engine.rows.filter (·.label == "staffmatch-batch")
+
+private def operatorWindowEnginePasses (engine : LoadWindowEngine) : Prop :=
+  let evaluations := engine.rows.filter (·.label == "staffmatch-evaluate")
+  let batches := loadWindowBatches engine
+  engine.actors.length = 100 ∧
+    (∀ a ∈ engine.actors, a.actor < 500 ∧ 0 < a.evaluation_started_ms ∧
+      a.evaluation_started_ms + a.evaluation_elapsed_ms ≤ a.ready_ms ∧ a.ready_ms < a.ended_ms) ∧
+    (∀ r ∈ evaluations, r.success = true) ∧
+    (evaluations.map fun r => (r.started_ms, r.elapsed_ms)).Perm
+      (engine.actors.map fun a => (a.evaluation_started_ms, a.evaluation_elapsed_ms)) ∧
+    (batches.isEmpty = false → engine.actors.any (·.actor == 0) = true) ∧
+    (∀ p ∈ batches.zip (batches.drop 1), p.1.started_ms + p.1.elapsed_ms ≤ p.2.started_ms)
+
+private instance (engine : LoadWindowEngine) : Decidable (operatorWindowEnginePasses engine) := by
+  simp only [operatorWindowEnginePasses]
+  infer_instance
+
+/-- An unsigned qualification aid for the standard five-engine plan. This models
+    exported intervals, not clock synchronization or the truth of the observations. -/
+def loadOperatorWindowPasses (engines : List LoadWindowEngine) : Bool :=
+  let actors := engines.flatMap (·.actors)
+  let batches := engines.flatMap loadWindowBatches
+  decide (engines.length = 5 ∧ (actors.map (·.actor)).Nodup ∧
+    (∀ engine ∈ engines, operatorWindowEnginePasses engine) ∧
+    500 ≤ successfulSamples (engines.flatMap (·.rows)) "staffmatch-search" ∧
+    batches.length = 30 ∧ (∀ r ∈ batches, r.success = true) ∧
+    (∀ a ∈ actors, ∀ r ∈ batches, a.ready_ms ≤ r.started_ms ∧ r.started_ms + r.elapsed_ms ≤ a.ended_ms))
+
+theorem load_operator_window_covers_all_batches (engines : List LoadWindowEngine)
+    (h : loadOperatorWindowPasses engines = true) :
+    engines.length = 5 ∧ ((engines.flatMap (·.actors)).map (·.actor)).Nodup ∧
+    (∀ engine ∈ engines, engine.actors.length = 100) ∧
+    (engines.flatMap loadWindowBatches).length = 30 ∧
+    (∀ a ∈ engines.flatMap (·.actors), ∀ r ∈ engines.flatMap loadWindowBatches,
+      a.ready_ms ≤ r.started_ms ∧ r.started_ms + r.elapsed_ms ≤ a.ended_ms) := by
+  simp only [loadOperatorWindowPasses, decide_eq_true_eq] at h
+  exact ⟨h.1, h.2.1, fun engine he => (h.2.2.1 engine he).1, h.2.2.2.2.1, h.2.2.2.2.2.2⟩
+
 structure PitrObservation where
   restore_point_ms : Nat
   incident_ms : Nat
