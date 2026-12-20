@@ -1,11 +1,11 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 
-export function readRegular(file, maximum, label, consume) {
+export function readRegular(file, maximum, label, consume, { allowEmpty = false } = {}) {
   let fd;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const before = fstatSync(fd, { bigint: true });
-    if (!before.isFile() || before.size <= 0n || before.size > BigInt(maximum)) {
+    if (!before.isFile() || (!allowEmpty && before.size === 0n) || before.size > BigInt(maximum)) {
       throw new Error(`${label}: expected a bounded regular file`);
     }
     let remaining = Number(before.size);
@@ -28,8 +28,8 @@ export function readRegular(file, maximum, label, consume) {
   }
 }
 
-export function readBounded(file, maximum, label) {
+export function readBounded(file, maximum, label, options) {
   const chunks = [];
-  readRegular(file, maximum, label, (bytes) => chunks.push(Buffer.from(bytes)));
+  readRegular(file, maximum, label, (bytes) => chunks.push(Buffer.from(bytes)), options);
   return Buffer.concat(chunks);
 }

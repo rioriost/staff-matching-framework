@@ -98,11 +98,21 @@ structure LoadSourceRow where
   label : String
   success : Bool
 
+structure LoadSourceBatchMark where
+  started_ms : Nat
+  elapsed_ms : Nat
+  candidate_staff : Nat
+
+structure LoadSourceEngine where
+  rows : List LoadSourceRow
+  batch_marks : List LoadSourceBatchMark
+
 structure LoadSourceReport where
   requests : Nat
   errors : Nat
   search_samples_us : List Nat
   batch_samples_us : List Nat
+  batch_items : Nat
 
 private def elapsedMicros (rows : List LoadSourceRow) (label : String) : List Nat :=
   (rows.filter (·.label == label)).map (·.elapsed_ms * 1000)
@@ -110,10 +120,16 @@ private def elapsedMicros (rows : List LoadSourceRow) (label : String) : List Na
 private def successfulSamples (rows : List LoadSourceRow) (label : String) : Nat :=
   (rows.filter fun row => row.label == label && row.success).length
 
-/-- The exported rows have already been decoded, validated, and ordered by engine name.
-    Only successes meet sample minima; every row contributes to the signed observations. -/
-def loadSourcePasses (rows : List LoadSourceRow) (rawRun signedRun : String)
+private def successfulBatchTimes (rows : List LoadSourceRow) : List (Nat × Nat) :=
+  (rows.filter fun row => row.label == "staffmatch-batch" && row.success).map
+    fun row => (row.started_ms, row.elapsed_ms)
+
+/-- The decoded engine exports are ordered by name. Each engine's successful
+    batches match its worker marks, including multiplicity, while failed rows
+    still contribute to the signed timings and error count. -/
+def loadSourcePasses (engines : List LoadSourceEngine) (rawRun signedRun : String)
     (startMs endMs : Nat) (report : LoadSourceReport) : Bool :=
+  let rows := engines.flatMap (·.rows)
   decide (rawRun = signedRun ∧
     500 ≤ successfulSamples rows "staffmatch-search" ∧
     30 ≤ successfulSamples rows "staffmatch-batch" ∧
@@ -121,11 +137,16 @@ def loadSourcePasses (rows : List LoadSourceRow) (rawRun signedRun : String)
     (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
     report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
     report.search_samples_us = elapsedMicros rows "staffmatch-search" ∧
-    report.batch_samples_us = elapsedMicros rows "staffmatch-batch")
+    report.batch_samples_us = elapsedMicros rows "staffmatch-batch" ∧
+    (∀ engine ∈ engines,
+      (successfulBatchTimes engine.rows).Perm (engine.batch_marks.map fun mark => (mark.started_ms, mark.elapsed_ms)) ∧
+      (∀ mark ∈ engine.batch_marks, 10000 ≤ mark.candidate_staff ∧ mark.candidate_staff ≤ 25000)) ∧
+    (engines.flatMap fun engine => engine.batch_marks.map (·.candidate_staff)).min? = some report.batch_items)
 
-theorem load_source_passes_iff (rows : List LoadSourceRow) (rawRun signedRun : String)
+theorem load_source_passes_iff (engines : List LoadSourceEngine) (rawRun signedRun : String)
     (startMs endMs : Nat) (report : LoadSourceReport) :
-    loadSourcePasses rows rawRun signedRun startMs endMs report = true ↔
+    let rows := engines.flatMap (·.rows)
+    loadSourcePasses engines rawRun signedRun startMs endMs report = true ↔
       rawRun = signedRun ∧
       500 ≤ (rows.filter fun row => row.label == "staffmatch-search" && row.success).length ∧
       30 ≤ (rows.filter fun row => row.label == "staffmatch-batch" && row.success).length ∧
@@ -133,8 +154,14 @@ theorem load_source_passes_iff (rows : List LoadSourceRow) (rawRun signedRun : S
       (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
       report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
       report.search_samples_us = (rows.filter (·.label == "staffmatch-search")).map (·.elapsed_ms * 1000) ∧
-      report.batch_samples_us = (rows.filter (·.label == "staffmatch-batch")).map (·.elapsed_ms * 1000) := by
-  simp [loadSourcePasses, successfulSamples, elapsedMicros]
+      report.batch_samples_us = (rows.filter (·.label == "staffmatch-batch")).map (·.elapsed_ms * 1000) ∧
+      (∀ engine ∈ engines,
+        ((engine.rows.filter fun row => row.label == "staffmatch-batch" && row.success).map
+          fun row => (row.started_ms, row.elapsed_ms)).Perm
+            (engine.batch_marks.map fun mark => (mark.started_ms, mark.elapsed_ms)) ∧
+        (∀ mark ∈ engine.batch_marks, 10000 ≤ mark.candidate_staff ∧ mark.candidate_staff ≤ 25000)) ∧
+      (engines.flatMap fun engine => engine.batch_marks.map (·.candidate_staff)).min? = some report.batch_items := by
+  simp [loadSourcePasses, successfulSamples, elapsedMicros, successfulBatchTimes]
 
 structure PitrObservation where
   restore_point_ms : Nat

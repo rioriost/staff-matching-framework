@@ -357,7 +357,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
 
 このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 7 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
 
-負荷試験は、Azure Load Testing から同一実行の全エンジンの JMeter CSV を取得し、`node scripts/gates/prepare-load-source.mjs SOURCE_RUN SOURCES_DIR ENGINE_CSV...` で `load.evidence` を作成します。標準出力の件数・エラー数・サンプル配列を `metrics.load` に反映します。G6 は原本から再計算し、署名済みの値と照合します。必要なサンプラー名、時刻、署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
+負荷試験は、Azure Load Testing から同一実行の全エンジンの JMeter CSV とワーカーログを取得し、`node scripts/gates/prepare-load-source.mjs SOURCE_RUN SOURCES_DIR ENGINE_CSV WORKER_LOG [ENGINE_CSV WORKER_LOG ...]` で `load.evidence` を作成します。各 CSV の直後に同じエンジンのログを指定します。G6 は両原本から件数・エラー数・時間配列・`batch_items` を再計算し、署名済みの値と照合します。手順と署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
 
 全体最適の `staffmatch-batch` には [`assert-g6-batch.groovy`](scripts/gates/assert-g6-batch.groovy) を JMeter の JSR223 Assertion として適用します。HTTP 200 でも適格スタッフ数や全成分の処理が基準に達しなければ失敗です。G6 は検索500件・バッチ30件・評価1件以上の成功を要求し、失敗行もエラー率と該当サンプラーの時間集計に含めます。
 

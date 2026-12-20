@@ -74,42 +74,86 @@ private def loadCases : List Json :=
     ("requests", toJson o.requests), ("errors", toJson o.errors),
     ("allowed", toJson (loadPasses o))]
 
+private def loadSourceEngineJson (engine : LoadSourceEngine) : Json :=
+  Json.mkObj [
+    ("rows", toJson (engine.rows.map fun row => Json.mkObj [
+      ("started_ms", toJson row.started_ms), ("elapsed_ms", toJson row.elapsed_ms),
+      ("label", toJson row.label), ("success", toJson row.success)])),
+    ("batch_marks", toJson (engine.batch_marks.map fun mark => Json.mkObj [
+      ("started_ms", toJson mark.started_ms), ("elapsed_ms", toJson mark.elapsed_ms),
+      ("candidate_staff", toJson mark.candidate_staff)]))]
+
 private def loadSourceCases : List Json :=
-  let rows : List LoadSourceRow :=
-    [⟨1000, 12, "staffmatch-search", true⟩, ⟨1001, 14, "staffmatch-search", true⟩] ++
-    List.replicate 498 ⟨1001, 12, "staffmatch-search", true⟩ ++
-    [⟨1002, 7, "staffmatch-evaluate", true⟩] ++
-    List.replicate 30 ⟨1003, 23, "staffmatch-batch", true⟩
-  let searchTail := List.replicate 498 12000
-  let report : LoadSourceReport := ⟨531, 0, [12000, 14000] ++ searchTail, List.replicate 30 23000⟩
-  let fail (index : Nat) := List.modify (fun (row : LoadSourceRow) => { row with success := false }) index rows
+  let search : LoadSourceRow := ⟨1000, 12, "staffmatch-search", true⟩
+  let firstBatchRows : List LoadSourceRow :=
+    [⟨1004, 22, "staffmatch-batch", true⟩, ⟨1002, 23, "staffmatch-batch", true⟩]
+  let maxMark : LoadSourceBatchMark := ⟨1004, 22, 25000⟩
+  let midMark : LoadSourceBatchMark := ⟨1002, 23, 17000⟩
+  let repeatedMark : LoadSourceBatchMark := ⟨1003, 23, 10000⟩
+  let first : LoadSourceEngine := ⟨search :: firstBatchRows, [midMark, maxMark]⟩
+  let searchTail : List LoadSourceRow := List.replicate 498 ⟨1001, 12, "staffmatch-search", true⟩
+  let second : LoadSourceEngine := {
+    rows := [⟨1001, 14, "staffmatch-search", true⟩] ++ searchTail ++
+      [⟨1002, 7, "staffmatch-evaluate", true⟩] ++ List.replicate 28 ⟨1003, 23, "staffmatch-batch", true⟩
+    batch_marks := List.replicate 28 repeatedMark
+  }
+  let engines := [first, second]
+  let searchTimingTail := List.replicate searchTail.length 12000
+  let batchTimingTail := List.replicate second.batch_marks.length 23000
+  let report : LoadSourceReport := ⟨531, 0, [12000, 14000] ++ searchTimingTail, [22000, 23000] ++ batchTimingTail, 10000⟩
+  let fail (engine : LoadSourceEngine) (index : Nat) :=
+    { engine with rows := engine.rows.modify (fun row => { row with success := false }) index }
+  let missingDuplicate := { second with batch_marks := second.batch_marks.drop 1 }
+  let failBatch := fail missingDuplicate (searchTail.length + 2)
   let singleErrorReport := { report with errors := 1 }
-  let mixed := rows ++ [
+  let mixed := { second with rows := second.rows ++ [
     ⟨1010, 19, "staffmatch-search", false⟩, ⟨1010, 20, "staffmatch-batch", false⟩,
-    ⟨1010, 12, "staffmatch-evaluate", false⟩]
+    ⟨1010, 12, "staffmatch-evaluate", false⟩] }
   let mixedReport : LoadSourceReport := ⟨534, 3, report.search_samples_us ++ [19000],
-    report.batch_samples_us ++ [20000]⟩
+    report.batch_samples_us ++ [20000], report.batch_items⟩
+  let aboveMin := { second with batch_marks := List.replicate 28 { repeatedMark with candidate_staff := 12000 } }
+  -- These still match globally: only the engine assignment of the two marks has changed.
+  let crossed := [{ first with batch_marks := [repeatedMark, maxMark] },
+    { missingDuplicate with batch_marks := midMark :: missingDuplicate.batch_marks }]
+  let searchOnly : LoadSourceEngine := ⟨[search], []⟩
+  let combinedBatches : LoadSourceEngine := ⟨firstBatchRows ++ second.rows, first.batch_marks ++ second.batch_marks⟩
   let run := "synthetic/load"
-  let cases : List (List LoadSourceRow × String × Nat × Nat × LoadSourceReport) := [
-    (rows, run, 1000, 1026, report), (rows, run, 900, 1100, report),
-    (fail 0, run, 1000, 1026, singleErrorReport), (fail 501, run, 1000, 1026, singleErrorReport),
-    (fail 500, run, 1000, 1026, singleErrorReport),
-    (mixed, run, 1000, 1030, mixedReport),
-    (rows, "synthetic/other", 1000, 1026, report),
-    (rows, run, 1001, 1026, report), (rows, run, 1000, 1025, report),
-    (mixed, run, 1000, 1029, mixedReport),
-    (rows, run, 1000, 1026, { report with requests := 532 }),
-    (mixed, run, 1000, 1030, { mixedReport with errors := 0 }),
-    (rows, run, 1000, 1026, { report with search_samples_us := [14000, 12000] ++ searchTail }),
-    (mixed, run, 1000, 1030, { mixedReport with search_samples_us := report.search_samples_us }),
-    (rows, run, 1000, 1026, { report with batch_samples_us := 22000 :: List.replicate 29 23000 })]
+  let cases : List (List LoadSourceEngine × String × Nat × Nat × LoadSourceReport) := [
+    (engines, run, 1000, 1026, report), (engines, run, 900, 1100, report),
+    ([fail first 0, second], run, 1000, 1026, singleErrorReport),
+    ([first, failBatch], run, 1000, 1026, singleErrorReport),
+    ([first, fail second (searchTail.length + 1)], run, 1000, 1026, singleErrorReport),
+    ([first, mixed], run, 1000, 1030, mixedReport),
+    (engines, "synthetic/other", 1000, 1026, report),
+    (engines, run, 1001, 1026, report), (engines, run, 1000, 1025, report),
+    ([first, mixed], run, 1000, 1029, mixedReport),
+    (engines, run, 1000, 1026, { report with requests := 532 }),
+    ([first, mixed], run, 1000, 1030, { mixedReport with errors := 0 }),
+    (engines, run, 1000, 1026, { report with search_samples_us := [14000, 12000] ++ searchTimingTail }),
+    ([first, mixed], run, 1000, 1030, { mixedReport with search_samples_us := report.search_samples_us }),
+    (engines, run, 1000, 1026, { report with batch_samples_us := [23000, 22000] ++ batchTimingTail }),
+    ([first, mixed], run, 1000, 1030, { mixedReport with batch_samples_us := report.batch_samples_us }),
+    ([first, missingDuplicate], run, 1000, 1026, report),
+    ([first, { second with batch_marks := repeatedMark :: second.batch_marks }], run, 1000, 1026, report),
+    ([{ first with batch_marks := [midMark, { maxMark with elapsed_ms := 21 }] }, second], run, 1000, 1026, report),
+    (crossed, run, 1000, 1026, report),
+    ([first, { missingDuplicate with batch_marks :=
+      { repeatedMark with candidate_staff := 9999 } :: missingDuplicate.batch_marks }],
+      run, 1000, 1026, { report with batch_items := 9999 }),
+    ([{ first with batch_marks := [midMark, { maxMark with candidate_staff := 25001 }] }, second],
+      run, 1000, 1026, report),
+    (engines, run, 1000, 1026, { report with batch_items := 17000 }),
+    ([first, aboveMin], run, 1000, 1026, report),
+    ([first, aboveMin], run, 1000, 1026, { report with batch_items := 12000 }),
+    ([first, { mixed with batch_marks := mixed.batch_marks ++ [⟨1010, 20, 10000⟩] }], run, 1000, 1030, mixedReport),
+    ([searchOnly, combinedBatches], run, 1000, 1026, report),
+    ([{ first with batch_marks := [{ midMark with elapsed_ms := maxMark.elapsed_ms },
+      { maxMark with elapsed_ms := midMark.elapsed_ms }] }, second], run, 1000, 1030, report)]
   cases.map fun (actual, signedRun, startMs, endMs, signed) => Json.mkObj [
-    ("rows", toJson (actual.map fun r => Json.mkObj [
-      ("started_ms", toJson r.started_ms), ("elapsed_ms", toJson r.elapsed_ms),
-      ("label", toJson r.label), ("success", toJson r.success)])),
+    ("engines", toJson (actual.map loadSourceEngineJson)),
     ("raw_run", toJson run), ("signed_run", toJson signedRun), ("start", toJson startMs), ("end", toJson endMs),
     ("report", Json.mkObj [
-      ("requests", toJson signed.requests), ("errors", toJson signed.errors),
+      ("requests", toJson signed.requests), ("errors", toJson signed.errors), ("batch_items", toJson signed.batch_items),
       ("search_samples_us", toJson signed.search_samples_us), ("batch_samples_us", toJson signed.batch_samples_us)]),
     ("allowed", toJson (loadSourcePasses actual run signedRun startMs endMs signed))]
 

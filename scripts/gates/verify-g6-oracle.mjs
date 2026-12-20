@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { collectHorizonDbRuntime } from "./collect-horizondb-runtime.mjs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
-import { syntheticLoadCsv, syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticLoadCsv, syntheticLoadWorkerLog, syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, evidenceAdmitted, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
@@ -51,16 +51,16 @@ check("coverage", ({ metric, covered, total }) => validates((m) => {
   m.coverage[metric] = { covered, total };
 }));
 check("load", loadSloAllowed);
-check("load_source", ({ rows, raw_run, signed_run, report, start, end }) => {
-  const bytes = encodeLoadSource(raw_run, [
-    { name: "engine-1.csv", csv: syntheticLoadCsv(rows.slice(0, 2)) },
-    { name: "engine-2.csv", csv: syntheticLoadCsv(rows.slice(2)) },
-  ]);
+check("load_source", ({ engines, raw_run, signed_run, report, start, end }) => {
+  const bytes = encodeLoadSource(raw_run, engines.map(({ rows, batch_marks }, index) => ({
+    name: `engine-${String(index + 1).padStart(3, "0")}.csv`, csv: syntheticLoadCsv(rows),
+    worker_log: syntheticLoadWorkerLog(batch_marks),
+  })));
   try {
     verifyLoadSource(bytes, { load: report, sourceRun: signed_run, start, end });
     return true;
   } catch (error) {
-    assert.match(error.message, /^G6 load source: (?:source run |expected at least \d+ successful |samples |(?:requests|errors|search_samples_us|batch_samples_us) does not match)/);
+    assert.match(error.message, /^G6 load source: (?:source run |expected at least \d+ successful |samples |(?:requests|errors|search_samples_us|batch_samples_us|batch_items) does not match|engine \d+: (?:batch marker |missing batch markers ))/);
     return false;
   }
 });

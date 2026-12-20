@@ -185,23 +185,31 @@ export function syntheticLoadCsv(rows) {
   ).join("");
 }
 
+export function syntheticLoadWorkerLog(marks) {
+  return marks.map(({ started_ms, elapsed_ms, candidate_staff }) =>
+    `2026-01-07 00:10:00,000 WARN synthetic: STAFFMATCH_BATCH_OK start_ms=${started_ms} elapsed_ms=${elapsed_ms} candidate_staff=${candidate_staff}\n`,
+  ).join("");
+}
+
 export function syntheticLoadEvidence(source_run, started) {
-  const engine = (name, rows) => ({
-    name,
-    csv: syntheticLoadCsv(rows.map(([label, elapsed_ms], index) => ({
-      started_ms: started + index, elapsed_ms, label, success: true,
-    }))),
-  });
+  const engine = (name, samples) => {
+    const rows = samples.map(([label, elapsed_ms, candidate_staff], index) => ({
+      started_ms: started + index, elapsed_ms, label, success: true, candidate_staff,
+    }));
+    return { name, csv: syntheticLoadCsv(rows),
+      worker_log: syntheticLoadWorkerLog(rows.filter((row) => row.label === "staffmatch-batch")) };
+  };
   const engines = [
     engine("engine-1.csv", [...Array(250).fill(["staffmatch-search", 119]), ["staffmatch-evaluate", 50]]),
-    engine("engine-2.csv", [...Array(250).fill(["staffmatch-search", 110]), ...Array(30).fill(["staffmatch-batch", 1799])]),
+    engine("engine-2.csv", [...Array(250).fill(["staffmatch-search", 110]),
+      ...Array(29).fill(["staffmatch-batch", 1799, 10_500]), ["staffmatch-batch", 1799, 10_000]]),
   ];
   return {
     engines,
     bytes: Buffer.from(JSON.stringify({ source_run, engines })),
     metrics: {
       requests: 531, errors: 0, search_samples_us: [...Array(250).fill(119_000), ...Array(250).fill(110_000)],
-      batch_samples_us: Array(30).fill(1_799_000),
+      batch_samples_us: Array(30).fill(1_799_000), batch_items: 10_000,
     },
   };
 }

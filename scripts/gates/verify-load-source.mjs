@@ -7,6 +7,8 @@ const decode = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: tru
 const runPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const enginePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.csv$/;
 const labels = ["staffmatch-search", "staffmatch-evaluate", "staffmatch-batch"];
+const batchMarker = "STAFFMATCH_BATCH_OK";
+const batchMarkPattern = /^STAFFMATCH_BATCH_OK start_ms=(\d+) elapsed_ms=(\d+) candidate_staff=(\d+)\r?$/;
 
 function check(ok, reason) {
   if (!ok) throw new Error(`G6 load source: ${reason}`);
@@ -63,7 +65,30 @@ function number(value, location, field) {
   return n;
 }
 
-function collectEngine(text, ordinal, result) {
+function collectBatchMarks(log, expected, location, result) {
+  check(!log.includes("\0"), `${location}: invalid worker log text`);
+  for (let offset = 0, at; (at = log.indexOf(batchMarker, offset)) !== -1;) {
+    const nextLine = log.indexOf("\n", at);
+    const end = nextLine < 0 ? log.length : nextLine;
+    const marker = batchMarkPattern.exec(log.slice(at, end));
+    check(marker && (at === 0 || /[ \t\n]/.test(log[at - 1])),
+      `${location}: malformed batch marker`);
+    const start = number(marker[1], location, "marker start_ms");
+    const ms = number(marker[2], location, "marker elapsed_ms");
+    const staff = number(marker[3], location, "marker candidate_staff");
+    check(staff >= 10_000 && staff <= 25_000, `${location}: batch marker candidate_staff is outside 10000..25000`);
+    const key = `${start}:${ms}`;
+    const pending = expected.get(key);
+    check(pending > 0, `${location}: batch marker has no unmatched successful batch sample`);
+    if (pending === 1) expected.delete(key);
+    else expected.set(key, pending - 1);
+    result.batch_items = Math.min(result.batch_items, staff);
+    offset = end + 1;
+  }
+  check(expected.size === 0, `${location}: missing batch markers for successful batch samples`);
+}
+
+function collectEngine(text, workerLog, ordinal, result) {
   const location = `engine ${ordinal}`;
   check(typeof text === "string" && !text.includes("\0"), `${location}: invalid CSV text`);
   const rows = records(text, location);
@@ -75,6 +100,7 @@ function collectEngine(text, ordinal, result) {
   const [timestamp, elapsed, label, success] = ["timeStamp", "elapsed", "label", "success"].map((name) => header.indexOf(name));
   check([timestamp, elapsed, label, success].every((i) => i >= 0), `${location}: missing JMeter CSV columns`);
   const initialRequests = result.requests;
+  const batches = new Map();
   for (const row of rows) {
     const line = `${location}, sample ${result.requests - initialRequests + 1}`;
     check(row.length === header.length, `${line}: CSV field count does not match header`);
@@ -90,9 +116,16 @@ function collectEngine(text, ordinal, result) {
     if (row[success] === "false") result.errors++;
     else result.successful_samples[row[label]]++;
     if (row[label] === "staffmatch-search") result.search_samples_us.push(ms * 1000);
-    if (row[label] === "staffmatch-batch") result.batch_samples_us.push(ms * 1000);
+    if (row[label] === "staffmatch-batch") {
+      result.batch_samples_us.push(ms * 1000);
+      if (row[success] === "true") {
+        const key = `${start}:${ms}`;
+        batches.set(key, (batches.get(key) ?? 0) + 1);
+      }
+    }
   }
   check(result.requests > initialRequests, `${location}: no samples`);
+  collectBatchMarks(workerLog, batches, location, result);
 }
 
 export function encodeLoadSource(source_run, engines) {
@@ -101,11 +134,11 @@ export function encodeLoadSource(source_run, engines) {
   return bytes;
 }
 
-export function readLoadCsv(bytes) {
+export function readLoadText(bytes, label) {
   try {
     return decode(bytes);
   } catch {
-    throw new Error("G6 load source: CSV is not valid UTF-8");
+    throw new Error(`G6 load source: ${label} is not valid UTF-8`);
   }
 }
 
@@ -124,23 +157,25 @@ export function deriveLoadSource(bytes) {
     "expected a source run reference and engine exports");
   const { source_run, engines } = source;
   check(Array.isArray(engines) && engines.length > 0, "expected at least one engine export");
-  const result = { requests: 0, errors: 0, search_samples_us: [], batch_samples_us: [],
+  const result = { requests: 0, errors: 0, search_samples_us: [], batch_samples_us: [], batch_items: Infinity,
     successful_samples: Object.fromEntries(labels.map((label) => [label, 0])),
     first_sample_ms: Infinity, last_sample_end_ms: 0 };
   const digests = new Set();
   let lastEngine = "";
   for (const [index, engine] of engines.entries()) {
-    check(hasKeys(engine, ["name", "csv"]) && typeof engine.name === "string" &&
+    check(hasKeys(engine, ["name", "csv", "worker_log"]) && typeof engine.name === "string" &&
       enginePattern.test(engine.name) && engine.name > lastEngine && engine.name.endsWith(".csv") &&
-      typeof engine.csv === "string", "expected unique engine CSV names in ascending byte order");
+      typeof engine.csv === "string" && typeof engine.worker_log === "string",
+      "expected unique engine CSV names in ascending byte order, with one worker log per CSV");
     check(engine.csv.isWellFormed(), `engine ${index + 1}: CSV text is not valid Unicode`);
+    check(engine.worker_log.isWellFormed(), `engine ${index + 1}: worker log text is not valid Unicode`);
     lastEngine = engine.name;
     const digest = createHash("sha256").update(engine.csv).digest("hex");
     check(!digests.has(digest), "duplicate engine CSV contents");
     digests.add(digest);
-    collectEngine(engine.csv, index + 1, result);
+    collectEngine(engine.csv, engine.worker_log, index + 1, result);
   }
-  return { source_run, ...result };
+  return { source_run, ...result, batch_items: result.batch_items === Infinity ? null : result.batch_items };
 }
 
 export function requireSuccessfulLoadSamples({ successful_samples }) {
@@ -165,4 +200,5 @@ export function verifyLoadSource(bytes, { load, sourceRun, start, end }) {
       `${key} does not match the raw engine samples`);
   }
   requireSuccessfulLoadSamples(actual);
+  check(load.batch_items === actual.batch_items, "batch_items does not match the minimum staff count in the worker logs");
 }

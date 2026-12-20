@@ -59,6 +59,12 @@ test("accepts a complete synthetic signed report only after proof and raw source
   assert.throws(() => verifySigned(report, { sourceDigests: () => "a".repeat(64) }), /raw evidence digest/);
 });
 
+test("a valid signature cannot report a batch size larger than the smallest successful batch", () => {
+  const report = fixture();
+  report.metrics.load.batch_items = 10_500;
+  assert.throws(() => verifySigned(report), /batch_items does not match the minimum staff count in the worker logs/);
+});
+
 test("rejects a changed payload, truncated signature and an unrelated key", () => {
   const report = fixture();
   const bytes = encode(report);
@@ -85,6 +91,7 @@ test("binds the signature to exact candidate identity, purpose and source runs",
   assert.throws(() => verifySigned({ ...report, schema_version: 4 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 5 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 6 }), /version or purpose/);
+  assert.throws(() => verifySigned({ ...report, schema_version: 7 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
