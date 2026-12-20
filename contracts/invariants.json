@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 240,
+  "theorems_count": 241,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -901,13 +901,13 @@
       "lean_module": "StaffMatchingSpec.CandidateEligibility",
       "lean_theorem": "demo_candidate_requires_open_slots_and_documented_wage_and_credentials",
       "lean_definitions": ["demoCandidateEligible", "productionCandidateEligible"],
-      "sub_theorems": ["production_candidate_requires_available_qualified_staff_and_applicable_wage"],
+      "sub_theorems": ["production_candidate_requires_available_qualified_staff_and_applicable_wage", "production_candidate_prefilter_by_required_code_is_exact"],
       "proof_suites": ["demo-candidate", "production-candidate"],
       "requires_postgres": true,
-      "description": "Lean specifies the demo and production policies separately: demo accepts open or blank job status and requires substring credential matches for the regulated occupation, while production requires open jobs, available staff, present and affordable travel, an applicable regional wage, and all exact qualification codes. Tests call the actual Rust eligibility function and scored PostgreSQL edge query; the PostgreSQL schema rejects zero headcount separately.",
+      "description": "Lean specifies the demo and production policies separately: demo accepts open or blank job status and requires substring credential matches for the regulated occupation, while production requires open jobs, available staff, present and affordable travel, an applicable regional wage, and all exact qualification codes. Requiring one selected mandatory code before the full test preserves eligibility. PostgreSQL exercises both single-order and multi-order paths against Lean cases and separately rejects zero headcount.",
       "rust_target": "crates/matching-solver::is_candidate_eligible",
       "rust_tests": ["crates/matching-solver::tests::lean4_demo_candidate_matches_actual_solver"],
-      "db_target": "db/migrations/016_verified_indefinite_employment.sql::matching_core.eligible_candidate_pairs",
+      "db_target": "db/migrations/040_prefilter_dispatch_qualifications.sql::matching_core.eligible_candidate_pairs",
       "sql_tests": ["db/tests/pgtap/joint/candidate_eligibility.sql"],
       "ci_gates": ["G0", "G1", "G3"]
     },
@@ -1054,7 +1054,7 @@
     },
     "production-candidate": {
       "oracle": ["--production-candidate"],
-      "postgres": { "file": "db/tests/pgtap/joint/candidate_eligibility.sql", "variable": "production_candidate_file", "assertions": 139 }
+      "postgres": { "file": "db/tests/pgtap/joint/candidate_eligibility.sql", "variable": "production_candidate_file", "assertions": 140 }
     },
     "production-candidate-search": {
       "tls": true,

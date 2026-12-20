@@ -8,7 +8,7 @@
 \setenv STAFFMATCH_PRODUCTION_CANDIDATE_FILE
 
 BEGIN;
-SELECT plan(139);
+SELECT plan(140);
 CREATE TEMP TABLE candidate_vectors (
     case_id INTEGER PRIMARY KEY, status TEXT NOT NULL, staff_status TEXT NOT NULL,
     available_day INTEGER NOT NULL, has_route BOOLEAN NOT NULL, commute_limit SMALLINT NOT NULL,
@@ -98,6 +98,20 @@ SELECT is(EXISTS (
     WHERE e.order_id = c.order_id AND e.staff_id = c.staff_id
 ), c.expected, format('Candidate %s: state, applicable wage, qualifications, availability, and commute', c.case_id))
 FROM candidate_cases c ORDER BY c.case_id;
+
+SELECT results_eq(
+    format($query$
+        SELECT c.case_id FROM candidate_cases c
+        CROSS JOIN LATERAL matching_core.eligible_candidate_pairs(
+            %1$L, c.branch_id,
+            matching_core.verified_dispatch_order_ids(%1$L, c.branch_id, ARRAY[c.order_id]) || ARRAY[c.staff_id]
+        ) e
+        WHERE e.order_id = c.order_id AND e.staff_id = c.staff_id
+        ORDER BY c.case_id
+    $query$, :'tenant'),
+    'SELECT case_id FROM candidate_cases WHERE expected ORDER BY case_id',
+    'Multi-order shortlist preserves the Lean candidate cases and does not duplicate matches'
+);
 RESET ROLE;
 SELECT * FROM finish();
 ROLLBACK;

@@ -63,7 +63,8 @@ INSERT INTO matching_core.job_orders
 SELECT :'tenant', order_id, branch_id, :'client', branch_id, 'TAP-BOUND-' || label || n,
        'Bounded dispatch fixture', 'ST-TOKYO', 'ISCO-2512', 1500, 1700, 2000,
        DATE '2028-04-01', DATE '2028-05-01', 31,
-       ARRAY[CASE WHEN n = 101 THEN 'TAP-BOUND-EXTRA' ELSE 'TAP-BOUND-GENERAL' END],
+       CASE WHEN n = 101 THEN ARRAY['TAP-BOUND-EXTRA', 'TAP-BOUND-GENERAL', 'TAP-BOUND-EXTRA']
+            ELSE ARRAY['TAP-BOUND-GENERAL'] END,
        CASE n WHEN 1 THEN 'boundedalpha' WHEN 2 THEN 'boundedbeta' ELSE 'boundedneutral' END,
        :'workplace', n <> 102, 11
 FROM bounded_dispatch_orders;
@@ -74,6 +75,7 @@ INSERT INTO matching_core.staff_profiles
 SELECT :'tenant', md5('tap-bounded-dispatch/staff/' || b.label || '/' || n)::uuid,
        b.branch_id, 'TAP-BOUND-' || b.label || n, 'Masked fixture', 'ST-SHINJUKU', 1500,
        DATE '2028-04-01', CASE WHEN n = 126 THEN ARRAY[]::text[]
+           WHEN b.label = 'b' AND n = 1 THEN '[0:3]={TAP-BOUND-GENERAL,TAP-BOUND-EXTRA,TAP-BOUND-EXTRA,NULL}'::text[]
            WHEN n = 1 THEN ARRAY['TAP-BOUND-GENERAL', 'TAP-BOUND-EXTRA']
            ELSE ARRAY['TAP-BOUND-GENERAL'] END,
        CASE n WHEN 1 THEN 'boundedalpha' WHEN 2 THEN 'boundedbeta' ELSE 'boundedneutral' END
@@ -97,8 +99,11 @@ SELECT tenant_id, staff_id, revision, '{}',
 FROM matching_core.staff_profiles
 WHERE tenant_id = :'tenant' AND display_code IN ('TAP-BOUND-a1', 'TAP-BOUND-a2');
 
-SELECT ok(NOT prosecdef, 'Bounded dispatch function uses caller privileges')
-FROM pg_proc WHERE oid = 'matching_core.bounded_dispatch_edges(uuid,uuid[])'::regprocedure;
+SELECT is(count(*), 2::bigint, 'Bounded dispatch and its branch eligibility query use caller privileges')
+FROM pg_proc
+WHERE oid IN ('matching_core.bounded_dispatch_edges(uuid,uuid[])'::regprocedure,
+    'matching_core.dispatch_eligible_branch_pairs(uuid,uuid)'::regprocedure)
+  AND NOT prosecdef;
 
 CREATE ROLE staffmatch_pgtap_dispatch_graph NOLOGIN NOSUPERUSER NOBYPASSRLS;
 \set runtime_role staffmatch_pgtap_dispatch_graph
@@ -117,18 +122,17 @@ SELECT ok(current_user = 'staffmatch_pgtap_dispatch_graph'
     AND row_security_active('contract_finance.client_workplaces'),
     'Both edge queries run with production grants under FORCE RLS');
 
--- Never invoke the legacy scorer on denied inputs.
+-- Score each reference order separately to bypass the multi-order qualification shortlist.
 CREATE TEMP TABLE bounded_dispatch_expected_edges AS
 WITH requested AS MATERIALIZED (
-    SELECT c.case_id, c.expected_eligible_count, o.branch_id, array_agg(o.order_id) AS order_ids
+    SELECT c.case_id, c.expected_eligible_count, o.branch_id, o.order_id
     FROM bounded_dispatch_cases c
     JOIN bounded_dispatch_orders o ON o.order_id = ANY(c.order_ids)
     WHERE c.expected_has_edges
-    GROUP BY c.case_id, c.expected_eligible_count, o.branch_id
 )
 SELECT r.case_id, r.expected_eligible_count AS eligible_count, e.*
 FROM requested r
-CROSS JOIN LATERAL matching_core.verified_dispatch_edges(:'tenant', r.branch_id, :'actor', r.order_ids) e;
+CROSS JOIN LATERAL matching_core.verified_dispatch_edges(:'tenant', r.branch_id, :'actor', ARRAY[r.order_id]) e;
 
 CREATE TEMP TABLE bounded_dispatch_observed_edges AS
 SELECT c.case_id, e.*

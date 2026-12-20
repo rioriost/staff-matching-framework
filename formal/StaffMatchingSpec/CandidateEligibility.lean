@@ -76,6 +76,17 @@ theorem production_candidate_requires_available_qualified_staff_and_applicable_w
   cases commuteMinutes <;> simp [productionCandidateEligible, Bool.and_eq_true, List.all_eq_true,
     List.contains_iff_mem, and_assoc]
 
+theorem production_candidate_prefilter_by_required_code_is_exact
+    (input : ProductionCandidateInput) (key : String) (required : key ∈ input.required) :
+    (key ∈ input.verified ∧ productionCandidateEligible input = true) ↔
+      productionCandidateEligible input = true := by
+  constructor
+  · exact And.right
+  · intro eligible
+    obtain ⟨_, _, _, _, _, _, _, _, qualifies⟩ :=
+      (production_candidate_requires_available_qualified_staff_and_applicable_wage input).mp eligible
+    exact ⟨qualifies key required, eligible⟩
+
 def productionCandidateSearchWindow (eligible : Nat) (requested : Option Int) :
     Option (Int × Nat) :=
   if eligible ≤ 25000 then
