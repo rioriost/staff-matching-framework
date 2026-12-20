@@ -153,7 +153,7 @@ FROM bounded_dispatch_cases c WHERE c.expected_has_edges ORDER BY c.case_id;
 RESET ROLE;
 -- A positive control must reach this tripwire; empty and saturated envelopes must not.
 CREATE OR REPLACE FUNCTION matching_core.eval_age_graph_compatibility(
-    p_tenant_id uuid, p_staff_id uuid, p_order_id uuid
+    p_req_quals text[], p_staff_quals text[]
 ) RETURNS double precision LANGUAGE plpgsql STABLE AS $$
 BEGIN
     RAISE EXCEPTION 'bounded dispatch reached graph scoring';

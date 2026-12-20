@@ -1161,7 +1161,7 @@
       "oracle": ["--matching-feature-score"],
       "oracle_env": "STAFFMATCH_MATCHING_FEATURE_SCORE_ORACLE_PATH",
       "rust": {"staff-matching-solver": ["tests::lean4_matching_feature_scores_match_actual_scorer"]},
-      "postgres": {"file": "db/tests/pgtap/joint/matching_feature_score.sql", "variable": "matching_feature_score_file", "assertions": 65}
+      "postgres": {"file": "db/tests/pgtap/joint/matching_feature_score.sql", "variable": "matching_feature_score_file", "assertions": 73}
     },
     "allocation": {
       "oracle": ["--allocation"],

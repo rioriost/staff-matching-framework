@@ -10,7 +10,7 @@
 \setenv STAFFMATCH_MATCHING_FEATURE_SCORE_FILE
 
 BEGIN;
-SELECT plan(65);
+SELECT plan(73);
 
 CREATE TEMP TABLE cosine_cases AS
 SELECT * FROM jsonb_to_recordset(:'oracle'::jsonb -> 'cosines')
@@ -145,6 +145,14 @@ FROM cosine_cases ORDER BY "case";
 SELECT ok(abs(matching_core.eval_age_graph_compatibility(:'tenant', staff_id, order_id)
               - expected / 1e15::float8) < 2e-12, 'Production graph: ' || "case")
 FROM graph_cases ORDER BY "case";
+SELECT ok(COALESCE(abs(a.graph_skill_compat_score - g.expected / 1e15::float8) < 2e-12, false),
+          'Prepared pair graph score: ' || g."case")
+FROM graph_cases g
+LEFT JOIN LATERAL matching_core.score_dispatch_candidates(
+    :'tenant', NULL, NULL, 1,
+    ARRAY[ROW(g.order_id, g.staff_id, 0, 0)::matching_core.dispatch_pair]
+) a ON true
+ORDER BY g."case";
 
 SELECT is((
     SELECT e.commute_minutes

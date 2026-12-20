@@ -7,6 +7,41 @@ CREATE TYPE matching_core.dispatch_pair AS (
     transfer_count smallint
 );
 
+CREATE FUNCTION matching_core.eval_age_graph_compatibility(p_req_quals text[], p_staff_quals text[])
+RETURNS double precision
+LANGUAGE plpgsql IMMUTABLE
+AS $$
+DECLARE
+    v_total integer := COALESCE(array_length(p_req_quals, 1), 0);
+    v_matched integer := 0;
+    q text;
+BEGIN
+    IF v_total = 0 THEN
+        RETURN 0.88;
+    END IF;
+    FOREACH q IN ARRAY p_req_quals LOOP
+        IF q = ANY(COALESCE(p_staff_quals, '{}')) THEN
+            v_matched := v_matched + 1;
+        END IF;
+    END LOOP;
+    RETURN GREATEST(0.15, LEAST(1.0, v_matched::double precision / v_total::double precision));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION matching_core.eval_age_graph_compatibility(
+    p_tenant_id uuid, p_staff_id uuid, p_order_id uuid
+)
+RETURNS double precision
+LANGUAGE sql STABLE
+AS $$
+    SELECT matching_core.eval_age_graph_compatibility(
+        (SELECT required_qual_codes FROM matching_core.job_orders
+         WHERE tenant_id = p_tenant_id AND order_id = p_order_id),
+        (SELECT verified_qual_codes FROM matching_core.staff_profiles
+         WHERE tenant_id = p_tenant_id AND staff_id = p_staff_id)
+    )
+$$;
+
 -- Internal invoker scorer. Prepared pairs come from the same statement snapshot.
 CREATE FUNCTION matching_core.score_dispatch_candidates(
     p_tenant_id uuid, p_branch_id uuid, p_order_ids uuid[], p_top_k integer,
@@ -19,14 +54,18 @@ RETURNS TABLE (
 )
 LANGUAGE sql STABLE
 AS $$
-WITH eligible AS MATERIALIZED (
-    SELECT *
+WITH pairs AS (
+    SELECT order_id, staff_id, commute_minutes, transfer_count
     FROM matching_core.eligible_candidate_pairs(p_tenant_id, p_branch_id, p_order_ids)
     WHERE p_pairs IS NULL
     UNION ALL
+    SELECT order_id, staff_id, commute_minutes, transfer_count FROM unnest(p_pairs)
+),
+eligible AS MATERIALIZED (
     SELECT e.order_id, e.staff_id, e.commute_minutes, e.transfer_count,
-           o.revision, sp.revision, o.search_query_text, sp.resume_search_text
-    FROM unnest(p_pairs) e
+           o.revision AS job_revision, sp.revision AS staff_revision,
+           o.search_query_text, sp.resume_search_text, o.required_qual_codes, sp.verified_qual_codes
+    FROM pairs e
     JOIN matching_core.job_orders o ON o.tenant_id = p_tenant_id AND o.order_id = e.order_id
     JOIN matching_core.staff_profiles sp ON sp.tenant_id = p_tenant_id AND sp.staff_id = e.staff_id
 ),
@@ -54,7 +93,8 @@ scored AS MATERIALIZED (
                 )
                 ELSE 0.5
            END AS vec_sim,
-           matching_core.bm25_lexical_score(h.resume_search_text, h.search_query_text) AS bm25_sim
+           matching_core.bm25_lexical_score(h.resume_search_text, h.search_query_text) AS bm25_sim,
+           matching_core.eval_age_graph_compatibility(h.required_qual_codes, h.verified_qual_codes) AS graph_compat
     FROM eligible h
     LEFT JOIN job_vectors jv ON jv.order_id = h.order_id
     LEFT JOIN staff_vectors sv ON sv.staff_id = h.staff_id
@@ -62,8 +102,7 @@ scored AS MATERIALIZED (
 ranked_by_order AS (
     SELECT h.*,
            (1.0 / (60 + RANK() OVER (PARTITION BY h.order_id ORDER BY h.vec_sim DESC NULLS LAST))) +
-           (1.0 / (60 + RANK() OVER (PARTITION BY h.order_id ORDER BY h.bm25_sim DESC))) AS rrf_score,
-           matching_core.eval_age_graph_compatibility(p_tenant_id, h.staff_id, h.order_id) AS graph_compat
+           (1.0 / (60 + RANK() OVER (PARTITION BY h.order_id ORDER BY h.bm25_sim DESC))) AS rrf_score
     FROM scored h
 )
 SELECT r.order_id, r.staff_id, r.commute_minutes, r.transfer_count, r.rrf_score, r.graph_compat,
