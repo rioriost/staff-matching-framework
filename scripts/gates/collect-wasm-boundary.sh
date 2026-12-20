@@ -18,6 +18,20 @@ preflight_fail() {
   exit 2
 }
 
+record_macos_toolchain() {
+  local developer_dir
+  sw_vers || return
+  developer_dir="$(xcode-select --print-path)" || return
+  [[ -n "$developer_dir" ]] || { echo 'No active developer directory.' >&2; return 1; }
+  printf 'Developer directory: %s\n' "$developer_dir"
+  if [[ "$developer_dir" != */CommandLineTools ]]; then
+    xcodebuild -version || return
+  fi
+  printf 'macOS SDK: '
+  xcrun --sdk macosx --show-sdk-version || return
+  xcrun --sdk macosx clang --version
+}
+
 if [[ $# -eq 1 && $1 == --help ]]; then
   usage
   exit 0
@@ -121,6 +135,11 @@ printf '%s\n' \
   "fuzz_iterations=$iterations" "fuzz_sanitizer=address" "ASAN_OPTIONS=detect_leaks=1" "LSAN_OPTIONS=" \
   > "$manifest"
 
+if [[ "$os" == macos ]] &&
+    ! record_macos_toolchain > "$evidence/macos-toolchain.log" 2>&1; then
+  preflight_fail "Cannot identify the macOS toolchain; see $evidence/macos-toolchain.log."
+fi
+
 export CARGO_TERM_COLOR=never RUSTC="$rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
 # cargo-fuzz appends inherited RUSTFLAGS after its instrumentation flags.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
@@ -149,6 +168,13 @@ if [[ "$build_exit" == 0 && (! -f "$fuzz_executable" || ! -x "$fuzz_executable")
   printf 'Missing built executable: %s\n' "$fuzz_executable" >> "$evidence/fuzz-build.log"
   build_exit=1
 elif [[ "$build_exit" == 0 ]]; then
+  if [[ "$os" == macos ]]; then
+    linkage="$evidence/macos-fuzz-linkage.log"
+    if ! xcrun vtool -show-build "$fuzz_executable" > "$linkage" 2>&1 ||
+        ! grep -Eq '^[[:blank:]]*sdk[[:blank:]]+[0-9]+(\.[0-9]+)*$' "$linkage"; then
+      preflight_fail "Cannot identify the linked macOS SDK; see $linkage."
+    fi
+  fi
   fuzz_exit=0
   # cargo-fuzz run collapses failures to its own status; execute the native binary to retain the sanitizer's exit.
   ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS='' \

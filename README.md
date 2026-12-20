@@ -400,6 +400,8 @@ GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main -f pla
 
 macOS の終了時リークを先に確認するには、上記のローカルコマンドに `--diagnose-macos`、または GitHub Actions の `platform=macos` に `-f diagnostic_only=true` を追加します。同じネイティブバイナリと ASan/LSan 設定で 2,000 回だけ実行し、ログと終了コードを `wasm-boundary-diagnostic` に分けて保存します。タイミング測定と G6 用 JSON の生成は行いません。診断が成功しても、G6 には各 OS での 100 万回の実行とタイミング測定が必要です。
 
+macOS では、OS のビルド番号、選択中の Xcode または Command Line Tools、SDK と Clang の情報を `macos-toolchain.log` に、実際にリンクされた SDK は `macos-fuzz-linkage.log` に保存します。ファジングが失敗した場合も両ログを残します。ツールチェーンまたはリンク情報を取得できない場合は、ファザーを実行する前に停止します。
+
 UI カバレッジの参考値は Node.js 26 で `npm --prefix apps/web-portal run test:ui:coverage` を実行すると取得できます。既存の DOM コントラクトテストが実行する `dist/app.js` のみを集計します。G6-1 で求める Vitest の証跡とは別です。
 
 Vitest で同じ UI 契約を検証するには、Node.js 22.12 以上の v22、または v24 以降で `npm --prefix apps/web-portal ci --ignore-scripts` を実行し、続けて `npm --prefix apps/web-portal run test:ui:coverage:vitest` を実行します。ポータルの行 85%・分岐 80% のどちらかに届かない場合は終了コードが非ゼロになり、通常の push・PR CI も失敗します。結果は `apps/web-portal/coverage/coverage-summary.json` に保存され、CI では `portal-coverage-<commit SHA>` アーティファクトから取得できます。この結果だけでは G6-1 の他レイヤーの基準を満たしたことにはなりません。

@@ -32,6 +32,32 @@ const nightly = ${JSON.stringify(nightly)};
 if (command === "uname") {
   assert.deepEqual(args, ["-srm"]);
   console.log(os === "linux" ? "Linux 6.14 x86_64" : "Darwin 24.6 arm64");
+} else if (command === "sw_vers") {
+  assert.equal(os, "macos");
+  console.log("ProductVersion: 15.6\\nBuildVersion: 24G84");
+} else if (command === "xcode-select") {
+  assert.deepEqual(args, ["--print-path"]);
+  console.log("/Applications/Xcode.app/Contents/Developer");
+} else if (command === "xcodebuild") {
+  assert.deepEqual(args, ["-version"]);
+  console.log("Xcode 16.4\\nBuild version 16F6");
+} else if (command === "xcrun") {
+  if (args[0] === "vtool") {
+    assert.deepEqual(args, ["vtool", "-show-build", path.join(target, host, "release/host_boundary")]);
+    assert.ok(fs.existsSync(args[2]));
+    console.log("cmd LC_BUILD_VERSION\\nplatform MACOS");
+    if (mode !== "missing-linkage") console.log("sdk 15.5");
+  } else if (args[2] === "--show-sdk-version") {
+    assert.deepEqual(args, ["--sdk", "macosx", "--show-sdk-version"]);
+    if (mode === "missing-sdk") {
+      console.error("cannot find the selected SDK");
+      process.exit(1);
+    }
+    console.log("15.5");
+  } else {
+    assert.deepEqual(args, ["--sdk", "macosx", "clang", "--version"]);
+    console.log("Apple clang version 17.0.0");
+  }
 } else if (command === "rustc") {
   if (args[0] === "+1.100.1") {
     assert.deepEqual(args, ["+1.100.1", "--version"]);
@@ -132,7 +158,7 @@ function fixture(t) {
   write(".gitignore", "/target/\n/crates/wasm-plugin-host/fuzz/corpus/\n");
   write("tracked.txt", "original\n");
   write("target/tool.cjs", stub);
-  for (const tool of ["cargo", "rustc", "uname"]) {
+  for (const tool of ["cargo", "rustc", "sw_vers", "uname", "xcode-select", "xcodebuild", "xcrun"]) {
     write(`target/bin/${tool}`, `#!/usr/bin/env bash\nexec node target/tool.cjs ${tool} "$@"\n`, { mode: 0o700 });
   }
   mkdirSync(join(path, "crates/wasm-plugin-host/fuzz/corpus/host_boundary"), { recursive: true });
@@ -172,6 +198,9 @@ test("preserves exact, valid G6 inputs on Linux and macOS without overwriting a 
     assert.match(manifest, new RegExp(`^commit=${sha}$`, "m"));
     assert.match(manifest, new RegExp(`^os=${os}$`, "m"));
     assert.match(manifest, /^fuzz_exit_code=0\ntiming_exit_code=0\nverification_exit_code=0\ncheckout=clean$/m);
+    if (os === "linux") {
+      assert.equal(readdirSync(result.directory).some((name) => name.startsWith("macos-")), false);
+    }
     assert.equal(result.evidence("fuzz.log"), rawFuzz);
     const fuzz = JSON.parse(result.evidence("fuzz.json"));
     assert.deepEqual(fuzz, { commit: sha, os, exit_code: 0, log: rawFuzz });
@@ -217,10 +246,30 @@ test("short macOS controls retain failure logs but never produce qualification i
   assert.match(failed.evidence("verification.log"), /fuzz failure diagnostic/);
   for (const result of [clean, failed]) {
     assert.equal(result.directory.startsWith(join(cwd, "target/wasm-boundary-diagnostic", `macos-${sha}-`)), true);
+    const toolchain = result.evidence("macos-toolchain.log");
+    assert.match(toolchain, /ProductVersion: 15\.6\nBuildVersion: 24G84/);
+    assert.match(toolchain, /Xcode 16\.4\nBuild version 16F6\nmacOS SDK: 15\.5\nApple clang version 17\.0\.0/);
+    assert.match(result.evidence("macos-fuzz-linkage.log"), /cmd LC_BUILD_VERSION\nplatform MACOS\nsdk 15\.5/);
     assert.equal(readdirSync(result.directory).some((name) => name.endsWith(".json")), false);
   }
   assert.equal(existsSync(join(cwd, output)), false);
   assert.equal(read("target/calls"), "metadata\nbuild\nfuzz finished\nmetadata\nbuild\nfuzz finished\n");
+});
+
+test("rejects incomplete macOS toolchain evidence before running the fuzzer", (t) => {
+  const { collect, cwd, read } = fixture(t);
+  const missingSdk = collect({ os: "macos", mode: "missing-sdk" });
+  assert.equal(missingSdk.status, 2);
+  assert.match(missingSdk.stderr, /Cannot identify the macOS toolchain/);
+  assert.match(missingSdk.evidence("macos-toolchain.log"), /cannot find the selected SDK/);
+  assert.equal(existsSync(join(cwd, "target/calls")), false);
+
+  const missingLinkage = collect({ os: "macos", mode: "missing-linkage" });
+  assert.equal(missingLinkage.status, 2);
+  assert.match(missingLinkage.stderr, /Cannot identify the linked macOS SDK/);
+  assert.equal(missingLinkage.evidence("macos-fuzz-linkage.log"), "cmd LC_BUILD_VERSION\nplatform MACOS\n");
+  assert.equal(read("target/calls"), "metadata\nbuild\n");
+  assert.equal(readdirSync(missingLinkage.directory).some((name) => name.endsWith(".json")), false);
 });
 
 test("records the sanitizer's exact nonzero status and measures timing afterward", (t) => {
