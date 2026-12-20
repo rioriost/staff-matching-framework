@@ -260,5 +260,21 @@ SELECT s.tenant_id, md5('search-limit-staff-' || n)::uuid, 'b0000000-0000-0000-0
        s.station_walk_minutes, s.max_commute_minutes, s.desired_min_wage, s.available_from, s.verified_qual_codes
 FROM matching_core.staff_profiles s CROSS JOIN generate_series(1, 25001) AS staff(n)
 WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
+
+SELECT to_regprocedure(
+    'matching_core.record_candidate_evaluation(uuid,uuid,uuid,bigint,text,text,text)'
+) IS NOT NULL AS has_candidate_evaluation \gset
+\if :has_candidate_evaluation
+\set runtime_role staffmatch_runtime
+\ir ../grants/production_evaluations.sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL app.current_tenant_id = '11111111-1111-1111-1111-111111111111';
+SELECT matching_core.capture_candidate_score_snapshot(
+    '11111111-1111-1111-1111-111111111111', 'f8000000-0000-0000-0000-000000000001',
+    'cccccccc-0001-0001-0001-000000000001', 'aaaaaaaa-0001-0001-0001-000000000001',
+    '00000000-0000-0000-0000-000000000099', 1, 'shared');
+COMMIT;
+\endif
+\unset has_candidate_evaluation
 \endif
 \unset production_runtime_fixture_unfenced

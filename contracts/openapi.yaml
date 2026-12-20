@@ -785,6 +785,61 @@ paths:
                   error:
                     type: string
                     enum: [ALLOCATION_BUSY, DATABASE_UNAVAILABLE]
+  /api/v1/matching/evaluation-snapshots/{snapshot_id}/verdict:
+    post:
+      operationId: recordProductionCandidateVerdict
+      summary: Record one human verdict against an existing production score snapshot
+      description: >-
+        Requires an explicitly enabled database execution grant. Only the snapshot's signed
+        Operator or BranchManager may submit while assigned to the same branch as both records.
+        An identical retry returns the original receipt. The operation does not rescore,
+        learn weights, place staff, or accept free text.
+      security:
+        - signedPrincipal: []
+      parameters:
+        - name: snapshot_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [verdict, reason_code]
+              properties:
+                tenant_id: { type: string, format: uuid }
+                verdict: { type: string, enum: [ACCEPT, MODIFY, REJECT] }
+                reason_code: { type: string, enum: [SKILL_FIT, COMMUTE, COMPENSATION, AVAILABILITY, VERIFIED_REQUIREMENTS] }
+      responses:
+        "200":
+          description: Immutable receipt, including on identical retry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshot_id, verdict, reason_code, recorded_at]
+                properties:
+                  snapshot_id: { type: string, format: uuid }
+                  verdict: { type: string, enum: [ACCEPT, MODIFY, REJECT] }
+                  reason_code: { type: string, enum: [SKILL_FIT, COMMUTE, COMPENSATION, AVAILABILITY, VERIFIED_REQUIREMENTS] }
+                  recorded_at: { type: string, format: date-time }
+        "400":
+          description: Invalid verdict or reason code
+        "401":
+          description: Missing or invalid signed principal
+        "403":
+          $ref: "#/components/responses/ProductionReadForbidden"
+        "404":
+          description: The snapshot is missing or outside the actor's current scope
+        "409":
+          description: A different verdict or reason is already recorded for this snapshot
+        "422":
+          description: Malformed JSON request fields
+        "503":
+          description: The database is unavailable, the evaluation grant is absent, or an in-flight write requires a retry
   /api/v1/tenants/{tenant_id}/evaluations:
     post:
       operationId: submitOperatorEvaluation

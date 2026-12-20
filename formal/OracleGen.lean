@@ -575,6 +575,51 @@ private def candidateScoreCaptureOracle : Json := Id.run do
   return toJson (cases.map fun (id, authorized, prior, population, scored) => Json.mkObj [
     ("id", toJson id), ("expected", toJson (candidateScoreCapture authorized prior population scored))])
 
+open Lean in
+private def candidateEvaluationOracle : Json := Id.run do
+  let allowedScope : CandidateEvaluationScope := {}
+  let decision : CandidateEvaluationDecision := ⟨some "ACCEPT", some "SKILL_FIT"⟩
+  let prior : Option CandidateEvaluationRecord := some ⟨decision, 1⟩
+  let mut cases : Array (String × CandidateEvaluationScope × CandidateEvaluationDecision ×
+      Option CandidateEvaluationRecord) := #[
+    ("branch_manager", allowedScope, decision, none),
+    ("historical_evidence", allowedScope, decision, none),
+    ("replay", allowedScope, decision, prior),
+    ("conflict_reason", allowedScope, { decision with reasonCode := some "COMMUTE" }, prior),
+    ("conflict_verdict", allowedScope, { decision with verdict := some "MODIFY" }, prior),
+    ("invalid_verdict", allowedScope, { decision with verdict := some "accept" }, none),
+    ("invalid_reason", allowedScope, { decision with reasonCode := some "WORK_STYLE" }, none),
+    ("null_verdict", allowedScope, { decision with verdict := none }, none),
+    ("null_reason", allowedScope, { decision with reasonCode := none }, none),
+    ("invalid_retry", allowedScope, { decision with reasonCode := some "" }, prior),
+    ("stale_generation", { allowedScope with currentRoute := false }, decision, prior),
+    ("wrong_stamp", { allowedScope with currentRoute := false }, decision, prior),
+    ("tenant_mismatch", { allowedScope with sameTenant := false }, decision, prior),
+    ("inactive_tenant", { allowedScope with activeTenant := false }, decision, none),
+    ("actor_mismatch", { allowedScope with sameActor := false }, decision, prior),
+    ("non_matching_claim", { allowedScope with matchingRole := false }, decision, prior),
+    ("membership_role_mismatch", { allowedScope with matchingRole := false }, decision, prior),
+    ("inactive_member", { allowedScope with activeMember := false }, decision, none),
+    ("unassigned_branch", { allowedScope with assignedBranch := false }, decision, none),
+    ("wrong_owner", { allowedScope with ownsSnapshot := false }, decision, prior),
+    ("missing_snapshot", { allowedScope with ownsSnapshot := false }, decision, none),
+    ("order_moved", { allowedScope with orderInBranch := false }, decision, prior),
+    ("staff_moved", { allowedScope with staffInBranch := false }, decision, prior),
+    ("read_committed", { allowedScope with stableSnapshot := false }, decision, none)]
+  for verdict in ["ACCEPT", "MODIFY", "REJECT"] do
+    for reason in ["SKILL_FIT", "COMMUTE", "COMPENSATION", "AVAILABILITY", "VERIFIED_REQUIREMENTS"] do
+      cases := cases.push (s!"fresh_{verdict}_{reason}", allowedScope, ⟨some verdict, some reason⟩, none)
+  return toJson (cases.map fun (id, scope, input, existing) =>
+    let expected := match candidateEvaluationStep scope input existing 2 with
+      | .unstable => "55000"
+      | .invalid => "22023"
+      | .unavailable => "P0002"
+      | .conflict => "23505"
+      | .inserted _ => "inserted"
+      | .replayed _ => "replayed"
+    Json.mkObj [("id", toJson id), ("verdict", toJson input.verdict),
+      ("reason_code", toJson input.reasonCode), ("expected", toJson expected)])
+
 private def demoPiiClassName : DemoPiiClass → String
   | .classA => "ClassA"
   | .classB => "ClassB"
@@ -785,6 +830,7 @@ def main (args : List String) : IO Unit := do
   | ["--production-candidate"] => IO.println productionCandidateOracle.compress
   | ["--production-candidate-search"] => IO.println productionCandidateSearchOracle.compress
   | ["--candidate-score-capture"] => IO.println candidateScoreCaptureOracle.compress
+  | ["--candidate-evaluations"] => IO.println candidateEvaluationOracle.compress
   | ["--publication-history"] => IO.println publicationHistoryOracle.compress
   | ["--ai-review"] => IO.println aiReviewOracle.compress
   | ["--allocation"] => IO.println allocationOracle.compress
@@ -793,4 +839,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --candidate-score-capture | --publication-history | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --candidate-score-capture | --candidate-evaluations | --publication-history | --ai-review | --allocation | --demo-placement]")

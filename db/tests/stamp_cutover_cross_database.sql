@@ -167,6 +167,7 @@ DECLARE
     data_text text;
     source_membership jsonb;
     source_candidate_snapshot jsonb;
+    source_candidate_evaluation jsonb;
     member CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000004';
     candidate_snapshot CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000005';
     snapshot_query CONSTANT text := format('SELECT saas_control.stamp_copy_manifest(%L)', transfer);
@@ -258,6 +259,9 @@ BEGIN
             'aaaaaaaa-0001-0001-0001-000000000001', 1, %L, 'dispatch-rrf-graph-v1', 5000,
             ARRAY[0.5, 1.2, 0.5, 0.5, 0.5], 0.02)
     $snapshot$, tenant, candidate_snapshot, sample_order, member));
+    PERFORM dblink_exec('source_owner', format(
+        'INSERT INTO matching_core.candidate_evaluations (tenant_id, snapshot_id, verdict, reason_code)
+         VALUES (%L, %L, ''REJECT'', ''COMMUTE'')', tenant, candidate_snapshot));
 
     PERFORM dblink_connect('old_client', source_dsn);
     PERFORM dblink_connect('old_writer', source_dsn);
@@ -403,6 +407,15 @@ BEGIN
         'INSERT INTO matching_core.candidate_score_snapshots SELECT *
          FROM jsonb_populate_record(NULL::matching_core.candidate_score_snapshots, %L)',
         source_candidate_snapshot));
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer, source_receipt, manifest));
+    SELECT row_data INTO STRICT source_candidate_evaluation FROM dblink('source_owner', format(
+        'SELECT to_jsonb(e) FROM matching_core.candidate_evaluations e WHERE tenant_id = %L AND snapshot_id = %L',
+        tenant, candidate_snapshot)) AS r(row_data jsonb);
+    PERFORM dblink_exec('target_owner', format(
+        'INSERT INTO matching_core.candidate_evaluations SELECT *
+         FROM jsonb_populate_record(NULL::matching_core.candidate_evaluations, %L)',
+        source_candidate_evaluation));
     PERFORM dblink_exec('target_owner', format(
         'UPDATE matching_core.job_orders SET title = %L WHERE tenant_id = %L', 'Neighbor need not match', neighbor));
     PERFORM dblink_exec('target_owner', 'SET TIME ZONE ''Asia/Tokyo''');

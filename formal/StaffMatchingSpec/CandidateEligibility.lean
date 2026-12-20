@@ -122,4 +122,95 @@ theorem candidate_capture_replay_requires_same_key_owner_and_pair
       authorized = true ∧ prior = some true := by
   cases authorized <;> cases prior <;> simp [candidateScoreCapture] <;> split <;> simp_all
 
+structure CandidateEvaluationDecision where
+  verdict : Option String
+  reasonCode : Option String
+  deriving DecidableEq
+
+structure CandidateEvaluationRecord where
+  decision : CandidateEvaluationDecision
+  recordedAt : Nat
+
+structure CandidateEvaluationScope where
+  stableSnapshot : Bool := true
+  currentRoute : Bool := true
+  sameTenant : Bool := true
+  activeTenant : Bool := true
+  sameActor : Bool := true
+  matchingRole : Bool := true
+  activeMember : Bool := true
+  assignedBranch : Bool := true
+  ownsSnapshot : Bool := true
+  orderInBranch : Bool := true
+  staffInBranch : Bool := true
+
+inductive CandidateEvaluationOutcome where
+  | unstable
+  | invalid
+  | unavailable
+  | conflict
+  | inserted (record : CandidateEvaluationRecord)
+  | replayed (record : CandidateEvaluationRecord)
+
+def candidateEvaluationDecisionAllowed (decision : CandidateEvaluationDecision) : Bool :=
+  [some "ACCEPT", some "MODIFY", some "REJECT"].contains decision.verdict &&
+    [some "SKILL_FIT", some "COMMUTE", some "COMPENSATION", some "AVAILABILITY",
+      some "VERIFIED_REQUIREMENTS"].contains decision.reasonCode
+
+def candidateEvaluationScoped (scope : CandidateEvaluationScope) : Bool :=
+  scope.currentRoute && scope.sameTenant && scope.activeTenant && scope.sameActor &&
+    scope.matchingRole && scope.activeMember && scope.assignedBranch && scope.ownsSnapshot &&
+    scope.orderInBranch && scope.staffInBranch
+
+/-- A transition for one tenant/snapshot key. Only `inserted` adds a row; replay returns the stored record. -/
+def candidateEvaluationStep (scope : CandidateEvaluationScope) (decision : CandidateEvaluationDecision)
+    (prior : Option CandidateEvaluationRecord) (now : Nat) : CandidateEvaluationOutcome :=
+  if !scope.stableSnapshot then .unstable
+  else if !candidateEvaluationDecisionAllowed decision then .invalid
+  else if !candidateEvaluationScoped scope then .unavailable
+  else match prior with
+    | none => .inserted ⟨decision, now⟩
+    | some existing => if existing.decision = decision then .replayed existing else .conflict
+
+theorem candidate_evaluation_inserts_only_a_scoped_valid_new_decision
+    (scope : CandidateEvaluationScope) (decision : CandidateEvaluationDecision)
+    (prior : Option CandidateEvaluationRecord) (now : Nat) (record : CandidateEvaluationRecord) :
+    candidateEvaluationStep scope decision prior now = .inserted record ↔
+      scope.stableSnapshot = true ∧ candidateEvaluationDecisionAllowed decision = true ∧
+      candidateEvaluationScoped scope = true ∧ prior = none ∧ ⟨decision, now⟩ = record := by
+  cases hs : scope.stableSnapshot <;> cases hv : candidateEvaluationDecisionAllowed decision <;>
+    cases hc : candidateEvaluationScoped scope <;> cases prior <;>
+    simp_all [candidateEvaluationStep] <;> split <;> simp_all
+
+theorem candidate_evaluation_replays_exact_stored_decision_and_time
+    (scope : CandidateEvaluationScope) (decision : CandidateEvaluationDecision)
+    (prior : Option CandidateEvaluationRecord) (now : Nat) (record : CandidateEvaluationRecord) :
+    candidateEvaluationStep scope decision prior now = .replayed record ↔
+      scope.stableSnapshot = true ∧ candidateEvaluationDecisionAllowed decision = true ∧
+      candidateEvaluationScoped scope = true ∧ prior = some record ∧ record.decision = decision := by
+  cases hs : scope.stableSnapshot <;> cases hv : candidateEvaluationDecisionAllowed decision <;>
+    cases hc : candidateEvaluationScoped scope <;> cases prior <;>
+    simp_all [candidateEvaluationStep] <;> split <;> simp_all <;> intro h <;> cases h <;> assumption
+
+theorem candidate_evaluation_conflicts_when_a_scoped_retry_changes_the_decision
+    (scope : CandidateEvaluationScope) (decision : CandidateEvaluationDecision)
+    (prior : Option CandidateEvaluationRecord) (now : Nat) :
+    candidateEvaluationStep scope decision prior now = .conflict ↔
+      scope.stableSnapshot = true ∧ candidateEvaluationDecisionAllowed decision = true ∧
+      candidateEvaluationScoped scope = true ∧
+      (∃ existing, prior = some existing ∧ existing.decision ≠ decision) := by
+  cases hs : scope.stableSnapshot <;> cases hv : candidateEvaluationDecisionAllowed decision <;>
+    cases hc : candidateEvaluationScoped scope <;> cases prior <;>
+    simp_all [candidateEvaluationStep]
+
+theorem candidate_evaluation_unavailable_does_not_depend_on_a_prior_decision
+    (scope : CandidateEvaluationScope) (decision : CandidateEvaluationDecision)
+    (prior : Option CandidateEvaluationRecord) (now : Nat) :
+    candidateEvaluationStep scope decision prior now = .unavailable ↔
+      scope.stableSnapshot = true ∧ candidateEvaluationDecisionAllowed decision = true ∧
+      candidateEvaluationScoped scope = false := by
+  cases hs : scope.stableSnapshot <;> cases hv : candidateEvaluationDecisionAllowed decision <;>
+    cases hc : candidateEvaluationScoped scope <;> cases prior <;>
+    simp_all [candidateEvaluationStep] <;> split <;> simp_all
+
 end StaffMatchingSpec

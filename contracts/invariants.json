@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 218,
+  "theorems_count": 222,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -122,6 +122,26 @@
       "description": "A private capture can insert only for an authorized candidate in an admitted population. A retry of the same operator and pair returns the existing snapshot; a conflicting key never overwrites it. PostgreSQL compares the actual invoker capture, persisted score bytes and the restricted production grants against the generated oracle.",
       "db_target": "db/migrations/036_capture_candidate_score_snapshots.sql::matching_core.capture_candidate_score_snapshot",
       "sql_tests": ["db/tests/pgtap/joint/candidate_score_snapshots.sql"],
+      "ci_gates": ["G0", "G1", "G6"]
+    },
+    {
+      "id": "INV-EVAL-43",
+      "name": "private_candidate_evaluation_is_scoped_and_write_once",
+      "lean_module": "StaffMatchingSpec.CandidateEligibility",
+      "lean_theorem": "candidate_evaluation_inserts_only_a_scoped_valid_new_decision",
+      "lean_definitions": ["candidateEvaluationDecisionAllowed", "candidateEvaluationScoped", "candidateEvaluationStep"],
+      "sub_theorems": [
+        "candidate_evaluation_replays_exact_stored_decision_and_time",
+        "candidate_evaluation_conflicts_when_a_scoped_retry_changes_the_decision",
+        "candidate_evaluation_unavailable_does_not_depend_on_a_prior_decision"
+      ],
+      "proof_suites": ["candidate-evaluations", "candidate-score-capture", "stamp-routing", "production-tls"],
+      "requires_postgres": true,
+      "requires_tls": true,
+      "description": "An active matching member can record one structured decision for their captured snapshot only under the current tenant and Stamp route and while both records remain in the authorized branch. An exact retry returns the original decision and timestamp; conflicts and out-of-scope retries cannot overwrite or reveal it. PostgreSQL compares the opt-in entry point and its storage against Lean without updating scoring evidence or demo learning. TLS tests drive the signed production router.",
+      "db_target": "db/migrations/037_record_candidate_evaluations.sql::matching_core.record_candidate_evaluation",
+      "rust_tests": ["crates/api-bff::production::tests::production_evaluation_records_one_scoped_verdict_via_tls"],
+      "sql_tests": ["db/tests/pgtap/joint/candidate_evaluations.sql"],
       "ci_gates": ["G0", "G1", "G6"]
     },
     {
@@ -916,6 +936,10 @@
       "oracle": ["--candidate-score-capture"],
       "postgres": { "file": "db/tests/pgtap/joint/candidate_score_snapshots.sql", "variable": "snapshot_cases_file", "assertions": 20 }
     },
+    "candidate-evaluations": {
+      "oracle": ["--candidate-evaluations"],
+      "postgres": { "file": "db/tests/pgtap/joint/candidate_evaluations.sql", "variable": "evaluation_cases_file", "assertions": 52 }
+    },
     "feedback": {
       "oracle": ["--count", "10000"],
       "oracle_env": "STAFFMATCH_FEEDBACK_ORACLE_PATH",
@@ -1087,7 +1111,8 @@
           "tests::production_readiness_rejects_missing_dispatch_grant",
           "tests::production_rejects_vault_schema_usage",
           "tests::production_rejects_tenant_routing_column_update",
-          "tests::production_rejects_ai_source_staging_and_approval_grants"
+          "tests::production_rejects_ai_source_staging_and_approval_grants",
+          "production::tests::production_evaluation_records_one_scoped_verdict_via_tls"
         ]
       }
     }

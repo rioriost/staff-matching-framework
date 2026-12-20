@@ -12,7 +12,7 @@ use staff_matching_domain::AppRole;
 use staff_matching_solver::{try_solve_bipartite_allocation, BipartiteCandidateEdge};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Semaphore;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{error::SqlState, Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<AppState> {
@@ -25,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/candidates", get(job_candidates))
+        .route(
+            "/api/v1/matching/evaluation-snapshots/{id}/verdict",
+            post(record_evaluation),
+        )
         .route("/api/v1/staff", get(staff))
         .route("/api/v1/staff/{id}", get(staff_member))
         .route(
@@ -396,6 +400,62 @@ async fn job_candidates(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvaluationRequest {
+    tenant_id: Option<String>,
+    verdict: String,
+    reason_code: String,
+}
+
+fn evaluation_error(error: tokio_postgres::Error) -> Response {
+    let code = error.code();
+    if code == Some(&SqlState::NO_DATA_FOUND) {
+        resource_not_found()
+    } else if code == Some(&SqlState::INVALID_PARAMETER_VALUE) {
+        RequestError(StatusCode::BAD_REQUEST, "INVALID_CANDIDATE_EVALUATION").into_response()
+    } else if code == Some(&SqlState::UNIQUE_VIOLATION) {
+        RequestError(StatusCode::CONFLICT, "CANDIDATE_EVALUATION_CONFLICT").into_response()
+    } else {
+        unavailable(error)
+    }
+}
+
+async fn record_evaluation(
+    State(state): State<AppState>,
+    Path(snapshot): Path<Uuid>,
+    headers: HeaderMap,
+    Json(req): Json<EvaluationRequest>,
+) -> ApiResult {
+    let principal = authorize_matching_actor(&state, &headers, req.tenant_id.as_deref(), None)?;
+    state
+        .horizon_repo
+        .with_runtime_client(state.execution_mode, |mut client| async move {
+            let (tx, _) = tenant_transaction(&mut client, &principal).await?;
+            let receipt: Value = tx
+                .query_one(
+                    "SELECT matching_core.record_candidate_evaluation($1, $2, $3, $4, $5, $6, $7)",
+                    &[
+                        &principal.tenant,
+                        &snapshot,
+                        &principal.user,
+                        &principal.generation,
+                        &principal.claims.stamp_id,
+                        &req.verdict,
+                        &req.reason_code,
+                    ],
+                )
+                .await
+                .map_err(evaluation_error)?
+                .try_get(0)
+                .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
+            Ok(Json(receipt))
+        })
+        .await
+        .map_err(unavailable)?
+}
+
+#[derive(Deserialize)]
 struct AllocationRequest {
     tenant_id: Option<String>,
     operator_id: Option<String>,
@@ -644,6 +704,103 @@ mod tests {
             String::from_utf8_lossy(&body)
         );
         serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable opt-in production TLS evaluation fixture"]
+    async fn production_evaluation_records_one_scoped_verdict_via_tls() {
+        const SNAPSHOT: &str = "f8000000-0000-0000-0000-000000000001";
+        let url = std::env::var("STAFFMATCH_TEST_DB_URL").expect("set STAFFMATCH_TEST_DB_URL");
+        let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+        let app = build_app(AppState::new_production(repo, SECRET).unwrap());
+        let token = |actor| {
+            issue_signed_principal_token(
+                SECRET,
+                actor,
+                TENANT,
+                "shared",
+                AppRole::Operator,
+                u64::MAX,
+            )
+        };
+        let owner = token("00000000-0000-0000-0000-000000000099");
+        let other = token("00000000-0000-0000-0000-000000000095");
+        let submit = |snapshot: &str, token: Option<&str>, verdict, reason_code| {
+            let mut request = Request::post(format!(
+                "/api/v1/matching/evaluation-snapshots/{snapshot}/verdict"
+            ))
+            .header("content-type", "application/json");
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            request
+                .body(Body::from(
+                    json!({"verdict": verdict, "reason_code": reason_code}).to_string(),
+                ))
+                .unwrap()
+        };
+        for (request, status, code) in [
+            (
+                submit(SNAPSHOT, None, "ACCEPT", "SKILL_FIT"),
+                StatusCode::UNAUTHORIZED,
+                "AUTH_MISSING_BEARER_TOKEN",
+            ),
+            (
+                submit(SNAPSHOT, Some(&other), "ACCEPT", "SKILL_FIT"),
+                StatusCode::NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
+            ),
+            (
+                submit(
+                    "f8000000-0000-0000-0000-000000000002",
+                    Some(&owner),
+                    "ACCEPT",
+                    "SKILL_FIT",
+                ),
+                StatusCode::NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
+            ),
+            (
+                submit(SNAPSHOT, Some(&owner), "ACCEPT", "UNKNOWN"),
+                StatusCode::BAD_REQUEST,
+                "INVALID_CANDIDATE_EVALUATION",
+            ),
+        ] {
+            assert_eq!(error_response(&app, request, status).await["error"], code);
+        }
+        let receipt = error_response(
+            &app,
+            submit(SNAPSHOT, Some(&owner), "ACCEPT", "SKILL_FIT"),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            receipt,
+            json!({
+                "snapshot_id": SNAPSHOT,
+                "verdict": "ACCEPT",
+                "reason_code": "SKILL_FIT",
+                "recorded_at": receipt["recorded_at"].as_str().unwrap()
+            })
+        );
+        assert_eq!(
+            error_response(
+                &app,
+                submit(SNAPSHOT, Some(&owner), "ACCEPT", "SKILL_FIT"),
+                StatusCode::OK,
+            )
+            .await,
+            receipt
+        );
+        assert_eq!(
+            error_response(
+                &app,
+                submit(SNAPSHOT, Some(&owner), "REJECT", "SKILL_FIT"),
+                StatusCode::CONFLICT,
+            )
+            .await,
+            json!({"error": "CANDIDATE_EVALUATION_CONFLICT"})
+        );
     }
 
     #[tokio::test]
