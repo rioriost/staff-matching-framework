@@ -10,6 +10,7 @@ structure Evidence where
   proof_passed : Bool
   coverage : Bool
   load : Bool
+  load_source_matches : Bool
   stamp : Bool
   pitr : Bool
   horizondb : Bool
@@ -21,19 +22,20 @@ structure Evidence where
     coverage, and each report's verdict. This policy only combines them. -/
 def admits (e : Evidence) : Bool :=
   e.signature_valid && e.subject_matches && e.artifact_matches && e.fresh && e.proof_passed &&
-    e.coverage && e.load && e.stamp && e.pitr && e.horizondb && e.horizondb_source_matches && e.prerequisites
+    e.coverage && e.load && e.load_source_matches && e.stamp && e.pitr && e.horizondb &&
+    e.horizondb_source_matches && e.prerequisites
 
 theorem admission_iff (e : Evidence) :
     admits e = true ↔
       e.signature_valid = true ∧ e.subject_matches = true ∧ e.artifact_matches = true ∧ e.fresh = true ∧
-      e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.stamp = true ∧
+      e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.load_source_matches = true ∧ e.stamp = true ∧
       e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true := by
   simp [admits, Bool.and_eq_true, and_assoc]
 
 theorem rejects_iff_any_missing (e : Evidence) :
     admits e = false ↔
       e.signature_valid = false ∨ e.subject_matches = false ∨ e.artifact_matches = false ∨ e.fresh = false ∨
-      e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.stamp = false ∨
+      e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.load_source_matches = false ∨ e.stamp = false ∨
       e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
@@ -89,6 +91,40 @@ theorem load_passes_iff (o : LoadObservation) :
       0 < o.batch_max_us ∧ o.batch_max_us < 1800000 ∧
       0 < o.requests ∧ o.errors ≤ o.requests ∧ o.errors * 10000 < o.requests := by
   simp [loadPasses]
+
+structure LoadSourceRow where
+  started_ms : Nat
+  elapsed_ms : Nat
+  label : String
+  success : Bool
+
+structure LoadSourceReport where
+  requests : Nat
+  errors : Nat
+  search_samples_us : List Nat
+  batch_samples_us : List Nat
+
+private def elapsedMicros (rows : List LoadSourceRow) (label : String) : List Nat :=
+  (rows.filter (·.label == label)).map (·.elapsed_ms * 1000)
+
+/-- The exported rows have already been decoded, validated, and ordered by engine name. -/
+def loadSourcePasses (rows : List LoadSourceRow) (rawRun signedRun : String)
+    (startMs endMs : Nat) (report : LoadSourceReport) : Bool :=
+  decide (rawRun = signedRun ∧ (rows.any (·.label == "staffmatch-evaluate")) = true ∧
+    (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
+    report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
+    report.search_samples_us = elapsedMicros rows "staffmatch-search" ∧
+    report.batch_samples_us = elapsedMicros rows "staffmatch-batch")
+
+theorem load_source_passes_iff (rows : List LoadSourceRow) (rawRun signedRun : String)
+    (startMs endMs : Nat) (report : LoadSourceReport) :
+    loadSourcePasses rows rawRun signedRun startMs endMs report = true ↔
+      rawRun = signedRun ∧ (rows.any (·.label == "staffmatch-evaluate")) = true ∧
+      (∀ row ∈ rows, startMs ≤ row.started_ms ∧ row.started_ms + row.elapsed_ms ≤ endMs) ∧
+      report.requests = rows.length ∧ report.errors = (rows.filter (! ·.success)).length ∧
+      report.search_samples_us = (rows.filter (·.label == "staffmatch-search")).map (·.elapsed_ms * 1000) ∧
+      report.batch_samples_us = (rows.filter (·.label == "staffmatch-batch")).map (·.elapsed_ms * 1000) := by
+  simp [loadSourcePasses, elapsedMicros]
 
 structure PitrObservation where
   restore_point_ms : Nat

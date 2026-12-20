@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { collectHorizonDbRuntime } from "./collect-horizondb-runtime.mjs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
-import { syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticLoadCsv, syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, evidenceAdmitted, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
+import { encodeLoadSource, verifyLoadSource } from "./verify-load-source.mjs";
 
 const oracle = JSON.parse(readFileSync(0, "utf8"));
 const commit = "1".repeat(40);
@@ -50,6 +51,19 @@ check("coverage", ({ metric, covered, total }) => validates((m) => {
   m.coverage[metric] = { covered, total };
 }));
 check("load", loadSloAllowed);
+check("load_source", ({ rows, raw_run, signed_run, report, start, end }) => {
+  const bytes = encodeLoadSource(raw_run, [
+    { name: "engine-1.csv", csv: syntheticLoadCsv(rows.slice(0, 2)) },
+    { name: "engine-2.csv", csv: syntheticLoadCsv(rows.slice(2)) },
+  ]);
+  try {
+    verifyLoadSource(bytes, { load: report, sourceRun: signed_run, start, end });
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^G6 load source: (?:source run |missing evaluation |samples |(?:requests|errors|search_samples_us|batch_samples_us) does not match)/);
+    return false;
+  }
+});
 check("load_workload", ({ search_samples, batch_samples, ...fields }) => validates((m) => {
   Object.assign(m.load, fields, {
     search_samples_us: Array(search_samples).fill(119_999),

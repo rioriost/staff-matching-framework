@@ -5,12 +5,13 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, trun
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { syntheticHorizonDbSource, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticHorizonDbSource, syntheticLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
-import { verifyG6Evidence } from "./verify-g6-evidence.mjs";
+import { schemaVersion, verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
 const now = Date.parse("2026-01-08T00:00:00Z");
+const loadEvidence = syntheticLoadEvidence("synthetic/load", Date.parse("2026-01-07T00:10:00Z"));
 const artifact = Buffer.from("synthetic release artifact\0\n");
 const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -24,11 +25,12 @@ const policy = {
 
 function fixture() {
   const metrics = validMetrics(commit);
+  Object.assign(metrics.load, structuredClone(loadEvidence.metrics), { source_sha256: artifactDigest(loadEvidence.bytes) });
   metrics.horizondb.source_sha256 = artifactDigest(encode(syntheticHorizonDbSource(metrics.horizondb)));
   const incident = Date.parse("2026-01-07T00:00:00Z");
   Object.assign(metrics.pitr, { restore_point_ms: incident - 1000, incident_ms: incident, resumed_ms: incident + 5000 });
   return {
-    schema_version: 6, purpose: "staffmatch-g6-ga-release",
+    schema_version: schemaVersion, purpose: "staffmatch-g6-ga-release",
     repository: policy.repository, commit, environment: policy.environment, artifact_sha256: policy.artifact_sha256,
     observed_from: "2026-01-01T00:00:00Z", observed_until: "2026-01-07T23:59:59Z",
     source_runs: Object.fromEntries(Object.keys(metrics).map((section) => [section, `synthetic/${section}`])),
@@ -39,6 +41,7 @@ function fixture() {
 const options = (report, overrides) => ({
   commit, readArtifactDigest: () => policy.artifact_sha256, proofPassed: true, now,
   readHorizonDbSource: () => encode(syntheticHorizonDbSource(report.metrics.horizondb)),
+  readLoadSource: () => loadEvidence.bytes,
   sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
@@ -81,6 +84,7 @@ test("binds the signature to exact candidate identity, purpose and source runs",
   assert.throws(() => verifySigned({ ...report, schema_version: 3 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 4 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, schema_version: 5 }), /version or purpose/);
+  assert.throws(() => verifySigned({ ...report, schema_version: 6 }), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
@@ -193,11 +197,13 @@ console.log(JSON.stringify(routes[endpoint]));
   Object.assign(observations.metrics.pitr, {
     restore_point_ms: current - 21_000, incident_ms: current - 20_000, resumed_ms: current - 10_000,
   });
+  const load = syntheticLoadEvidence(observations.source_runs.load, current - 50_000);
+  Object.assign(observations.metrics.load, load.metrics);
   for (const [name, section] of Object.entries(observations.metrics)) {
     delete section.source_sha256;
     writeFileSync(rawPath(name), name === "horizondb"
       ? encode(syntheticHorizonDbSource(section))
-      : Buffer.from(`synthetic ${name}\0\n`));
+      : name === "load" ? load.bytes : Buffer.from(`synthetic ${name}\0\n`));
   }
   const run = (command, args, trust = policyPath) => {
     const result = spawnSync(command, args, {
@@ -214,6 +220,7 @@ console.log(JSON.stringify(routes[endpoint]));
   const context = {
     commit: revision, readArtifactDigest: () => artifactDigest(readFileSync(artifactPath)), proofPassed: true, now: current,
     readHorizonDbSource: () => readFileSync(rawPath("horizondb")),
+    readLoadSource: () => readFileSync(rawPath("load")),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
   const gate = (name, bytes, ...args) => {
@@ -378,4 +385,21 @@ test("rejects source bytes replaced while the proof runs", (t) => {
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
   assert.match(result.stderr, /load raw evidence digest does not match/);
+});
+
+test("preparation and a valid signature cannot hide a failure recorded by an engine", (t) => {
+  const { prepare, final, artifactPath, rawPath } = signingFixture(t, { proofPasses: true });
+  const original = prepare();
+  assert.equal(original.status, 0, original.stderr);
+  const source = JSON.parse(readFileSync(rawPath("load")));
+  source.engines[0].csv = source.engines[0].csv.replace(",staffmatch-evaluate,true", ",staffmatch-evaluate,false");
+  const raw = encode(source);
+  writeFileSync(rawPath("load"), raw);
+  const report = JSON.parse(original.stdout);
+  report.metrics.load.source_sha256 = artifactDigest(raw);
+  for (const result of [prepare(), final(encode(report), artifactPath)]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /G6 load source: errors does not match the raw engine samples/);
+    assert.equal(result.stdout.length, 0);
+  }
 });

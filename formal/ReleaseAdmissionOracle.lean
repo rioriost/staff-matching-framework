@@ -10,14 +10,16 @@ open Lean StaffMatchingSpec.ReleaseAdmission
 private def evidenceObservations : List Evidence :=
   let pass : Evidence := {
     signature_valid := true, subject_matches := true, artifact_matches := true, fresh := true, proof_passed := true,
-    coverage := true, load := true, stamp := true, pitr := true, horizondb := true, horizondb_source_matches := true,
+    coverage := true, load := true, load_source_matches := true, stamp := true, pitr := true, horizondb := true,
+    horizondb_source_matches := true,
     prerequisites := true
   }
   [
     pass, { pass with signature_valid := false }, { pass with subject_matches := false },
     { pass with artifact_matches := false },
     { pass with fresh := false }, { pass with proof_passed := false },
-    { pass with coverage := false }, { pass with load := false }, { pass with stamp := false },
+    { pass with coverage := false }, { pass with load := false }, { pass with load_source_matches := false },
+    { pass with stamp := false },
     { pass with pitr := false }, { pass with horizondb := false }, { pass with horizondb_source_matches := false },
     { pass with prerequisites := false }]
 
@@ -27,6 +29,7 @@ private def evidenceFields (e : Evidence) : List (String × Json) :=
     ("artifact_matches", toJson e.artifact_matches),
     ("fresh", toJson e.fresh), ("proof_passed", toJson e.proof_passed),
     ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
+    ("load_source_matches", toJson e.load_source_matches),
     ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),
     ("horizondb_source_matches", toJson e.horizondb_source_matches)]
 
@@ -70,6 +73,31 @@ private def loadCases : List Json :=
     ("search_p95_us", toJson o.search_p95_us), ("batch_max_us", toJson o.batch_max_us),
     ("requests", toJson o.requests), ("errors", toJson o.errors),
     ("allowed", toJson (loadPasses o))]
+
+private def loadSourceCases : List Json :=
+  let rows : List LoadSourceRow := [
+    ⟨1000, 12, "staffmatch-search", true⟩, ⟨1001, 14, "staffmatch-search", false⟩,
+    ⟨1002, 7, "staffmatch-evaluate", true⟩, ⟨1003, 23, "staffmatch-batch", true⟩]
+  let report : LoadSourceReport := ⟨4, 1, [12000, 14000], [23000]⟩
+  let run := "synthetic/load"
+  let cases : List (List LoadSourceRow × String × Nat × Nat × LoadSourceReport) := [
+    (rows, run, 1000, 1026, report), (rows, run, 900, 1100, report),
+    (rows, "synthetic/other", 1000, 1026, report), (rows, run, 1001, 1026, report),
+    (rows, run, 1000, 1025, report), (rows, run, 1000, 1026, { report with requests := 5 }),
+    (rows, run, 1000, 1026, { report with errors := 0 }),
+    (rows, run, 1000, 1026, { report with search_samples_us := [14000, 12000] }),
+    (rows, run, 1000, 1026, { report with search_samples_us := [12000] }),
+    (rows, run, 1000, 1026, { report with batch_samples_us := [22000] }),
+    (rows.filter (·.label != "staffmatch-evaluate"), run, 1000, 1026, { report with requests := 3 })]
+  cases.map fun (actual, signedRun, startMs, endMs, signed) => Json.mkObj [
+    ("rows", toJson (actual.map fun r => Json.mkObj [
+      ("started_ms", toJson r.started_ms), ("elapsed_ms", toJson r.elapsed_ms),
+      ("label", toJson r.label), ("success", toJson r.success)])),
+    ("raw_run", toJson run), ("signed_run", toJson signedRun), ("start", toJson startMs), ("end", toJson endMs),
+    ("report", Json.mkObj [
+      ("requests", toJson signed.requests), ("errors", toJson signed.errors),
+      ("search_samples_us", toJson signed.search_samples_us), ("batch_samples_us", toJson signed.batch_samples_us)]),
+    ("allowed", toJson (loadSourcePasses actual run signedRun startMs endMs signed))]
 
 private def pitrCases : List Json :=
   let pass : PitrObservation := {
@@ -302,6 +330,7 @@ private def fabricCases : List Json :=
 
 def json : Json :=
   Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
+    ("load_source", toJson loadSourceCases),
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),

@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 214,
+  "theorems_count": 215,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -374,7 +374,7 @@
       "sub_theorems": ["ReleaseAdmission.rejects_iff_any_missing", "ReleaseAdmission.window_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness, all report outcomes, and matching HorizonDB network originals. The G6 implementation checks this policy against the oracle and rejects a valid signature over contradictory or substituted inputs.",
+      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness, all report outcomes, and matching HorizonDB and load originals. The G6 implementation checks this policy against the oracle and rejects a valid signature over contradictory or substituted inputs.",
       "ci_gates": ["G0", "G6"]
     },
     {
@@ -510,6 +510,18 @@
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
       "description": "The optional runtime probe requires at least one DNS answer, all resolving to the expected Private Endpoint address, and success from a read-only query over certificate-verified TLS pinned to that address. Oracle cases exercise the collector, not DNS, certificate, or ARM provenance.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-40",
+      "name": "load_report_matches_raw_engine_samples_within_signed_window",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.load_source_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.loadSourcePasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "G6 binds the reported counts and ordered microsecond arrays to the original per-request engine exports for the signed run and window, including evaluation requests and failed samples. The binding does not establish Azure provenance, the completeness of the provided files, or workload scale.",
       "ci_gates": ["G0", "G6"]
     },
     {
