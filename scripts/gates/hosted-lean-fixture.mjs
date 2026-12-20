@@ -6,11 +6,13 @@ const workflow = `${base}/actions/workflows/quality.yml`;
 const workflowPath = ".github/workflows/quality.yml";
 const leanCheck = "Release gate: Lean proof and implementation coverage";
 const passed = { status: "completed", conclusion: "success" };
+const branchRules = `${base}/rules/branches/main?per_page=100`;
+const ruleset = `${base}/rulesets/73?includes_parents=false`;
 
 export function hostedLeanFixture({
   main_matches = true, active_strict_rule = true, bypass_absent = true, workflow_active = true,
   exact_run_scope = true, workflow_passed = true, job_passed = true, proof_steps_passed = true,
-  check_run_matches = true, main_stable = true,
+  check_run_matches = true, main_stable = true, active_rule_stable = true, bypass_absent_stable = true,
 } = {}, candidate = commit) {
   const requiredRule = {
     type: "required_status_checks",
@@ -21,10 +23,9 @@ export function hostedLeanFixture({
   };
   const routes = {
     [`${base}/branches/main`]: { name: "main", commit: { sha: main_matches ? candidate : otherCommit } },
-    [`${base}/rules/branches/main?per_page=100`]:
-      [[], [{ ...requiredRule, ruleset_source_type: "Repository", ruleset_source: repository, ruleset_id: 73 }]],
+    [branchRules]: [[], [{ ...requiredRule, ruleset_source_type: "Repository", ruleset_source: repository, ruleset_id: 73 }]],
     "apps/github-actions": { slug: "github-actions", id: 42 },
-    [`${base}/rulesets/73?includes_parents=false`]: {
+    [ruleset]: {
       id: 73, source: repository, source_type: "Repository", target: "branch", enforcement: "active",
       bypass_actors: bypass_absent ? [] : [{ actor_type: "RepositoryRole" }], rules: [structuredClone(requiredRule)],
     },
@@ -50,7 +51,7 @@ export function hostedLeanFixture({
       app: { id: check_run_matches ? 42 : 43, slug: "github-actions" }, ...passed,
     },
   };
-  let mainReads = 0;
+  let mainReads = 0, ruleReads = 0, detailReads = 0;
   return {
     routes,
     api(endpoint, paginate = false) {
@@ -59,6 +60,12 @@ export function hostedLeanFixture({
       }
       if (endpoint === `${base}/branches/main` && ++mainReads > 1 && !main_stable) {
         return { name: "main", commit: { sha: otherCommit } };
+      }
+      if (endpoint === branchRules && ++ruleReads > 1 && !active_rule_stable) {
+        return [[]];
+      }
+      if (endpoint === ruleset && ++detailReads > 1 && !bypass_absent_stable) {
+        return { ...structuredClone(routes[endpoint]), bypass_actors: [{ actor_type: "RepositoryRole" }] };
       }
       return structuredClone(routes[endpoint]);
     },

@@ -50,22 +50,26 @@ function requiredLean(rule, appId) {
     params.required_status_checks.some((status) => status?.context === leanCheck && status.integration_id === appId);
 }
 
-function requireEnforcement(api, base, repository) {
+function requireEnforcement(api, base, repository, expected) {
   const rules = collectPages(api(`${base}/rules/branches/${branchName}?per_page=100`, true), null, "branch rule");
   check(rules.length > 0, `GitHub ${repository}/${branchName} has no active branch rules`);
-  const app = api("apps/github-actions");
-  check(app?.slug === "github-actions" && positiveId(app.id), "Cannot identify the GitHub Actions integration");
-  const candidates = rules.filter((rule) => requiredLean(rule, app.id) &&
+  let appId = expected?.appId;
+  if (!expected) {
+    const app = api("apps/github-actions");
+    check(app?.slug === "github-actions" && positiveId(app.id), "Cannot identify the GitHub Actions integration");
+    appId = app.id;
+  }
+  const candidates = rules.filter((rule) => requiredLean(rule, appId) &&
     rule.ruleset_source_type === "Repository" && sameRepo(rule.ruleset_source, repository) &&
-    positiveId(rule.ruleset_id));
+    positiveId(rule.ruleset_id) && (!expected || rule.ruleset_id === expected.rulesetId));
   check(candidates.length > 0, `No active strict repository rule requires '${leanCheck}' from GitHub Actions on ${branchName}`);
   for (const { ruleset_id: id } of candidates) {
     const detail = api(`${base}/rulesets/${id}?includes_parents=false`);
     if (detail?.id === id && detail.source_type === "Repository" && sameRepo(detail.source, repository) &&
         detail.target === "branch" && detail.enforcement === "active" &&
         Array.isArray(detail.bypass_actors) && detail.bypass_actors.length === 0 &&
-        Array.isArray(detail.rules) && detail.rules.some((rule) => requiredLean(rule, app.id))) {
-      return { rulesetId: id, appId: app.id };
+        Array.isArray(detail.rules) && detail.rules.some((rule) => requiredLean(rule, appId))) {
+      return { rulesetId: id, appId };
     }
   }
   throw new Error("No enforcing Lean ruleset has a visible empty bypass list; check repository permissions and bypass actors");
@@ -118,10 +122,11 @@ export function verifyHostedLean(repository, commit, api = readGitHub) {
   const readMain = () => api(`${base}/branches/${branchName}`);
   const main = readMain();
   check(main?.name === branchName && main.commit?.sha === commit, `Candidate ${commit} is not the current GitHub ${repository}/${branchName} head`);
-  const { rulesetId, appId } = requireEnforcement(api, base, repository);
-  const run = requireWorkflowSuccess(api, base, repository, commit, appId);
+  const enforcement = requireEnforcement(api, base, repository);
+  const run = requireWorkflowSuccess(api, base, repository, commit, enforcement.appId);
+  requireEnforcement(api, base, repository, enforcement);
   check(readMain()?.commit?.sha === commit, `GitHub ${repository}/${branchName} changed during verification`);
-  return { rulesetId, ...run };
+  return { rulesetId: enforcement.rulesetId, ...run };
 }
 
 if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {

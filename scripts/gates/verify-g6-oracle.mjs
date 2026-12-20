@@ -40,7 +40,7 @@ check("hosted_lean", (observations) => {
     verifyHostedLean(hostedRepository, hostedCommit, hostedLeanFixture(observations).api);
     return true;
   } catch (error) {
-    assert.match(error.message, /^(?:Candidate |No active strict |No enforcing Lean |Required workflow |GitHub returned |Latest candidate |Lean (?:job|check run) |GitHub example\/framework\/main changed)/);
+    assert.match(error.message, /^(?:Candidate |No active strict |No enforcing Lean |Required workflow |GitHub returned |Latest candidate |Lean (?:job|check run) |GitHub example\/framework\/main (?:changed|has no active branch rules))/);
     return false;
   }
 });

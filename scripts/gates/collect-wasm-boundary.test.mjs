@@ -55,6 +55,8 @@ if (command === "uname") {
     "--codegen-units", "8", "--sanitizer", "address", "host_boundary"]);
   assert.equal(process.env.RUSTFLAGS, undefined);
   assert.equal(process.env.CARGO_ENCODED_RUSTFLAGS, undefined);
+  assert.equal(process.env.CUSTOM_LIBFUZZER_PATH, undefined);
+  assert.equal(process.env.CUSTOM_LIBFUZZER_STD_CXX, undefined);
   event("build");
   if (mode === "bad-build") {
     console.error("fuzzer build failed");
@@ -68,9 +70,10 @@ if (command === "uname") {
   assert.equal(process.env.ASAN_OPTIONS, "detect_leaks=1");
   assert.equal(process.env.LSAN_OPTIONS, "");
   assert.equal(process.env.CARGO_TERM_COLOR, "never");
-  assert.deepEqual(args.slice(0, 5), ["-seed=1", "-runs=1000000", "-max_len=512", "-timeout=10", "-detect_leaks=1"]);
-  const corpus = args[6];
-  assert.equal(args[5], "-artifact_prefix=" + path.dirname(corpus) + "/.artifacts/");
+  assert.deepEqual(args.slice(0, 6), ["-seed=1", "-runs=1000000", "-max_len=512", "-timeout=10", "-detect_leaks=1",
+    "-rss_limit_mb=2048"]);
+  const corpus = args[7];
+  assert.equal(args[6], "-artifact_prefix=" + path.dirname(corpus) + "/.artifacts/");
   assert.match(corpus, /^target\\/wasm-boundary-evidence\\/[^/]+\\/\\.corpus$/);
   assert.deepEqual(fs.readdirSync(corpus), []);
   const lines = ${JSON.stringify(rawFuzz)}.split(/(?<=\\n)/);
@@ -137,13 +140,14 @@ function fixture(t) {
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture");
   const sha = git("rev-parse", "HEAD");
-  const collect = ({ commit = sha, os = "linux", mode = "pass" } = {}) => {
+  const collect = ({ commit = sha, os = "linux", mode = "pass", customDriver = {} } = {}) => {
     const result = spawnSync("bash", [script, commit], {
       cwd, encoding: "utf8", timeout: 10_000,
       env: { ...env, PATH: join(cwd, "target/bin") + delimiter + env.PATH, TEST_OS: os, TEST_MODE: mode,
         ASAN_OPTIONS: "detect_leaks=0:suppressions=ignored", LSAN_OPTIONS: "suppressions=ignored",
-        RUSTFLAGS: "-Zsanitizer=none", CARGO_ENCODED_RUSTFLAGS: "-Zsanitizer=none" },
+        RUSTFLAGS: "-Zsanitizer=none", CARGO_ENCODED_RUSTFLAGS: "-Zsanitizer=none", ...customDriver },
     });
+
     assert.ifError(result.error);
     const directory = result.stdout.match(/^Wasm boundary evidence: (.+)$/m)?.[1];
     return { ...result, directory, evidence: (name) => readFileSync(join(directory, name), "utf8") };
@@ -176,6 +180,16 @@ test("preserves exact, valid G6 inputs on Linux and macOS without overwriting a 
   }
   assert.equal(readdirSync(join(cwd, output)).length, 3);
   assert.equal(read(oldCorpus), "untouched local corpus\n");
+});
+
+test("keeps diagnostic libFuzzer overrides out of native qualification", (t) => {
+  const { collect } = fixture(t);
+  const result = collect({ os: "macos", customDriver: {
+    CUSTOM_LIBFUZZER_PATH: "/not-used/test-libfuzzer.a", CUSTOM_LIBFUZZER_STD_CXX: "",
+  } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Ignoring custom libFuzzer linkage/);
+  assert.match(result.evidence("manifest.txt"), /^fuzz_driver=Cargo.lock-bundled-libfuzzer\nfuzz_rss_limit_mb=2048$/m);
 });
 
 test("records the sanitizer's exact nonzero status and measures timing afterward", (t) => {

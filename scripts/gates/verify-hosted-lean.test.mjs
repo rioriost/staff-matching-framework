@@ -21,6 +21,15 @@ test("fails closed on missing rules, checks with unrestricted sources, or hidden
   rejects((routes) => { delete routes[`repos/${repository}/rulesets/73?includes_parents=false`].bypass_actors; }, /visible empty bypass list/);
 });
 
+test("rejects enforcement removed or made bypassable after checking the workflow", () => {
+  for (const [options, reason] of [
+    [{ active_rule_stable: false }, /no active branch rules/],
+    [{ bypass_absent_stable: false }, /visible empty bypass list/],
+  ]) {
+    assert.throws(() => verifyHostedLean(repository, commit, hostedLeanFixture(options).api), reason);
+  }
+});
+
 test("rejects a cancelled newer push run and a workflow job from an earlier attempt", () => {
   const runs = `repos/${repository}/actions/workflows/quality.yml/runs?branch=main&event=push&head_sha=${commit}&per_page=100`;
   rejects((routes) => {

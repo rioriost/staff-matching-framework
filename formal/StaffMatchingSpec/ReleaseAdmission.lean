@@ -55,17 +55,20 @@ structure HostedLeanObservation where
   proof_steps_passed : Bool
   check_run_matches : Bool
   main_stable : Bool
+  active_rule_stable : Bool
+  bypass_absent_stable : Bool
 
 def hostedLeanPasses (o : HostedLeanObservation) : Bool :=
   o.main_matches && o.active_strict_rule && o.bypass_absent && o.workflow_active &&
     o.exact_run_scope && o.workflow_passed && o.job_passed && o.proof_steps_passed &&
-    o.check_run_matches && o.main_stable
+    o.check_run_matches && o.main_stable && o.active_rule_stable && o.bypass_absent_stable
 
 theorem hosted_lean_passes_iff (o : HostedLeanObservation) :
     hostedLeanPasses o = true ↔
       o.main_matches = true ∧ o.active_strict_rule = true ∧ o.bypass_absent = true ∧
       o.workflow_active = true ∧ o.exact_run_scope = true ∧ o.workflow_passed = true ∧
-      o.job_passed = true ∧ o.proof_steps_passed = true ∧ o.check_run_matches = true ∧ o.main_stable = true := by
+      o.job_passed = true ∧       o.proof_steps_passed = true ∧ o.check_run_matches = true ∧ o.main_stable = true ∧
+      o.active_rule_stable = true ∧ o.bypass_absent_stable = true := by
   simp [hostedLeanPasses, Bool.and_eq_true, and_assoc]
 
 structure LoadObservation where

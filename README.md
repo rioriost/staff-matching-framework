@@ -149,7 +149,7 @@ PR のマージで Lean の結果を強制するには、GitHub の `main` を�
 ./scripts/gates/verify-gate.sh G0-hosted-lean rioriost/staff-matching-framework "$(git rev-parse HEAD)"
 ```
 
-この読み取り専用チェックは GitHub.com が対象です。適用中のルールと、同じ `main` の SHA に対する `quality.yml` の最新 push 実行で Lean の2ステップが実際に成功し、対応するチェックの発行元が GitHub Actions であることを確認します。GitHub がバイパス設定を返すにはルールセットへの書き込み権限が必要ですが、このコマンドは GET だけを実行します。組織ルールや従来のブランチ保護だけでは合格しません。これは G6 の代わりではなく、設定変更やタグ・公開の制限も行いません。
+この読み取り専用チェックは GitHub.com が対象です。適用中のルールと、同じ `main` の SHA に対する `quality.yml` の最新 push 実行で Lean の2ステップが実際に成功し、対応するチェックの発行元が GitHub Actions であることを確認します。実行結果を確認した後、同じルールセットの適用、バイパス設定、`main` の SHA を再確認します。GitHub がバイパス設定を返すにはルールセットへの書き込み権限が必要ですが、このコマンドは GET だけを実行します。組織ルールや従来のブランチ保護だけでは合格しません。これは G6 の代わりではなく、設定変更やタグ・公開の制限も行いません。
 
 [不変条件レジストリ](./contracts/invariants.json) の各バインディングには、対象を命題に含む定理と必須実装テストが必要です。Lean モデル内の定義の対応率も別に計測し、未読込の仕様モジュール、未登録の定義・定理、未許可の公理、オラクル差分、Rust テスト未実行、pgTAP の失敗・スキップを拒否します。新しいポリシーは証明を追加する前でも対象台帳に登録します。
 
@@ -376,7 +376,7 @@ cargo +nightly-2026-12-19 install cargo-fuzz --locked --version 0.13.2
 bash scripts/gates/collect-wasm-boundary.sh "$(git rev-parse HEAD)"
 ```
 
-収集先は `target/wasm-boundary-evidence/` 配下の実行ごとに異なるディレクトリです。`manifest.txt`、未加工の `fuzz.log` と G6 の `fuzz` 用 `fuzz.json`、ファザー終了後に採取した `hook-timing.json` を保存します。検証に失敗した実行も残し、終了コードを非ゼロにします。
+収集先は `target/wasm-boundary-evidence/` 配下の実行ごとに異なるディレクトリです。`manifest.txt`、未加工の `fuzz.log` と G6 の `fuzz` 用 `fuzz.json`、ファザー終了後に採取した `hook-timing.json` を保存します。収集器は診断用の `CUSTOM_LIBFUZZER_PATH` と `CUSTOM_LIBFUZZER_STD_CXX` を使わず、ロック済みの同梱ドライバーと 2,048 MiB の RSS 上限を使用します。検証に失敗した実行も残し、終了コードを非ゼロにします。
 
 GitHub Actions では `gh workflow run wasm-boundary-linux.yml --ref main -f platform=linux`、または `-f platform=macos` で同じ収集器を実行します。macOS のホステッドレーンは `macos-15`（Arm64）です。証跡は `wasm-boundary-<platform>-<commit SHA>` に保存します。合成コンポーネントに限った検証であり、単独で G6 の合格を示すものではありません。
 

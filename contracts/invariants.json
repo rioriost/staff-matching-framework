@@ -485,7 +485,7 @@
       "sub_theorems": [],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "The read-only hosted preflight requires an active strict rule with no bypass actors, successful proof steps on the unchanged main candidate, and a successful GitHub Actions check run bound to the quality workflow's suite. Lean tests the decision against simulated GitHub responses, not GitHub's enforcement.",
+      "description": "The read-only hosted check requires an active strict rule with no bypass actors, successful proof steps on the unchanged main candidate, and a successful GitHub Actions check run bound to the quality workflow's suite. It rechecks the same ruleset and branch after verifying the workflow. Lean tests the decision against simulated GitHub responses, not GitHub's enforcement or atomicity.",
       "ci_gates": ["G0", "G0-hosted-lean", "G6"]
     },
     {

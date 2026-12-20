@@ -66,6 +66,7 @@ release=1.100.1
 nightly='nightly-2026-12-19'
 fuzz_version=0.13.2
 iterations=1000000
+rss_limit_mb=2048
 export RUSTUP_AUTO_INSTALL=0
 rustc="$(type -P rustc)" || preflight_fail 'Cannot resolve the rustc executable.'
 release_cargo="$(cargo +"$release" --version)" || preflight_fail "Rustup Cargo $release is required."
@@ -106,12 +107,17 @@ printf '%s\n' \
   "commit=$commit" "os=$os" "uname=$kernel" "rust_host=$host" "node=$node_version" \
   "release_toolchain=$release" "release_cargo=$release_cargo" "release_rustc=$release_rustc" \
   "fuzz_toolchain=$nightly" "fuzz_cargo=$nightly_cargo" "fuzz_rustc=$nightly_rustc" "cargo_fuzz=$fuzz_tool" \
+  "fuzz_driver=Cargo.lock-bundled-libfuzzer" "fuzz_rss_limit_mb=$rss_limit_mb" \
   "fuzz_iterations=$iterations" "fuzz_sanitizer=address" "ASAN_OPTIONS=detect_leaks=1" "LSAN_OPTIONS=" \
   > "$manifest"
 
 export CARGO_TERM_COLOR=never RUSTC="$rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
 # cargo-fuzz appends inherited RUSTFLAGS after its instrumentation flags.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
+if [[ ${CUSTOM_LIBFUZZER_PATH+x} || ${CUSTOM_LIBFUZZER_STD_CXX+x} ]]; then
+  printf '[NOTICE] Ignoring custom libFuzzer linkage; qualification uses the bundled driver.\n' >&2
+fi
+unset CUSTOM_LIBFUZZER_PATH CUSTOM_LIBFUZZER_STD_CXX
 fuzz_dir=crates/wasm-plugin-host/fuzz
 fuzz_target_dir=target/wasm-boundary-fuzz
 fuzz_executable="$fuzz_target_dir/$host/release/host_boundary"
@@ -137,7 +143,7 @@ elif [[ "$build_exit" == 0 ]]; then
   # cargo-fuzz run collapses failures to its own status; execute the native binary to retain the sanitizer's exit.
   ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS='' \
     "$fuzz_executable" \
-    -seed=1 "-runs=$iterations" -max_len=512 -timeout=10 -detect_leaks=1 \
+    -seed=1 "-runs=$iterations" -max_len=512 -timeout=10 -detect_leaks=1 "-rss_limit_mb=$rss_limit_mb" \
     "-artifact_prefix=$evidence/.artifacts/" "$evidence/.corpus" \
     > "$evidence/fuzz.log" 2>&1 || fuzz_exit=$?
 fi
