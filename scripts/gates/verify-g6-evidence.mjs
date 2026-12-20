@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
+import { readBounded, readRegular } from "./read-regular-file.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
@@ -108,37 +109,6 @@ export function verifyG6Evidence(payload, signature, policy, { commit, proofPass
   const checks = verifyReports(payload, signature, policy, { commit, sourceDigests, now });
   requireCheck(releaseAdmitted({ ...checks, proof_passed: proofPassed }),
     "G6 requires the full Lean proof and implementation gate on the candidate");
-}
-
-function readRegular(file, maximum, label, consume) {
-  let fd;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    requireCheck(stat.isFile() && stat.size > 0 && stat.size <= maximum, `${label}: expected a bounded regular file`);
-    const buffer = Buffer.allocUnsafe(Math.min(stat.size, 64 * 1024));
-    let remaining = stat.size;
-    while (remaining > 0) {
-      const read = readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
-      requireCheck(read > 0, `${label}: file changed while it was read`);
-      consume(buffer.subarray(0, read));
-      remaining -= read;
-    }
-    const settled = fstatSync(fd);
-    requireCheck(settled.size === stat.size && settled.mtimeMs === stat.mtimeMs && settled.ctimeMs === stat.ctimeMs,
-      `${label}: file changed while it was read`);
-  } catch (error) {
-    if (error.code) throw new Error(`${label}: ${error.code}`);
-    throw error;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-function readBounded(file, maximum, label) {
-  const chunks = [];
-  readRegular(file, maximum, label, (bytes) => chunks.push(Buffer.from(bytes)));
-  return Buffer.concat(chunks);
 }
 
 function sourceDigest(dir, name) {

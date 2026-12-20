@@ -359,7 +359,8 @@
       ],
       "proof_suites": ["recovery-reconciliation"],
       "requires_postgres": true,
-      "description": "A complete tenant- and recovery-bound comparison of restored signed contract documents produces quarantine for missing, unverifiable, or mismatched fingerprints. Only matching evidence can replay a recorded run. The PostgreSQL suite compares admission and classification against Lean and exercises transactional quarantine and replay. Live collection, authenticity of trusted inventories, and a four-system restore are not certified.",
+      "requires_source_check": "recovery-inventory",
+      "description": "A complete tenant- and recovery-bound comparison of restored signed contract documents produces quarantine for missing, unverifiable, or mismatched fingerprints. Only matching evidence can replay a recorded run. The offline inventory collector checks file and scope observations against Lean; PostgreSQL also checks the restored placement, classifies discrepancies, and exercises transactional quarantine and replay. Live collection, authenticity of trusted inventories, and a four-system restore are not certified.",
       "db_target": "db/migrations/035_reconcile_recovered_contract_documents.sql",
       "sql_tests": ["db/tests/pgtap/joint/recovery_reconciliation.sql"],
       "ci_gates": ["G0", "G1"]
@@ -944,6 +945,7 @@
     },
     "recovery-reconciliation": {
       "oracle": ["--recovery-reconciliation"],
+      "source_check": "recovery-inventory",
       "postgres": {"file": "db/tests/pgtap/joint/recovery_reconciliation.sql", "variable": "recovery_reconciliation_file", "assertions": 23}
     },
     "release-admission": {

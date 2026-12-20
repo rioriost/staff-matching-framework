@@ -385,6 +385,12 @@ CREATE TABLE contract_finance.ap_payroll_obligations (
         </p>
         <p><strong>署名済み契約文書の復元照合:</strong> 復元先への業務書き込みを止めた状態で、信頼された運用者が Control Plane のテナントと配置世代を確認し、同じ復元作業に対応する Blob と OneLake の完全なインベントリを取得します。片方の取得に失敗した場合、空のインベントリで代用してはいけません。アプリケーションのロールでは実行しません。</p>
         <p>契約に保存する <code>signed_document_sha256</code> は、署名済み文書のバイト列の SHA-256（32 バイト）です。参照には資格情報を含まない不変の URI を使用します。インベントリには <code>tenant_id</code>、<code>recovery_id</code>、<code>placement_generation</code>、<code>complete: true</code> と <code>documents</code> を含めます。各要素は <code>contract_id</code> と <code>fingerprint</code> のみです。<code>fingerprint</code> は <code>SHA256(SHA256(UTF-8 の署名済み文書参照 URI) || SHA256(文書のバイト列))</code> の小文字16進表記で、内部の2つのダイジェストは生の32バイトです。URI、文書本体、資格情報はインベントリや隔離記録に含めません。</p>
+        <p><strong>取得済みスナップショットからのインベントリ作成:</strong> Blob と OneLake を別々の非公開ディレクトリへ独立に取得し、取得漏れがないと確認してから、それぞれに <code>manifest.json</code> を置きます。入力は UTF-8 のコンパクト JSON（末尾改行1つは可）です。<code>source</code> は <code>blob</code> または <code>onelake</code>、<code>tenant_id</code> と <code>recovery_id</code> は UUID、<code>placement_generation</code> は正の安全な整数、<code>complete</code> は <code>true</code>、<code>documents</code> は <code>{"contract_id":"…","uri":"…","file":"…"}</code> の配列です。<code>uri</code> は契約に保存する元の HTTPS 参照を両ソースでそのまま使い、資格情報を付けません。クエリは単一の Azure <code>versionid</code> または <code>snapshot</code> のみ許可します。<code>file</code> は各マニフェストのディレクトリ内にある文書の相対パスです。</p>
+        <pre><code>umask 077
+node scripts/gates/collect-recovery-inventory.mjs \
+  "$TENANT_ID" "$RECOVERY_ID" "$PLACEMENT_GENERATION" \
+  "$BLOB_SNAPSHOT/manifest.json" "$ONELAKE_SNAPSHOT/manifest.json" &gt; recovery-inventories.json</code></pre>
+        <p>成功した場合だけ、出力の <code>blob</code> と <code>onelake</code> を照合関数の2つの JSON 引数に渡します。収集器は読み取り専用で、欠損ファイル、スコープ不一致、ソースの取り違え、重複などを検出すると両方の出力を中止します。文書がない場合も、ソースが完全と確認できた場合だけ空の配列を記録します。作業ディレクトリは採取中に変更せず、マニフェスト（最大16 MiB）や文書（各最大1 GiB）をリポジトリや実行ログに含めません。収集器はクラウドへ接続せず、スナップショットが完全・真正であることや実システムの復旧を保証しません。</p>
         <p>信頼された DB 運用者が復元先の <code>contract_finance.reconcile_recovered_contract_documents(tenant_id, recovery_id, placement_generation, blob_inventory, onelake_inventory)</code> を <code>READ COMMITTED</code> で実行します。署名済み文書を参照する旧契約にダイジェストがない場合も、整合済みとはみなさず隔離します。戻り値はその復元作業の保留件数です。同じ照合結果を再送しても隔離行を重複作成せず、インベントリが変わった場合は新しい <code>recovery_id</code> が必要です。この処理は契約データの修復、復元先の開放、外部インベントリの真正性や RPO/RTO を保証するものではありません。</p>
       </section>
 

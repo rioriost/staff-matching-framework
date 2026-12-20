@@ -309,7 +309,7 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 **PostgreSQL 17 の論理レプリケーション（隔離環境で検証）:** `033` は、新規計画に対して対象テナントだけを配信する publication を作成します。手順と前提は[品質ゲートの Stamp 移送手順](./docs/implementation-plan/03-phases-and-quality-gates.html#stamp-copy)を参照してください。移行元と移行先の両方が閉じる区間は残ります。本番の HorizonDB、DB 外の Blob・鍵・キュー、物理分離、レプリカ昇格・PITR は別に検証が必要です。
 
-**PITR 後の契約照合:** 復元済み DB の署名済み契約文書を、同じテナント・復元作業・配置世代にひも付く Blob と OneLake のインベントリと照合し、不整合を隔離します。[入力形式と運用上の前提](./docs/architecture/06-data-models-and-master-data.html#pitr-and-operations)を参照してください。実環境でのインベントリ取得・復元演習や RPO/RTO の測定は、この DB 処理とは別に必要です。
+**PITR 後の契約照合:** 復元済み DB の署名済み契約文書を、同じテナント・復元作業・配置世代にひも付く Blob と OneLake のインベントリと照合し、不整合を隔離します。取得済みの完全なスナップショットから照合用 JSON を作るには、[オフライン収集器とマニフェスト形式](./docs/architecture/06-data-models-and-master-data.html#pitr-and-operations)を参照してください。実環境での取得・復元演習や RPO/RTO の測定は別に必要です。
 
 `011` では、契約日数と開始日・終了日を両端込みで数えた日数の双方が31日以上でない限り、職業マスタの例外指定か、スタッフの例外要件を確認した記録が必要です。日付が逆転しているなど無効な契約期間は例外があっても除外します。既存のスタッフ例外フラグだけでは許可しません。承認済みの根拠を確認して `day_dispatch_exception_eligible` と `day_dispatch_exception_verified` を両方 `true` として登録します。DB はその根拠自体を検証しません。確認用カラムがない旧スキーマでは、本番 BFF の readiness・求人とスタッフの参照・割当は `503` を返します。
 

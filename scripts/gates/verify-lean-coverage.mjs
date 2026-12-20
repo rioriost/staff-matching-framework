@@ -20,6 +20,11 @@ const sourceChecks = new Map([
     usesOracle: true,
     evidence: /^\[OK\] Analytics cohort source conformance: [1-9]\d* Lean oracle cases against model\.bim\.$/m,
   }],
+  ["recovery-inventory", {
+    args: ["scripts/gates/collect-recovery-inventory.test.mjs", "--lean-oracle"],
+    usesOracle: true,
+    evidence: /^\[OK\] Recovery inventory: [1-9]\d* Lean collection cases\.$/m,
+  }],
   ["release-admission", {
     args: ["scripts/gates/verify-g6-oracle.mjs"],
     selfTests: ["--test", "scripts/gates/verify-g6-evidence.test.mjs", "scripts/gates/g6-evidence-metrics.test.mjs",
