@@ -332,11 +332,11 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 
 最終リリース判定は、候補コミットをクリーンに checkout した隔離環境で実行します。`STAFFMATCH_G6_TRUST_POLICY` には、リリース管理者が checkout の外に配置した信頼ポリシーを指定します。署名者の公開鍵・対象リポジトリ・環境・成果物の SHA-256 を、証跡の提出者ではなく管理側で固定します。[証跡の形式と署名前の確認事項](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-evidence)を参照してください。
 
-署名前は `node scripts/gates/prepare-g6-evidence.mjs OBSERVATIONS_JSON SOURCES_DIR` で、実測値と元ファイルから署名対象の JSON を生成します。同じ信頼ポリシーを指定し、標準出力を checkout 外の新しいファイルに保存します。候補・環境・成果物の不一致、閾値未達、原本不足のいずれかがあれば出力しません。これは署名、証跡の出所確認、Lean 検証、リリース判定の代わりではありません。
+署名前は `node scripts/gates/prepare-g6-evidence.mjs OBSERVATIONS_JSON SOURCES_DIR ARTIFACT_FILE` で、実測値と元ファイルから署名対象の JSON を生成します。`ARTIFACT_FILE` は配布する実ファイル、またはダイジェストで配布する OCI イメージの未加工マニフェストです。両コマンドは実バイト列の SHA-256 を信頼ポリシーと署名対象に照合します。準備時は同じ信頼ポリシーを指定し、標準出力を checkout 外の新しいファイルに保存します。これは署名、証跡の出所確認、Lean 検証、リリース判定の代わりではありません。
 
 ```bash
 STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
-  ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence
+  ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence /managed/release/candidate.tar
 ```
 
 このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名付き報告書はスキーマ 4 を使用します。Linux・macOS それぞれについて、同じ候補 SHA の `hook_timing` JSON と、未加工のファジングログ・終了コードを提出します。ファジングは100万回以上の完了記録が集計と一致し、終了コードが0で、終了時も含めて異常報告がないことが必要です。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。証跡の出所、抑制なしでのサニタイザー実行、集計と原本の対応は署名者が確認します。通常の CI や合成テストを本番証跡の代わりにはできません。

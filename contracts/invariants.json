@@ -374,7 +374,7 @@
       "sub_theorems": ["ReleaseAdmission.rejects_iff_any_missing", "ReleaseAdmission.window_passes_iff"],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean proves the exact conjunction of candidate identity, signature, coverage, freshness and all report outcomes. The G6 implementation checks this policy against the oracle and tests real signature and subject binding with synthetic evidence.",
+      "description": "Lean proves the exact conjunction of signed subject identity, a verified release artifact digest, signature, coverage, freshness and all report outcomes. The G6 implementation checks this policy against the oracle and rejects substituted or missing artifact bytes even when the report signature is valid.",
       "ci_gates": ["G0", "G6"]
     },
     {

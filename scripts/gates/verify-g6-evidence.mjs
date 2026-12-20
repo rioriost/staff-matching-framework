@@ -10,11 +10,12 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
+const maxG6ArtifactBytes = 4 * 1024 ** 3;
 const requiredReports = ["coverage", "load", "stamp", "pitr", "horizondb", "prerequisites"];
 const observationKeys = [
   "repository", "commit", "artifact_sha256", "environment", "observed_from", "observed_until", "source_runs", "metrics",
 ];
-const admissionChecks = ["signature_valid", "subject_matches", "fresh", "proof_passed", ...requiredReports];
+const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed", ...requiredReports];
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digestPattern = /^(?!0+$)[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -73,12 +74,11 @@ export function drillInWindow({ start_ms, incident_ms, resumed_ms, end_ms }) {
   return start_ms <= incident_ms && incident_ms <= resumed_ms && resumed_ms <= end_ms;
 }
 
-function verifyObservations(evidence, policy, { commit, sourceDigests, now }) {
+function verifyObservations(evidence, policy, { commit, readArtifactDigest, sourceDigests, now }) {
   requireCheck(typeof commit === "string" && commitPattern.test(commit), "Invalid candidate commit");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
     evidence.environment === policy.environment && evidence.artifact_sha256 === policy.artifact_sha256;
   requireCheck(subject_matches, "G6 evidence does not match the candidate commit, repository, artifact, or environment");
-
   const start = parseTime(evidence.observed_from);
   const end = parseTime(evidence.observed_until);
   const fresh = windowAllowed({ start_ms: start, end_ms: end, now_ms: now });
@@ -90,11 +90,13 @@ function verifyObservations(evidence, policy, { commit, sourceDigests, now }) {
   const { incident_ms, resumed_ms } = evidence.metrics.pitr;
   requireCheck(drillInWindow({ start_ms: start, incident_ms, resumed_ms, end_ms: end }),
     "G6 PITR incident and resumption must be in the signed observation window");
+  const artifact_matches = readArtifactDigest() === policy.artifact_sha256;
+  requireCheck(artifact_matches, "G6 release artifact bytes do not match the trusted SHA-256");
   for (const name of requiredReports) {
     requireCheck(evidence.metrics[name].source_sha256 === sourceDigests(name),
       `G6 ${name} raw evidence digest does not match the signed report`);
   }
-  return { subject_matches, fresh, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
+  return { subject_matches, artifact_matches, fresh, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
 }
 
 function verifyReports(payload, signature, policy, context) {
@@ -109,15 +111,15 @@ function verifyReports(payload, signature, policy, context) {
   return { ...verifyObservations(evidence, policy, context), signature_valid };
 }
 
-export function verifyG6Evidence(payload, signature, policy, { commit, proofPassed, sourceDigests, now = Date.now() }) {
-  const checks = verifyReports(payload, signature, policy, { commit, sourceDigests, now });
+export function verifyG6Evidence(payload, signature, policy, { proofPassed, now = Date.now(), ...context }) {
+  const checks = verifyReports(payload, signature, policy, { ...context, now });
   requireCheck(releaseAdmitted({ ...checks, proof_passed: proofPassed }),
     "G6 requires the full Lean proof and implementation gate on the candidate");
 }
 
-function sourceDigest(dir, name) {
+function digestFile(path, maximum, label) {
   const hash = createHash("sha256");
-  readRegular(join(dir, `${name}.evidence`), 1024 ** 3, `G6 ${name} raw evidence`, (bytes) => hash.update(bytes));
+  readRegular(path, maximum, label, (bytes) => hash.update(bytes));
   return hash.digest("hex");
 }
 
@@ -132,7 +134,7 @@ function cleanCheckout() {
     !git(["ls-files", "-v"]).split("\n").some((entry) => /^[Sa-z] /.test(entry));
 }
 
-function readContext(policyPath, sourcesDir) {
+function readContext(policyPath, sourcesDir, artifactPath) {
   const commit = git(["rev-parse", "--verify", "HEAD"]);
   requireCheck(cleanCheckout(), "G6 requires a clean candidate checkout without hidden tracked changes");
   const policyRelative = relative(realpathSync(root), realpathSync(policyPath));
@@ -141,14 +143,17 @@ function readContext(policyPath, sourcesDir) {
   const policy = parseJson(readBounded(policyPath, 16_384, "G6 trust policy"), "G6 trust policy");
   const digests = new Map();
   const sourceDigests = (name) => {
-    if (!digests.has(name)) digests.set(name, sourceDigest(sourcesDir, name));
+    if (!digests.has(name)) {
+      digests.set(name, digestFile(join(sourcesDir, `${name}.evidence`), 1024 ** 3, `G6 ${name} raw evidence`));
+    }
     return digests.get(name);
   };
-  return { commit, policy, sourceDigests };
+  const readArtifactDigest = () => digestFile(artifactPath, maxG6ArtifactBytes, "G6 release artifact");
+  return { policy, commit, readArtifactDigest, sourceDigests };
 }
 
-export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir) {
-  const { commit, policy, sourceDigests } = readContext(policyPath, sourcesDir);
+export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir, artifactPath) {
+  const { policy, ...context } = readContext(policyPath, sourcesDir, artifactPath);
   trustKey(policy);
   const input = readBounded(observationsPath, maxG6ReportBytes, "G6 observations");
   const bytes = input.at(-1) === 0x0a ? input.subarray(0, -1) : input;
@@ -161,13 +166,13 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
     const section = observations.metrics[name];
     requireCheck(section && typeof section === "object" && !Array.isArray(section) &&
       !Object.hasOwn(section, "source_sha256"), `G6 observations: ${name} must be an object without a supplied source digest`);
-    return [name, { ...section, source_sha256: sourceDigests(name) }];
+    return [name, { ...section, source_sha256: context.sourceDigests(name) }];
   }));
   const evidence = { schema_version: 4, purpose, ...observations, metrics };
-  verifyObservations(evidence, policy, { commit, sourceDigests, now: Date.now() });
+  verifyObservations(evidence, policy, { ...context, now: Date.now() });
   const payload = Buffer.from(JSON.stringify(evidence));
   requireCheck(payload.length <= maxG6ReportBytes, "G6 prepared report exceeds the verifier size limit");
-  requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === commit,
+  requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === context.commit,
     "G6 candidate checkout changed during report preparation");
   return payload;
 }
@@ -177,24 +182,24 @@ function runProof(command, args) {
   requireCheck(result.status === 0, "G6 candidate proof and implementation checks did not pass");
 }
 
-function main([reportPath, signaturePath, sourcesDir, ...extra]) {
+function main([reportPath, signaturePath, sourcesDir, artifactPath, ...extra]) {
   const policyPath = process.env.STAFFMATCH_G6_TRUST_POLICY;
-  requireCheck(extra.length === 0, "Usage: verify-gate.sh G6 [REPORT SIGNATURE SOURCES_DIR]");
-  if (!reportPath || !signaturePath || !sourcesDir || !policyPath) {
-    console.error("[NOT VERIFIED] G6 requires separate evidence: supply a signed report, source files and STAFFMATCH_G6_TRUST_POLICY.");
+  requireCheck(extra.length === 0, "Usage: verify-gate.sh G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]");
+  if (!reportPath || !signaturePath || !sourcesDir || !artifactPath || !policyPath) {
+    console.error("[NOT VERIFIED] G6 requires separate evidence: supply a signed report, source files, the release artifact and STAFFMATCH_G6_TRUST_POLICY.");
     process.exitCode = 1;
     return;
   }
-  const { commit, policy, sourceDigests } = readContext(policyPath, sourcesDir);
+  const { policy, ...context } = readContext(policyPath, sourcesDir, artifactPath);
   const payload = readBounded(reportPath, maxG6ReportBytes, "G6 report");
   const signature = readBounded(signaturePath, 64, "G6 signature");
-  verifyReports(payload, signature, policy, { commit, sourceDigests, now: Date.now() });
+  verifyReports(payload, signature, policy, { ...context, now: Date.now() });
   runProof("bash", ["scripts/gates/verify-gate.sh", "G0-proof-coverage"]);
   runProof(process.execPath, ["scripts/gates/verify-lean-coverage.mjs", "scope", "--require-full"]);
-  requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === commit,
+  verifyG6Evidence(payload, signature, policy, { ...context, proofPassed: true });
+  requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === context.commit,
     "G6 candidate checkout changed during proof verification");
-  verifyG6Evidence(payload, signature, policy, { commit, proofPassed: true, sourceDigests });
-  console.log(`[PASS] G6: qualified candidate ${commit} passed the full Lean gate and signed release evidence checks.`);
+  console.log(`[PASS] G6: qualified candidate ${context.commit} passed the full Lean gate and signed release evidence checks (artifact sha256:${policy.artifact_sha256}).`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

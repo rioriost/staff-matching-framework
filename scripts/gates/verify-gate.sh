@@ -243,7 +243,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR]|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]|production-smoke|all}"
     exit 1
     ;;
 esac

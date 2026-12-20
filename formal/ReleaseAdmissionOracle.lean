@@ -9,17 +9,19 @@ open Lean StaffMatchingSpec.ReleaseAdmission
 
 private def admissionCases : List Json :=
   let pass : Evidence := {
-    signature_valid := true, subject_matches := true, fresh := true, proof_passed := true,
+    signature_valid := true, subject_matches := true, artifact_matches := true, fresh := true, proof_passed := true,
     coverage := true, load := true, stamp := true, pitr := true, horizondb := true,
     prerequisites := true
   }
   let cases := [
     pass, { pass with signature_valid := false }, { pass with subject_matches := false },
+    { pass with artifact_matches := false },
     { pass with fresh := false }, { pass with proof_passed := false },
     { pass with coverage := false }, { pass with load := false }, { pass with stamp := false },
     { pass with pitr := false }, { pass with horizondb := false }, { pass with prerequisites := false }]
   cases.map fun e => Json.mkObj [
     ("signature_valid", toJson e.signature_valid), ("subject_matches", toJson e.subject_matches),
+    ("artifact_matches", toJson e.artifact_matches),
     ("fresh", toJson e.fresh), ("proof_passed", toJson e.proof_passed),
     ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
     ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),

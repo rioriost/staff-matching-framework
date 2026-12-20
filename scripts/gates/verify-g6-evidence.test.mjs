@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,12 +10,14 @@ import { verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
 const now = Date.parse("2026-01-08T00:00:00Z");
+const artifact = Buffer.from("synthetic release artifact\0\n");
+const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const policy = {
   schema_version: 1,
   repository: "example/framework",
   environment: "qualification",
-  artifact_sha256: "2".repeat(64),
+  artifact_sha256: artifactDigest(artifact),
   public_key_pem: publicKey.export({ type: "spki", format: "pem" }),
 };
 
@@ -33,7 +35,8 @@ function fixture() {
 }
 
 const options = (report, overrides) => ({
-  commit, proofPassed: true, now, sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
+  commit, readArtifactDigest: () => policy.artifact_sha256, proofPassed: true, now,
+  sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
 const verifySigned = (report, overrides) => {
@@ -46,6 +49,7 @@ test("accepts a complete synthetic signed report only after proof and raw source
   assert.doesNotThrow(() => verifySigned(report));
   assert.throws(() => verifySigned(report, { proofPassed: false }), /full Lean proof/);
   assert.throws(() => verifySigned(report, { proofPassed: "true" }), /full Lean proof/);
+  assert.throws(() => verifySigned(report, { readArtifactDigest: () => "a".repeat(64) }), /release artifact bytes/);
   assert.throws(() => verifySigned(report, { sourceDigests: () => "a".repeat(64) }), /raw evidence digest/);
 });
 
@@ -119,17 +123,28 @@ test("the shell gate does not certify G6 when evidence is missing", () => {
   assert.doesNotMatch(result.stdout, /\[PASS\] G6/);
 });
 
-function signingFixture(t) {
+function signingFixture(t, { replaceArtifactDuringProof = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "staffmatch-g6-prepare-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const cwd = join(base, "candidate");
   const sources = join(base, "sources");
   const policyPath = join(base, "trust.json");
   const input = join(base, "observations.json");
+  const artifactPath = join(base, "release.bin");
   mkdirSync(join(cwd, "scripts"), { recursive: true });
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
+  if (replaceArtifactDuringProof) {
+    const shellGate = join(cwd, "scripts/gates/verify-gate.sh");
+    writeFileSync(shellGate, 'if [[ "$1" == G0-proof-coverage ]]; then exit 0; fi\n' + readFileSync(shellGate, "utf8"));
+    writeFileSync(join(cwd, "scripts/gates/verify-lean-coverage.mjs"), `
+import { writeFileSync } from "node:fs";
+if (process.argv.slice(2).join(" ") !== "scope --require-full") process.exit(1);
+writeFileSync(${JSON.stringify(artifactPath)}, "changed during proof verification");
+`);
+  }
   writeFileSync(policyPath, encode(policy));
+  writeFileSync(artifactPath, artifact);
   const git = (...args) => {
     const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null",
       "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", timeout: 10_000 });
@@ -156,18 +171,27 @@ function signingFixture(t) {
     delete section.source_sha256;
     writeFileSync(rawPath(name), Buffer.from(`synthetic ${name}\0\n`));
   }
-  const prepare = (draft = observations, trust = policyPath) => {
-    writeFileSync(input, Buffer.isBuffer(draft) ? draft : `${JSON.stringify(draft)}\n`);
-    const result = spawnSync(process.execPath, ["scripts/gates/prepare-g6-evidence.mjs", input, sources],
-      { cwd, env: { ...process.env, STAFFMATCH_G6_TRUST_POLICY: trust }, timeout: 10_000 });
+  const run = (command, args, trust = policyPath) => {
+    const result = spawnSync(command, args, { cwd, env: { ...process.env, STAFFMATCH_G6_TRUST_POLICY: trust }, timeout: 10_000 });
     assert.ifError(result.error);
     return { ...result, stderr: result.stderr.toString() };
   };
-  const context = {
-    commit: revision, proofPassed: true, now: current,
-    sourceDigests: (name) => createHash("sha256").update(readFileSync(rawPath(name))).digest("hex"),
+  const prepare = (draft = observations, trust = policyPath) => {
+    writeFileSync(input, Buffer.isBuffer(draft) ? draft : `${JSON.stringify(draft)}\n`);
+    return run(process.execPath, ["scripts/gates/prepare-g6-evidence.mjs", input, sources, artifactPath], trust);
   };
-  return { cwd, observations, prepare, context, rawPath };
+  const context = {
+    commit: revision, readArtifactDigest: () => artifactDigest(readFileSync(artifactPath)), proofPassed: true, now: current,
+    sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
+  };
+  const final = (bytes, ...args) => {
+    const reportPath = join(base, "report.json");
+    const sigPath = join(base, "report.sig");
+    writeFileSync(reportPath, bytes);
+    writeFileSync(sigPath, sign(null, bytes, privateKey));
+    return run("bash", ["scripts/gates/verify-gate.sh", "G6", reportPath, sigPath, sources, ...args]);
+  };
+  return { cwd, observations, prepare, context, rawPath, final, artifactPath };
 }
 
 test("prepares exact signable bytes with hashes of all six original files without granting admission", (t) => {
@@ -220,4 +244,38 @@ test("preparation still requires the unmodified candidate and external trust pol
   assert.equal(dirty.status, 1);
   assert.equal(dirty.stdout.length, 0);
   assert.match(dirty.stderr, /clean candidate checkout/);
+});
+
+test("requires the exact shipped artifact even when the report and signature are valid", (t) => {
+  const { prepare, final, artifactPath } = signingFixture(t);
+  const { status, stdout: payload, stderr } = prepare();
+  assert.equal(status, 0, stderr);
+  const missing = final(payload);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /\[NOT VERIFIED\].*release artifact/);
+  const notFound = final(payload, `${artifactPath}.missing`);
+  assert.equal(notFound.status, 1);
+  assert.match(notFound.stderr, /G6 release artifact: ENOENT/);
+  const alias = `${artifactPath}.link`;
+  symlinkSync(artifactPath, alias);
+  const symlink = final(payload, alias);
+  assert.equal(symlink.status, 1);
+  assert.match(symlink.stderr, /G6 release artifact: ELOOP/);
+
+  writeFileSync(artifactPath, Buffer.from("another release artifact\0\n"));
+  for (const result of [prepare(), final(payload, artifactPath)]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, /release artifact bytes do not match the trusted SHA-256/);
+  }
+});
+
+test("checks the artifact again after the proof and coverage commands", (t) => {
+  const { prepare, final, artifactPath } = signingFixture(t, { replaceArtifactDuringProof: true });
+  const { status, stdout: payload, stderr } = prepare();
+  assert.equal(status, 0, stderr);
+  const result = final(payload, artifactPath);
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6/);
+  assert.match(result.stderr, /release artifact bytes do not match the trusted SHA-256/);
 });
