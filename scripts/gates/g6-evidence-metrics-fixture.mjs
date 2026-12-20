@@ -29,6 +29,30 @@ export function syntheticHorizonDbSource({ resources, network }) {
   };
 }
 
+export function syntheticOneLakeScan(commit, partitions = 3) {
+  const schema = {
+    tableId: "00000000-0000-0000-0000-000000000001", deltaVersion: 1,
+    schemaSha256: "a".repeat(64), partitionSha256: null, rows: 0,
+  };
+  const units = [schema, ...Array.from({ length: partitions }, (_, i) => ({
+    ...schema, partitionSha256: createHash("sha256").update(`synthetic-partition-${i}`).digest("hex"), rows: i + 1,
+  }))];
+  const scope = {
+    schemaVersion: 1, candidateRevision: commit,
+    workspaceId: "00000000-0000-0000-0000-000000000002", lakehouseId: "00000000-0000-0000-0000-000000000003",
+  };
+  const inventory = Buffer.from(JSON.stringify({ ...scope, units }));
+  const scan = Buffer.from(JSON.stringify({
+    ...scope, inventorySha256: createHash("sha256").update(inventory).digest("hex"),
+    units: units.map((unit) => ({
+      ...unit, complete: true, findings: unit.partitionSha256 === null
+        ? { vaultDerivedColumns: 0, prohibitedColumns: 0 }
+        : { names: 0, phoneNumbers: 0, emailAddresses: 0, streetAddresses: 0 },
+    })),
+  }));
+  return { inventory, scan };
+}
+
 function wasmObservation(commit, os) {
   const workloads = Object.fromEntries(["score", "compliance", "fuel_trap", "compliance_fuel_trap"].map((name) => [name, {
     max_ns: 5_000_000,
@@ -174,6 +198,8 @@ export function validMetrics(commit) {
         partitions_total: 3,
         partitions_scanned: 3,
         pii_findings: 0,
+        scan_sha256: Object.fromEntries(Object.entries(syntheticOneLakeScan(commit)).map(
+          ([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")])),
         small_cohort_checks: complete(),
         isolation_checks: complete(),
         live_causal_checks: complete(),

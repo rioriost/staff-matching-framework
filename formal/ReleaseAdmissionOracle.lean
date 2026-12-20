@@ -13,7 +13,7 @@ private def evidenceObservations : List Evidence :=
     coverage := true, load := true, load_source_matches := true, load_evaluations_match := true,
     stamp := true, pitr := true, horizondb := true,
     horizondb_source_matches := true,
-    prerequisites := true
+    prerequisites := true, fabric_scan_matches := true
   }
   [
     pass, { pass with signature_valid := false }, { pass with subject_matches := false },
@@ -22,7 +22,7 @@ private def evidenceObservations : List Evidence :=
     { pass with coverage := false }, { pass with load := false }, { pass with load_source_matches := false },
     { pass with load_evaluations_match := false }, { pass with stamp := false },
     { pass with pitr := false }, { pass with horizondb := false }, { pass with horizondb_source_matches := false },
-    { pass with prerequisites := false }]
+    { pass with prerequisites := false }, { pass with fabric_scan_matches := false }]
 
 private def evidenceFields (e : Evidence) : List (String × Json) :=
   [
@@ -32,7 +32,7 @@ private def evidenceFields (e : Evidence) : List (String × Json) :=
     ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
     ("load_source_matches", toJson e.load_source_matches), ("load_evaluations_match", toJson e.load_evaluations_match),
     ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),
-    ("horizondb_source_matches", toJson e.horizondb_source_matches)]
+    ("horizondb_source_matches", toJson e.horizondb_source_matches), ("fabric_scan_matches", toJson e.fabric_scan_matches)]
 
 private def admissionCases : List Json :=
   evidenceObservations.map fun e => Json.mkObj (evidenceFields e ++ [("allowed", toJson (admits e))])
@@ -480,6 +480,17 @@ private def fabricCases : List Json :=
     ("isolation_checks", countsJson o.isolation_checks), ("live_causal_checks", countsJson o.live_causal_checks),
     ("allowed", toJson (fabricPasses o))]
 
+private def fabricScanCases : List Json :=
+  let commit := String.mk (List.replicate 40 'a')
+  let otherCommit := String.mk (List.replicate 40 'b')
+  let cases : List (String × Nat × Nat × Nat) :=
+    [(commit, 3, 3, 3), (otherCommit, 3, 3, 3), (commit, 0, 0, 0), (commit, 2, 2, 3),
+      (commit, 3, 2, 3), (commit, 2, 3, 3)]
+  cases.map fun (scanCommit, total, scanned, observed) => Json.mkObj [
+    ("commit", toJson commit), ("scan_commit", toJson scanCommit), ("partitions_total", toJson total),
+    ("partitions_scanned", toJson scanned), ("observed_partitions", toJson observed),
+    ("allowed", toJson (fabricScanMatches commit scanCommit total scanned observed))]
+
 def json : Json :=
   Json.mkObj [("admission", toJson admissionCases), ("load", toJson loadCases),
     ("load_source", toJson loadSourceCases),
@@ -490,7 +501,7 @@ def json : Json :=
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
     ("horizondb_runtime_probe", toJson horizonDbRuntimeProbeCases),
     ("wasm", toJson wasmCases), ("wasm_fuzz", toJson wasmFuzzCases), ("wasm_timing", toJson wasmTimingCases),
-    ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
+    ("fabric", toJson fabricCases), ("fabric_scan", toJson fabricScanCases), ("pitr_window", toJson drillCases),
     ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json),
     ("hosted_lean", toJson hostedLeanCases), ("release", toJson releaseCases)]
 

@@ -7,7 +7,7 @@ import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metr
 import { syntheticLoadCsv, syntheticLoadWorkerLog, syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
-import { drillInWindow, evidenceAdmitted, loadEvaluationScopeMatches, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
+import { drillInWindow, evidenceAdmitted, fabricScanMatches, loadEvaluationScopeMatches, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
 import { verifyFreshLoadEvaluations } from "./verify-g6-evaluations.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 import { encodeLoadSource, verifyLoadSource } from "./verify-load-source.mjs";
@@ -41,6 +41,7 @@ function validates(edit) {
 check("admission", evidenceAdmitted);
 check("release", releaseAdmitted);
 check("load_evaluation_scope", loadEvaluationScopeMatches);
+check("fabric_scan", fabricScanMatches);
 check("hosted_lean", (observations) => {
   try {
     verifyHostedLean(hostedRepository, hostedCommit, hostedLeanFixture(observations).api);

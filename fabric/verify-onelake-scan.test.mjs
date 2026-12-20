@@ -44,7 +44,8 @@ if (process.argv.includes("--lean-oracle")) {
   test("checks schema and partition observations independently and accepts a reordered scan", () => {
     const { inventory, scan } = fixture();
     scan.units.reverse();
-    assert.deepEqual(verifyOneLakeScan(inventory, bytes(scan)), { schemas: 1, partitions: 1 });
+    assert.deepEqual(verifyOneLakeScan(inventory, bytes(scan)),
+      { candidateRevision: exampleScope.candidateRevision, schemas: 1, partitions: 1 });
   });
 
   test("rejects inventory byte changes and scan metadata from another lakehouse or revision", () => {
@@ -55,6 +56,12 @@ if (process.argv.includes("--lean-oracle")) {
       assert.throws(() => verifyOneLakeScan(inventory, bytes({ ...scan, [field]: scan[field].replace(/.$/, "0") })),
         /scope differ/);
     }
+  });
+
+  test("rejects duplicate JSON fields even when the scan would otherwise match", () => {
+    const { inventory, scan } = fixture();
+    const ambiguous = JSON.stringify(scan).replace('"complete":true', '"complete":false,"complete":true');
+    assert.throws(() => verifyOneLakeScan(inventory, Buffer.from(ambiguous)), /duplicate keys/);
   });
 
   test("rejects missing detection categories and malformed or nonzero counters without exposing values", () => {

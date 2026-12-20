@@ -17,6 +17,7 @@ structure Evidence where
   horizondb : Bool
   horizondb_source_matches : Bool
   prerequisites : Bool
+  fabric_scan_matches : Bool
 
 /-- The verifier supplies observations: a valid signature, an exact signed subject,
     a matching artifact digest, a fresh signed window, required proof and implementation
@@ -24,14 +25,15 @@ structure Evidence where
 def admits (e : Evidence) : Bool :=
   e.signature_valid && e.subject_matches && e.artifact_matches && e.fresh && e.proof_passed &&
     e.coverage && e.load && e.load_source_matches && e.load_evaluations_match && e.stamp && e.pitr && e.horizondb &&
-    e.horizondb_source_matches && e.prerequisites
+    e.horizondb_source_matches && e.prerequisites && e.fabric_scan_matches
 
 theorem admission_iff (e : Evidence) :
     admits e = true ↔
       e.signature_valid = true ∧ e.subject_matches = true ∧ e.artifact_matches = true ∧ e.fresh = true ∧
       e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.load_source_matches = true ∧
       e.load_evaluations_match = true ∧ e.stamp = true ∧
-      e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true := by
+      e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true ∧
+      e.fabric_scan_matches = true := by
   simp [admits, Bool.and_eq_true, and_assoc]
 
 theorem rejects_iff_any_missing (e : Evidence) :
@@ -39,7 +41,8 @@ theorem rejects_iff_any_missing (e : Evidence) :
       e.signature_valid = false ∨ e.subject_matches = false ∨ e.artifact_matches = false ∨ e.fresh = false ∨
       e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.load_source_matches = false ∨
       e.load_evaluations_match = false ∨ e.stamp = false ∨
-      e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
+      e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false ∨
+      e.fabric_scan_matches = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
 def releasePasses (e : Evidence) (hostedLeanPassed : Bool) : Bool :=
@@ -515,5 +518,13 @@ theorem fabric_passes_iff (o : FabricObservation) :
       0 < o.isolation_checks.total ∧ o.isolation_checks.passed = o.isolation_checks.total ∧
       0 < o.live_causal_checks.total ∧ o.live_causal_checks.passed = o.live_causal_checks.total := by
   simp [fabricPasses]
+
+def fabricScanMatches (commit scanCommit : String) (total scanned observed : Nat) : Bool :=
+  decide (commit = scanCommit ∧ 0 < observed ∧ total = observed ∧ scanned = observed)
+
+theorem fabric_scan_matches_iff (commit scanCommit : String) (total scanned observed : Nat) :
+    fabricScanMatches commit scanCommit total scanned observed = true ↔
+      commit = scanCommit ∧ 0 < observed ∧ total = observed ∧ scanned = observed := by
+  simp [fabricScanMatches]
 
 end StaffMatchingSpec.ReleaseAdmission

@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 229,
+  "theorems_count": 230,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -613,6 +613,18 @@
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
       "description": "Before and after observations of the same isolated load fixture must cover 500 distinct scoped owners of unchanged snapshots. For each, a new stored ACCEPT/VERIFIED_REQUIREMENTS verdict within the database observation interval must match the exact snapshot and receipt microseconds. G6 requires the signed originals, and bounds both observations and the verified operator count to the signed claims. Collector authenticity, clock accuracy, and absence of other writers remain external.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-48",
+      "name": "signed_fabric_prerequisite_binds_onelake_scan_to_release_candidate",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.fabric_scan_matches_iff",
+      "lean_definitions": ["ReleaseAdmission.fabricScanMatches"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission", "onelake-scan-evidence"],
+      "requires_source_check": "release-admission",
+      "description": "G6 requires a verified OneLake inventory and scan matching their signed digests. The scan must name the exact candidate and its positive partition count must equal both signed counts. The report still needs independent live provenance and separate suppression, isolation and causal evidence.",
       "ci_gates": ["G0", "G6"]
     },
     {

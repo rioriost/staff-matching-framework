@@ -3,6 +3,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { maxOneLakeScanBytes, verifyOneLakeScan } from "../../fabric/verify-onelake-scan.mjs";
 import { maxActorFixtureBytes } from "./audit-g6-load.mjs";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { readBounded, readRegular } from "./read-regular-file.mjs";
@@ -13,7 +14,7 @@ import { maxLoadSourceBytes, verifyLoadSource } from "./verify-load-source.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
-export const schemaVersion = 9;
+export const schemaVersion = 10;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
@@ -22,7 +23,7 @@ const observationKeys = [
   "repository", "commit", "artifact_sha256", "environment", "observed_from", "observed_until", "source_runs", "metrics",
 ];
 const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed",
-  "horizondb_source_matches", "load_source_matches", "load_evaluations_match", ...requiredReports];
+  "horizondb_source_matches", "load_source_matches", "load_evaluations_match", "fabric_scan_matches", ...requiredReports];
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digestPattern = /^(?!0+$)[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -90,12 +91,21 @@ export function loadEvaluationScopeMatches({ start_ms, end_ms, before_us, after_
     start_ms * 1000 <= before_us && before_us < after_us && after_us <= end_ms * 1000;
 }
 
+export function fabricScanMatches({ commit, scan_commit, partitions_total, partitions_scanned, observed_partitions }) {
+  return commit === scan_commit && observed_partitions > 0 &&
+    partitions_total === observed_partitions && partitions_scanned === observed_partitions;
+}
+
 function evaluationDigests(evaluations) {
   return Object.fromEntries(["actors", "before", "after"].map((name) => [name, sha256(evaluations[name])]));
 }
 
+function fabricScanDigests({ inventory, scan }) {
+  return { inventory: sha256(inventory), scan: sha256(scan) };
+}
+
 function verifyObservations(evidence, policy, {
-  commit, readArtifactDigest, readHorizonDbSource, readLoadSource, readLoadEvaluations, sourceDigests, now,
+  commit, readArtifactDigest, readHorizonDbSource, readLoadSource, readLoadEvaluations, readFabricScan, sourceDigests, now,
 }) {
   requireCheck(typeof commit === "string" && commitPattern.test(commit), "Invalid candidate commit");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
@@ -134,8 +144,18 @@ function verifyObservations(evidence, policy, {
   const load_evaluations_match = loadEvaluationScopeMatches({ ...verdicts, start_ms: start, end_ms: end,
     concurrent_operators: load.concurrent_operators });
   requireCheck(load_evaluations_match, "G6 load evaluation observations must match the signed operator count and observation window");
+  const rawFabric = readFabricScan();
+  const fabric = evidence.metrics.prerequisites.fabric;
+  for (const [name, digest] of Object.entries(fabricScanDigests(rawFabric))) {
+    requireCheck(digest === fabric.scan_sha256[name], `G6 Fabric ${name} raw evidence digest does not match the signed report`);
+  }
+  const measured = verifyOneLakeScan(rawFabric.inventory, rawFabric.scan);
+  const fabric_scan_matches = fabricScanMatches({
+    ...fabric, commit, scan_commit: measured.candidateRevision, observed_partitions: measured.partitions,
+  });
+  requireCheck(fabric_scan_matches, "G6 Fabric scan must match the signed candidate and partition counts");
   return { subject_matches, artifact_matches, fresh, horizondb_source_matches: true, load_source_matches: true, load_evaluations_match,
-    ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
+    fabric_scan_matches, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
 }
 
 function verifyReports(payload, signature, policy, context) {
@@ -190,7 +210,7 @@ function readContext(policyPath, artifactPath) {
 }
 
 function sourceReaders(sourcesDir) {
-  let horizonDbSource, loadSource, loadEvaluations;
+  let horizonDbSource, loadSource, loadEvaluations, fabricScan;
   const readHorizonDbSource = () => horizonDbSource ??= readBounded(join(sourcesDir, "horizondb.evidence"),
     maxHorizonDbSourceBytes, "G6 horizondb raw evidence");
   const readLoadSource = () => loadSource ??= readBounded(join(sourcesDir, "load.evidence"), maxLoadSourceBytes, "G6 load raw evidence");
@@ -199,6 +219,10 @@ function sourceReaders(sourcesDir) {
     before: readBounded(join(sourcesDir, "load.before.json"), maxEvaluationObservationBytes, "G6 load evaluation before raw evidence"),
     after: readBounded(join(sourcesDir, "load.after.json"), maxEvaluationObservationBytes, "G6 load evaluation after raw evidence"),
   };
+  const readFabricScan = () => fabricScan ??= {
+    inventory: readBounded(join(sourcesDir, "fabric.inventory.json"), maxOneLakeScanBytes, "G6 Fabric inventory raw evidence"),
+    scan: readBounded(join(sourcesDir, "fabric.scan.json"), maxOneLakeScanBytes, "G6 Fabric scan raw evidence"),
+  };
   const digests = new Map();
   const sourceDigests = (name) => {
     if (!digests.has(name)) {
@@ -206,7 +230,7 @@ function sourceReaders(sourcesDir) {
     }
     return digests.get(name);
   };
-  return { readHorizonDbSource, readLoadSource, readLoadEvaluations, sourceDigests };
+  return { readHorizonDbSource, readLoadSource, readLoadEvaluations, readFabricScan, sourceDigests };
 }
 
 export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir, artifactPath) {
@@ -230,6 +254,12 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
       requireCheck(!Object.hasOwn(section, "evaluation_sha256"),
         "G6 observations: load must not supply evaluation_sha256");
       return [name, { ...section, source_sha256, evaluation_sha256: evaluationDigests(sources.readLoadEvaluations()) }];
+    }
+    if (name === "prerequisites") {
+      const { fabric } = section;
+      requireCheck(fabric && typeof fabric === "object" && !Array.isArray(fabric) && !Object.hasOwn(fabric, "scan_sha256"),
+        "G6 observations: prerequisites.fabric must be an object without supplied scan_sha256");
+      return [name, { ...section, source_sha256, fabric: { ...fabric, scan_sha256: fabricScanDigests(sources.readFabricScan()) } }];
     }
     return [name, { ...section, source_sha256 }];
   }));

@@ -144,3 +144,15 @@ test("Wasm and Fabric prerequisites cannot pass with incomplete observations", (
   rejects((m) => { m.prerequisites.fabric.live_causal_checks = { total: 0, passed: 0 }; }, /live_causal_checks\.total/);
   rejects((m) => { m.prerequisites.fabric.isolation_checks.passed = 0; }, /isolation_checks\.passed/);
 });
+
+test("signed Fabric metrics require exact lowercase digests for both scan originals", () => {
+  const path = /prerequisites\.fabric\.scan_sha256/;
+  rejects((m) => { delete m.prerequisites.fabric.scan_sha256; }, path);
+  rejects((m) => { m.prerequisites.fabric.scan_sha256.extra = "a".repeat(64); }, path);
+  for (const name of ["inventory", "scan"]) {
+    const diagnostic = new RegExp(`${path.source}\\.${name}`);
+    rejects((m) => { delete m.prerequisites.fabric.scan_sha256[name]; }, diagnostic);
+    rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "A".repeat(64); }, diagnostic);
+    rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "a".repeat(63); }, diagnostic);
+  }
+});

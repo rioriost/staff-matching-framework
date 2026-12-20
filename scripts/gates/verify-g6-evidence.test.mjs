@@ -2,21 +2,22 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
-import { syntheticHorizonDbSource, syntheticQualifiedLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { syntheticHorizonDbSource, syntheticOneLakeScan, syntheticQualifiedLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
-import { schemaVersion, verifyG6Evidence } from "./verify-g6-evidence.mjs";
+import { evidenceAdmitted, releaseAdmitted, schemaVersion, verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
 const now = Date.parse("2026-01-08T00:00:00Z");
 const loadEvidence = syntheticQualifiedLoadEvidence("synthetic/load", Date.parse("2026-01-07T00:10:00Z"), commit);
+const fabricScan = syntheticOneLakeScan(commit);
 const artifact = Buffer.from("synthetic release artifact\0\n");
 const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const evaluationDigests = (evaluations) =>
-  Object.fromEntries(Object.entries(evaluations).map(([name, bytes]) => [name, artifactDigest(bytes)]));
+const rawDigests = (originals) =>
+  Object.fromEntries(Object.entries(originals).map(([name, bytes]) => [name, artifactDigest(bytes)]));
 const evaluationFiles = { actors: "load.actors.csv", before: "load.before.json", after: "load.after.json" };
+const fabricFiles = { inventory: "fabric.inventory.json", scan: "fabric.scan.json" };
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const policy = {
   schema_version: 1,
@@ -29,7 +30,7 @@ const policy = {
 function fixture() {
   const metrics = validMetrics(commit);
   Object.assign(metrics.load, structuredClone(loadEvidence.metrics), {
-    source_sha256: artifactDigest(loadEvidence.bytes), evaluation_sha256: evaluationDigests(loadEvidence.evaluations),
+    source_sha256: artifactDigest(loadEvidence.bytes), evaluation_sha256: rawDigests(loadEvidence.evaluations),
   });
   metrics.horizondb.source_sha256 = artifactDigest(encode(syntheticHorizonDbSource(metrics.horizondb)));
   const incident = Date.parse("2026-01-07T00:00:00Z");
@@ -48,6 +49,7 @@ const options = (report, overrides) => ({
   readHorizonDbSource: () => encode(syntheticHorizonDbSource(report.metrics.horizondb)),
   readLoadSource: () => loadEvidence.bytes,
   readLoadEvaluations: () => loadEvidence.evaluations,
+  readFabricScan: () => fabricScan,
   sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
@@ -58,7 +60,12 @@ const verifySigned = (report, overrides) => {
 
 test("accepts a complete synthetic signed report only after proof and raw source binding", () => {
   const report = fixture();
-  assert.doesNotThrow(() => verifySigned(report));
+  const { fabric_scan_matches, ...checks } = verifySigned(report);
+  assert.equal(fabric_scan_matches, true);
+  for (const fabricChecks of [{}, { fabric_scan_matches: false }, { fabric_scan_matches: "true" }]) {
+    assert.equal(evidenceAdmitted({ ...checks, ...fabricChecks }), false);
+    assert.equal(releaseAdmitted({ ...checks, ...fabricChecks, hosted_lean_passed: true }), false);
+  }
   assert.throws(() => verifySigned(report, { proofPassed: false }), /full Lean proof/);
   assert.throws(() => verifySigned(report, { proofPassed: "true" }), /full Lean proof/);
   assert.throws(() => verifySigned(report, { readArtifactDigest: () => "a".repeat(64) }), /release artifact bytes/);
@@ -94,7 +101,7 @@ test("bounds both database observations by the signed window at microsecond prec
     ]) {
       evaluations[name] = encode({ ...JSON.parse(evaluations[name]), observed_us: Date.parse(time) * 1_000 + offset });
     }
-    report.metrics.load.evaluation_sha256 = evaluationDigests(evaluations);
+    report.metrics.load.evaluation_sha256 = rawDigests(evaluations);
     return verifySigned(report, { readLoadEvaluations: () => evaluations });
   };
   assert.doesNotThrow(() => verifyWithDbTimes(0, 0));
@@ -134,6 +141,9 @@ test("binds the signature to exact candidate identity, purpose and source runs",
   const v8 = { ...fixture(), schema_version: 8 };
   delete v8.metrics.load.evaluation_sha256;
   assert.throws(() => verifySigned(v8), /version or purpose/);
+  const v9 = { ...fixture(), schema_version: 9 };
+  delete v9.metrics.prerequisites.fabric.scan_sha256;
+  assert.throws(() => verifySigned(v9), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
@@ -188,7 +198,7 @@ test("the shell gate does not certify G6 when evidence is missing", () => {
 });
 
 function signingFixture(t, { replaceDuringProof, proofPasses, hostedOptions } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "staffmatch-g6-prepare-"));
+  const base = resolve(mkdtempSync("staffmatch-g6-prepare-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const cwd = join(base, "candidate");
   const bin = join(base, "bin");
@@ -198,15 +208,21 @@ function signingFixture(t, { replaceDuringProof, proofPasses, hostedOptions } = 
   const artifactPath = join(base, "release.bin");
   const rawPath = (name) => join(sources, `${name}.evidence`);
   const evaluationPath = (name) => join(sources, evaluationFiles[name]);
+  const fabricPath = (name) => join(sources, fabricFiles[name]);
   mkdirSync(join(cwd, "scripts"), { recursive: true });
+  mkdirSync(join(cwd, "fabric"));
   mkdirSync(bin);
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
+  cpSync(new URL("../../fabric/verify-onelake-scan.mjs", import.meta.url), join(cwd, "fabric", "verify-onelake-scan.mjs"));
   if (replaceDuringProof || proofPasses !== undefined) {
     const evaluationChanged = Object.hasOwn(evaluationFiles, replaceDuringProof);
+    const fabricChanged = Object.hasOwn(fabricFiles, replaceDuringProof);
     const replacedPath = evaluationChanged ? evaluationPath(replaceDuringProof) :
-      replaceDuringProof === "artifact" ? artifactPath : replaceDuringProof && rawPath(replaceDuringProof);
-    const change = evaluationChanged ? 'appendFileSync(path, "\\n")' : 'writeFileSync(path, "changed during proof verification")';
+      fabricChanged ? fabricPath(replaceDuringProof) :
+        replaceDuringProof === "artifact" ? artifactPath : replaceDuringProof && rawPath(replaceDuringProof);
+    const change = evaluationChanged || fabricChanged ?
+      'appendFileSync(path, "\\n")' : 'writeFileSync(path, "changed during proof verification")';
     const shellGate = join(cwd, "scripts/gates/verify-gate.sh");
     writeFileSync(shellGate, 'if [[ "$1" == G0-proof-coverage ]]; then exit 0; fi\n' + readFileSync(shellGate, "utf8"));
     writeFileSync(join(cwd, "scripts/gates/verify-lean-coverage.mjs"), `
@@ -253,8 +269,12 @@ console.log(JSON.stringify(routes[endpoint]));
   const load = syntheticQualifiedLoadEvidence(observations.source_runs.load, current - 50_000, revision);
   Object.assign(observations.metrics.load, load.metrics);
   delete observations.metrics.load.evaluation_sha256;
+  delete observations.metrics.prerequisites.fabric.scan_sha256;
   for (const [name, bytes] of Object.entries(load.evaluations)) {
     writeFileSync(evaluationPath(name), bytes, { mode: 0o600 });
+  }
+  for (const [name, bytes] of Object.entries(syntheticOneLakeScan(revision))) {
+    writeFileSync(fabricPath(name), bytes, { mode: 0o600 });
   }
   for (const [name, section] of Object.entries(observations.metrics)) {
     delete section.source_sha256;
@@ -280,6 +300,8 @@ console.log(JSON.stringify(routes[endpoint]));
     readLoadSource: () => readFileSync(rawPath("load")),
     readLoadEvaluations: () =>
       Object.fromEntries(Object.keys(evaluationFiles).map((name) => [name, readFileSync(evaluationPath(name))])),
+    readFabricScan: () =>
+      Object.fromEntries(Object.keys(fabricFiles).map((name) => [name, readFileSync(fabricPath(name))])),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
   const gate = (name, bytes, ...args) => {
@@ -289,7 +311,7 @@ console.log(JSON.stringify(routes[endpoint]));
     writeFileSync(sigPath, sign(null, bytes, privateKey));
     return run("bash", ["scripts/gates/verify-gate.sh", name, reportPath, sigPath, sources, ...args]);
   };
-  return { cwd, observations, prepare, context, rawPath, evaluationPath, artifactPath,
+  return { cwd, observations, prepare, context, rawPath, evaluationPath, fabricPath, artifactPath,
     final: (...args) => gate("G6", ...args), offline: (...args) => gate("G6-evidence", ...args) };
 }
 
@@ -327,7 +349,7 @@ test("a successful hosted check cannot substitute for mandatory local proof cove
   assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6:/);
 });
 
-test("prepares signable hashes for all six sources and three evaluation originals without granting admission", (t) => {
+test("prepares signable hashes for the sources, evaluation originals, and Fabric scans without granting admission", (t) => {
   const { prepare, context, rawPath } = signingFixture(t);
   const result = prepare();
   assert.equal(result.status, 0, result.stderr);
@@ -336,8 +358,9 @@ test("prepares signable hashes for all six sources and three evaluation original
   const bytes = result.stdout;
   const report = JSON.parse(bytes);
   assert.deepEqual(bytes, encode(report));
-  assert.equal(report.schema_version, 9);
-  assert.deepEqual(report.metrics.load.evaluation_sha256, evaluationDigests(context.readLoadEvaluations()));
+  assert.equal(report.schema_version, 10);
+  assert.deepEqual(report.metrics.load.evaluation_sha256, rawDigests(context.readLoadEvaluations()));
+  assert.deepEqual(report.metrics.prerequisites.fabric.scan_sha256, rawDigests(context.readFabricScan()));
   const signature = sign(null, bytes, privateKey);
   assert.doesNotThrow(() => verifyG6Evidence(bytes, signature, policy, context));
   assert.throws(() => verifyG6Evidence(bytes, Buffer.alloc(64), policy, context), /signature/);
@@ -347,7 +370,7 @@ test("prepares signable hashes for all six sources and three evaluation original
 });
 
 test("does not prepare payloads for stale or failing observations, ambiguous claims, or missing originals", (t) => {
-  const { observations, prepare, rawPath } = signingFixture(t);
+  const { observations, prepare, rawPath, context } = signingFixture(t);
   const bad = (draft, diagnostic) => {
     const result = prepare(draft);
     assert.equal(result.status, 1);
@@ -364,6 +387,9 @@ test("does not prepare payloads for stale or failing observations, ambiguous cla
   const suppliedEvaluations = structuredClone(observations);
   suppliedEvaluations.metrics.load.evaluation_sha256 = validMetrics(commit).load.evaluation_sha256;
   bad(suppliedEvaluations, /must not supply evaluation_sha256/);
+  const suppliedFabricScan = structuredClone(observations);
+  suppliedFabricScan.metrics.prerequisites.fabric.scan_sha256 = rawDigests(context.readFabricScan());
+  bad(suppliedFabricScan, /prerequisites\.fabric.*supplied scan_sha256/);
   const failed = structuredClone(observations);
   failed.metrics.prerequisites.wasm.macos.fuzz.exit_code = 1;
   bad(failed, /wasm\.macos\.fuzz/);
@@ -471,6 +497,55 @@ test("requires the evaluation originals for both preparation and signed admissio
     assert.equal(result.status, 1);
     assert.equal(result.stdout.length, 0);
     assert.match(result.stderr, /load evaluation actors raw evidence: ENOENT/);
+  }
+});
+
+test("rejects a byte change in either signed Fabric original, including during proof", (t) => {
+  const { prepare, final, artifactPath, fabricPath, context } = signingFixture(t, { replaceDuringProof: "scan" });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  for (const [name, original] of Object.entries(context.readFabricScan())) {
+    writeFileSync(fabricPath(name), Buffer.concat([original, Buffer.from("\n")]));
+    const result = final(prepared.stdout, artifactPath);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, new RegExp(`G6 Fabric ${name} raw evidence digest does not match`));
+    writeFileSync(fabricPath(name), original);
+  }
+  const afterProof = final(prepared.stdout, artifactPath);
+  assert.equal(afterProof.status, 1);
+  assert.doesNotMatch(afterProof.stdout.toString(), /\[PASS\] G6/);
+  assert.match(afterProof.stderr, /G6 Fabric scan raw evidence digest does not match/);
+});
+
+test("preparation and a valid signature reject a consistent Fabric scan for the wrong candidate or partition count", (t) => {
+  const { prepare, final, artifactPath, fabricPath, context } = signingFixture(t, { proofPasses: true });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  for (const [description, originals] of [
+    ["candidate", syntheticOneLakeScan("2".repeat(40))],
+    ["partition count", syntheticOneLakeScan(context.commit, 2)],
+  ]) {
+    for (const [name, bytes] of Object.entries(originals)) writeFileSync(fabricPath(name), bytes);
+    const report = JSON.parse(prepared.stdout);
+    report.metrics.prerequisites.fabric.scan_sha256 = rawDigests(originals);
+    for (const result of [prepare(), final(encode(report), artifactPath)]) {
+      assert.equal(result.status, 1, description);
+      assert.equal(result.stdout.length, 0, description);
+      assert.match(result.stderr, /G6 Fabric scan must match the signed candidate and partition counts/, description);
+    }
+  }
+});
+
+test("requires both Fabric originals when preparing a signable report", (t) => {
+  const { prepare, fabricPath, context } = signingFixture(t);
+  for (const [name, original] of Object.entries(context.readFabricScan())) {
+    unlinkSync(fabricPath(name));
+    const result = prepare();
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.match(result.stderr, new RegExp(`G6 Fabric ${name} raw evidence: ENOENT`));
+    writeFileSync(fabricPath(name), original);
   }
 });
 
