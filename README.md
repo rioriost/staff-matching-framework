@@ -287,6 +287,8 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番の `GET /api/v1/jobs/{job_id}/candidates` は担当支店の募集中求人を対象に、割当と同じ SQL の適格性判定とスコアを使います。Operator と BranchManager に限り、適格者の総数とマスク済み候補をスコア降順・同点ならスタッフ ID 昇順で返します。`limit` は既定 500、1～1,000 件に制限し、適格者が 25,000 人を超える場合は採点せず `422 CANDIDATE_SEARCH_LIMIT_EXCEEDED` を返します。禁止条件に該当する募集中求人は空の候補を返します。この API は不適格理由の列挙、推薦、個人別学習、ピン指定を提供しません。
 
+移行 039 は、稼働可能なスタッフをテナントと支店で絞る部分索引を追加します。適格性判定・RLS・レスポンスは変わりません。索引の作成中はスタッフテーブルへの書き込みが待機するため、既存環境ではメンテナンス時間に適用してください。
+
 `036` は候補ペアの採点根拠を保存する内部関数 `matching_core.capture_candidate_score_snapshot` を追加します。信頼された書き込み主体が `REPEATABLE READ` で `app.current_tenant_id` をセットし、テナント、再試行用 UUID、求人、スタッフ、担当者、現在の配置世代、Stamp ID を指定します。現在の所属・適格性を確認したうえで、ソースのリビジョン、`dispatch-rrf-graph-v1` の観測値・スコアを保存します。同じ担当者・ペアの再試行は既存行を保持し、キーの別用途への再利用は拒否します。同時挿入で `40001` が返った場合はトランザクション全体を最初から再試行します。旧提案をこの時点のスコアで後付けせず、配置・推薦・PII 開示も作成しません。アプリの実行ロールにスナップショット作成権限は付与しません。
 
 `037` の本番 `POST /api/v1/matching/evaluation-snapshots/{snapshot_id}/verdict` は、内部作成済みのスナップショットに対して `verdict` と `reason_code` を1件記録します。現在も担当支店である署名付き本人だけが提出でき、同じ内容の再送は同じ受領記録を返します。内容が異なる再送は `409`、存在しないか範囲外のスナップショットは `404` です。利用にはデータベース管理者による [`production_evaluations.sql`](db/grants/production_evaluations.sql) の明示的な実行が必要です。通常の本番付与では無効で、テーブル直接操作も許可しません。自由記述、自動再採点、重み学習は未提供です。
