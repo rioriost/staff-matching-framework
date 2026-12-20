@@ -220,6 +220,7 @@ case "$GATE" in
   G0-2|g0-2) run_g0_publication_model ;;
   G0-3|g0-3) run_g0_oracle_scale ;;
   G0-proof-coverage|g0-proof-coverage) run_g0_proof_coverage ;;
+  G0-hosted-lean|g0-hosted-lean) node "$ROOT_DIR/scripts/gates/verify-hosted-lean.mjs" "${@:2}" ;;
   G1|g1) run_g1 ;;
   G2|g2) run_g2 ;;
   G3|g3) run_g3 ;;
@@ -243,7 +244,7 @@ case "$GATE" in
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G0-hosted-lean OWNER/REPO FULL_COMMIT_SHA|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]|production-smoke|all}"
     exit 1
     ;;
 esac

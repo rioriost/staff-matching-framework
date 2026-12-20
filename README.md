@@ -143,7 +143,13 @@ cd staff-matching-framework
 
 `Release gate: BFF container package` は同じリビジョンの `Dockerfile` を使って配布イメージを作り、外部ネットワークから隔離して起動します。Rust とベースイメージのダイジェストを固定し、ビルドには `Cargo.lock` を必須にします。非 root 実行、デフォルトの本番モード、認証なし・DB 未接続の拒否を配布イメージで確認するチェックです。本番の DB 接続や G6 の運用証跡とは別です。
 
-PR のマージでこの結果を強制するには、GitHub の `main` のルールで上記のチェックを必須に設定します。ワークフローだけではタグの作成やリリースの公開を制限しません。
+PR のマージで Lean の結果を強制するには、GitHub の `main` を対象とする有効なリポジトリルールセットに `Release gate: Lean proof and implementation coverage` を登録し、ソースを GitHub Actions に限定して、ブランチを最新に保つ厳格モードを有効にします。バイパスは設定しません。リリース前に、認証済みの `gh` で次を実行します。
+
+```bash
+./scripts/gates/verify-gate.sh G0-hosted-lean rioriost/staff-matching-framework "$(git rev-parse HEAD)"
+```
+
+この読み取り専用チェックは GitHub.com が対象です。適用中のルールと、同じ `main` の SHA に対する `quality.yml` の最新 push 実行で Lean の2ステップが実際に成功し、対応するチェックの発行元が GitHub Actions であることを確認します。GitHub がバイパス設定を返すにはルールセットへの書き込み権限が必要ですが、このコマンドは GET だけを実行します。組織ルールや従来のブランチ保護だけでは合格しません。これは G6 の代わりではなく、設定変更やタグ・公開の制限も行いません。
 
 [不変条件レジストリ](./contracts/invariants.json) の各バインディングには、対象を命題に含む定理と必須実装テストが必要です。Lean モデル内の定義の対応率も別に計測し、未読込の仕様モジュール、未登録の定義・定理、未許可の公理、オラクル差分、Rust テスト未実行、pgTAP の失敗・スキップを拒否します。新しいポリシーは証明を追加する前でも対象台帳に登録します。
 

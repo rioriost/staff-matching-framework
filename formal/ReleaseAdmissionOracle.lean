@@ -29,6 +29,20 @@ private def admissionCases : List Json :=
     ("horizondb_source_matches", toJson e.horizondb_source_matches),
     ("allowed", toJson (admits e))]
 
+private def hostedLeanCases : List Json :=
+  let pass : HostedLeanObservation := ⟨true, true, true, true, true, true, true, true, true, true⟩
+  let cases := [pass, { pass with main_matches := false }, { pass with active_strict_rule := false },
+    { pass with bypass_absent := false }, { pass with workflow_active := false }, { pass with exact_run_scope := false },
+    { pass with workflow_passed := false }, { pass with job_passed := false },
+    { pass with proof_steps_passed := false }, { pass with check_run_matches := false }, { pass with main_stable := false }]
+  cases.map fun o => Json.mkObj [
+    ("main_matches", toJson o.main_matches), ("active_strict_rule", toJson o.active_strict_rule),
+    ("bypass_absent", toJson o.bypass_absent), ("workflow_active", toJson o.workflow_active),
+    ("exact_run_scope", toJson o.exact_run_scope), ("workflow_passed", toJson o.workflow_passed),
+    ("job_passed", toJson o.job_passed), ("proof_steps_passed", toJson o.proof_steps_passed),
+    ("check_run_matches", toJson o.check_run_matches),
+    ("main_stable", toJson o.main_stable), ("allowed", toJson (hostedLeanPasses o))]
+
 private def loadCases : List Json :=
   let pass : LoadObservation := {
     search_p95_us := 100000, batch_max_us := 1500000, requests := 20000, errors := 1
@@ -273,7 +287,8 @@ def json : Json :=
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
     ("wasm", toJson wasmCases), ("wasm_fuzz", toJson wasmFuzzCases), ("wasm_timing", toJson wasmTimingCases),
     ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
-    ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json)]
+    ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json),
+    ("hosted_lean", toJson hostedLeanCases)]
 
 def main : IO Unit :=
   IO.println json.compress

@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 211,
+  "theorems_count": 212,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -475,6 +475,18 @@
       "requires_source_check": "release-admission",
       "description": "G2-3 and G3-2 require a successful baseline, consistent distinct outcomes on the candidate, and at least 90% of viable mutants caught, with timeouts counted as not caught. Each required G6 package exercises the raw report acceptance policy against the oracle.",
       "ci_gates": ["G0", "G2", "G3", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-37",
+      "name": "hosted_lean_gate_requires_enforcement_and_exact_main_success",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.hosted_lean_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.hostedLeanPasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The read-only hosted preflight requires an active strict rule with no bypass actors, successful proof steps on the unchanged main candidate, and a successful GitHub Actions check run bound to the quality workflow's suite. Lean tests the decision against simulated GitHub responses, not GitHub's enforcement.",
+      "ci_gates": ["G0", "G0-hosted-lean"]
     },
     {
       "id": "INV-AUDIT-21",

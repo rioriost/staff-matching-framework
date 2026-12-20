@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
 import { drillInWindow, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
+import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 
 const oracle = JSON.parse(readFileSync(0, "utf8"));
 const commit = "1".repeat(40);
@@ -32,6 +34,15 @@ function validates(edit) {
 }
 
 check("admission", releaseAdmitted);
+check("hosted_lean", (observations) => {
+  try {
+    verifyHostedLean(hostedRepository, hostedCommit, hostedLeanFixture(observations).api);
+    return true;
+  } catch (error) {
+    assert.match(error.message, /^(?:Candidate |No active strict |No enforcing Lean |Required workflow |GitHub returned |Latest candidate |Lean (?:job|check run) |GitHub example\/framework\/main changed)/);
+    return false;
+  }
+});
 check("window", windowAllowed);
 check("coverage", ({ metric, covered, total }) => validates((m) => {
   m.coverage[metric] = { covered, total };

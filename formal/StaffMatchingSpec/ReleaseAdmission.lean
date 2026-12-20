@@ -37,6 +37,30 @@ theorem rejects_iff_any_missing (e : Evidence) :
       e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
+structure HostedLeanObservation where
+  main_matches : Bool
+  active_strict_rule : Bool
+  bypass_absent : Bool
+  workflow_active : Bool
+  exact_run_scope : Bool
+  workflow_passed : Bool
+  job_passed : Bool
+  proof_steps_passed : Bool
+  check_run_matches : Bool
+  main_stable : Bool
+
+def hostedLeanPasses (o : HostedLeanObservation) : Bool :=
+  o.main_matches && o.active_strict_rule && o.bypass_absent && o.workflow_active &&
+    o.exact_run_scope && o.workflow_passed && o.job_passed && o.proof_steps_passed &&
+    o.check_run_matches && o.main_stable
+
+theorem hosted_lean_passes_iff (o : HostedLeanObservation) :
+    hostedLeanPasses o = true ↔
+      o.main_matches = true ∧ o.active_strict_rule = true ∧ o.bypass_absent = true ∧
+      o.workflow_active = true ∧ o.exact_run_scope = true ∧ o.workflow_passed = true ∧
+      o.job_passed = true ∧ o.proof_steps_passed = true ∧ o.check_run_matches = true ∧ o.main_stable = true := by
+  simp [hostedLeanPasses, Bool.and_eq_true, and_assoc]
+
 structure LoadObservation where
   search_p95_us : Nat
   batch_max_us : Nat
