@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -341,8 +341,13 @@ function verifySource(suites, dir) {
     if (!name) continue;
     const { args, evidence, selfTests, usesOracle } = sourceChecks.get(name);
     console.log(`[CHECK] Implementation source: ${name}`);
-    const input = usesOracle ? readFileSync(join(dir, `${suite}.json`), "utf8") : undefined;
-    const output = run(process.execPath, args, { input });
+    const input = usesOracle ? openSync(join(dir, `${suite}.json`), "r") : "ignore";
+    let output;
+    try {
+      output = run(process.execPath, args, { stdio: [input, "pipe", "pipe"] });
+    } finally {
+      if (typeof input === "number") closeSync(input);
+    }
     process.stdout.write(output);
     requireCheck(evidence.test(output), `${name}: missing successful implementation evidence`);
     if (selfTests) process.stdout.write(run(process.execPath, selfTests));
