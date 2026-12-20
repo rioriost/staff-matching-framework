@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commit, hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
-import { verifyHostedLean } from "./verify-hosted-lean.mjs";
+import { prepareHostedLeanRuleset, verifyHostedLean } from "./verify-hosted-lean.mjs";
 
 function rejects(change, message) {
   const { routes, api } = hostedLeanFixture();
@@ -56,4 +56,37 @@ test("rejects a same-name check run linked to another suite or another scope", (
     routes[`repos/${repository}/actions/runs/19/attempts/2/jobs?per_page=100`][0].jobs[0].check_run_url =
       "https://api.github.com/repos/example/other/check-runs/77";
   }, /no valid check-run reference/);
+});
+
+test("prepares a main-only, no-bypass ruleset recognized by the release verifier", () => {
+  const { routes, api } = hostedLeanFixture();
+  const base = `repos/${repository}`;
+  routes[base] = { full_name: repository, default_branch: "main", archived: false, disabled: false };
+  const reads = [];
+  const draft = prepareHostedLeanRuleset(repository, (endpoint) => {
+    reads.push(endpoint);
+    return api(endpoint);
+  });
+  assert.deepEqual(reads, [base, "apps/github-actions"]);
+  assert.deepEqual(draft.conditions.ref_name, { include: ["refs/heads/main"], exclude: [] });
+  routes[`${base}/rulesets/73?includes_parents=false`] = {
+    ...draft, id: 73, source_type: "Repository", source: repository,
+  };
+  routes[`${base}/rules/branches/main?per_page=100`] = [draft.rules.map((rule) => ({
+    ...rule, ruleset_source_type: "Repository", ruleset_source: repository, ruleset_id: 73,
+  }))];
+  assert.equal(verifyHostedLean(repository, commit, api).rulesetId, 73);
+});
+
+test("does not draft enforcement for a renamed repository, non-main default branch, or unknown Actions app", () => {
+  const { routes, api } = hostedLeanFixture();
+  const base = `repos/${repository}`;
+  const metadata = { full_name: repository, default_branch: "main", archived: false, disabled: false };
+  for (const changes of [{ full_name: "example/renamed" }, { default_branch: "trunk" }, { archived: true }]) {
+    routes[base] = { ...metadata, ...changes };
+    assert.throws(() => prepareHostedLeanRuleset(repository, api), /active repository with default branch main/);
+  }
+  routes[base] = metadata;
+  routes["apps/github-actions"] = { slug: "not-github-actions", id: 42 };
+  assert.throws(() => prepareHostedLeanRuleset(repository, api), /Cannot identify the GitHub Actions integration/);
 });

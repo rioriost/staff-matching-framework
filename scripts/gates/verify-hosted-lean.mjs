@@ -32,8 +32,19 @@ function sameRepo(actual, expected) {
   return typeof actual === "string" && actual.toLowerCase() === expected.toLowerCase();
 }
 
+function validRepo(repository) {
+  return typeof repository === "string" && /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repository) &&
+    !repository.endsWith("/.") && !repository.endsWith("/..");
+}
+
 function positiveId(value) {
   return Number.isSafeInteger(value) && value > 0;
+}
+
+function actionsAppId(api) {
+  const app = api("apps/github-actions");
+  check(app?.slug === "github-actions" && positiveId(app.id), "Cannot identify the GitHub Actions integration");
+  return app.id;
 }
 
 function collectPages(pages, key, label) {
@@ -53,12 +64,7 @@ function requiredLean(rule, appId) {
 function requireEnforcement(api, base, repository, expected) {
   const rules = collectPages(api(`${base}/rules/branches/${branchName}?per_page=100`, true), null, "branch rule");
   check(rules.length > 0, `GitHub ${repository}/${branchName} has no active branch rules`);
-  let appId = expected?.appId;
-  if (!expected) {
-    const app = api("apps/github-actions");
-    check(app?.slug === "github-actions" && positiveId(app.id), "Cannot identify the GitHub Actions integration");
-    appId = app.id;
-  }
+  const appId = expected?.appId ?? actionsAppId(api);
   const candidates = rules.filter((rule) => requiredLean(rule, appId) &&
     rule.ruleset_source_type === "Repository" && sameRepo(rule.ruleset_source, repository) &&
     positiveId(rule.ruleset_id) && (!expected || rule.ruleset_id === expected.rulesetId));
@@ -115,9 +121,8 @@ function requireWorkflowSuccess(api, base, repository, commit, appId) {
 }
 
 export function verifyHostedLean(repository, commit, api = readGitHub) {
-  check(typeof repository === "string" && /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repository) &&
-    !repository.endsWith("/.") && !repository.endsWith("/..") && typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit),
-  "Usage: verify-gate.sh G0-hosted-lean OWNER/REPO FULL_COMMIT_SHA");
+  check(validRepo(repository) && typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit),
+    "Usage: verify-gate.sh G0-hosted-lean OWNER/REPO FULL_COMMIT_SHA");
   const base = `repos/${repository}`;
   const readMain = () => api(`${base}/branches/${branchName}`);
   const main = readMain();
@@ -127,6 +132,28 @@ export function verifyHostedLean(repository, commit, api = readGitHub) {
   requireEnforcement(api, base, repository, enforcement);
   check(readMain()?.commit?.sha === commit, `GitHub ${repository}/${branchName} changed during verification`);
   return { rulesetId: enforcement.rulesetId, ...run };
+}
+
+export function prepareHostedLeanRuleset(repository, api = readGitHub) {
+  check(validRepo(repository), "Usage: prepare-hosted-lean-ruleset.mjs OWNER/REPO");
+  const metadata = api(`repos/${repository}`);
+  check(sameRepo(metadata?.full_name, repository) && metadata.default_branch === branchName &&
+    metadata.archived === false && metadata.disabled === false,
+  `GitHub ${repository} must be an active repository with default branch ${branchName}`);
+  return {
+    name: "StaffMatch Lean release gate",
+    target: "branch",
+    enforcement: "active",
+    bypass_actors: [],
+    conditions: { ref_name: { include: [`refs/heads/${branchName}`], exclude: [] } },
+    rules: [{
+      type: "required_status_checks",
+      parameters: {
+        strict_required_status_checks_policy: true,
+        required_status_checks: [{ context: leanCheck, integration_id: actionsAppId(api) }],
+      },
+    }],
+  };
 }
 
 if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
