@@ -164,6 +164,69 @@ theorem cohort_run_cases_complete_iff (observed : List String) :
   · rintro ⟨unique, exactCases⟩
     exact ⟨unique, fun id => (exactCases id).mp, fun id => (exactCases id).mpr⟩
 
+def causalEffectBp (n treated control : Nat) : Int :=
+  let rounded (difference : Nat) := Int.ofNat ((10000 * difference + n / 2) / n)
+  if control < treated then rounded (treated - control)
+  else if treated < control then -rounded (control - treated)
+  else 0
+
+theorem causal_effect_bp_swap (n treated control : Nat) :
+    causalEffectBp n treated control = -causalEffectBp n control treated := by
+  rcases Nat.lt_trichotomy treated control with h | h | h
+  · simp [causalEffectBp, h, Nat.not_lt.mpr (Nat.le_of_lt h)]
+  · subst control
+    simp [causalEffectBp]
+  · simp [causalEffectBp, h, Nat.not_lt.mpr (Nat.le_of_lt h)]
+
+def causalSignificance (n treated control : Nat) : Bool :=
+  let pooled := treated + control
+  let difference := (Int.ofNat treated - Int.ofNat control).natAbs
+  decide (0 < pooled ∧ pooled < 2 * n ∧
+    574 * pooled * (2 * n - pooled) ≤ 100 * difference ^ 2 * (2 * n))
+
+theorem causal_significance_iff (n treated control : Nat) :
+    causalSignificance n treated control = true ↔
+      0 < treated + control ∧ treated + control < 2 * n ∧
+      574 * (treated + control) * (2 * n - (treated + control)) ≤
+        100 * (Int.ofNat treated - Int.ofNat control).natAbs ^ 2 * (2 * n) := by
+  simp [causalSignificance]
+
+structure CausalEffect where
+  factor : String
+  effectBp : Int
+  significant : Bool
+  deriving DecidableEq
+
+def causalResultMatches (expected actual : List CausalEffect) (expectedTop actualTop : List String) : Bool :=
+  decide actual.Nodup && actual.all expected.contains && expected.all actual.contains &&
+    decide (expectedTop = actualTop)
+
+theorem causal_result_matches_iff (expected actual : List CausalEffect) (expectedTop actualTop : List String) :
+    causalResultMatches expected actual expectedTop actualTop = true ↔
+      actual.Nodup ∧ (∀ effect, effect ∈ actual ↔ effect ∈ expected) ∧ expectedTop = actualTop := by
+  simp only [causalResultMatches, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+    List.contains_iff_mem, and_assoc]
+  constructor
+  · rintro ⟨unique, sound, complete, order⟩
+    exact ⟨unique, fun effect => ⟨sound effect, complete effect⟩, order⟩
+  · rintro ⟨unique, exactEffects, order⟩
+    exact ⟨unique, fun effect => (exactEffects effect).mp, fun effect => (exactEffects effect).mpr, order⟩
+
+def causalRunCasesComplete (observed : List String) : Bool :=
+  let required := ["commute-dominates", "schedule-dominates", "no-effect"]
+  decide observed.Nodup && observed.all required.contains && required.all observed.contains
+
+theorem causal_run_cases_complete_iff (observed : List String) :
+    causalRunCasesComplete observed = true ↔ observed.Nodup ∧
+      (∀ id, id ∈ observed ↔ id ∈ (["commute-dominates", "schedule-dominates", "no-effect"] : List String)) := by
+  simp only [causalRunCasesComplete, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+    List.contains_iff_mem, and_assoc]
+  constructor
+  · rintro ⟨unique, sound, complete⟩
+    exact ⟨unique, fun id => ⟨sound id, complete id⟩⟩
+  · rintro ⟨unique, exactCases⟩
+    exact ⟨unique, fun id => (exactCases id).mp, fun id => (exactCases id).mpr⟩
+
 theorem retention_observed_iff (row : Placement) (value : Int) :
     observedValue .retention row = some value ↔
       row.retained = some value ∧ (value = 0 ∨ value = 1) := by

@@ -355,7 +355,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence /managed/release/candidate.tar
 ```
 
-このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 11 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 12 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
 
 負荷試験の標準 JMeter 計画は `node scripts/gates/build-g6-jmeter-plan.mjs azure OUTPUT_JMX` で生成します。500人の合成担当者を5台に分割し、評価は担当者ごとに1回、全体最適は担当者 `000` だけが30回実行します。同じ Azure 実行の全 CSV・ワーカーログを `prepare-load-source.mjs` でまとめます。G6 の署名対象には、負荷原本に加え、担当者 CSV と試験前後の PostgreSQL 観測原本の SHA-256 が必要です。G6 は30バッチが500人の共通稼働区間に収まり、500件の HTTP 受領票が新規書き込みと一致することを再検証します。設定と署名者の確認事項は[品質ゲートの負荷原本手順](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-load-source)を参照してください。
 
@@ -533,7 +533,13 @@ G6 ではこの2ファイルを `SOURCES_DIR/fabric.inventory.json` と `SOURCES
 
 `SOURCES_DIR/fabric.cohorts.json` はコンパクトな UTF-8 JSON（末尾改行1つは可、最大64 KiB）です。最上位に `schemaVersion: 1`、`candidateRevision`、G5-1 と同じ `workspaceId`・`lakehouseId`、`semanticModelId`・`dataAgentId`（小文字 UUID）、`cases` を指定します。各行を `{caseId,dax,copilot}` とし、各チャネルに `{requestId,observedAtMs,status,values}` を記録します。`requestId` はチャネル内で一意な実行の照合 ID、`observedAtMs` は署名期間内の Unix 整数 ms です。`AGGREGATES_ONLY` の `values` は定着率（%）、平均片道通勤時間（分）、残業消化率（%）、支店平均との差（ポイント）の順で、Copilot の表示は小数点以下2桁に丸めます。`NO_DATA`（結果なし、または全指標が `BLANK()`）、`SUPPRESSED_K_ANONYMITY`、`ACCESS_DENIED` は `values: null` とし、一般的なクエリエラーを拒否や抑制に置き換えません。
 
-署名者はケースごとの合成データ、候補の実デプロイ、接続先、権限、実際のクエリと応答を、個人データや認証情報を共有せずに照合してください。`values: null` に整形しただけでは、実際の応答に明細・人数がなかった証拠になりません。オフラインの検証器はこの記録と Lean の結果を照合しますが、実行の来歴、クロス地域処理の承認、分割照会による推論対策、および G5-3 の因果分析は別途確認が必要です。
+署名者はケースごとの合成データ、候補の実デプロイ、接続先、権限、実際のクエリと応答を、個人データや認証情報を共有せずに照合してください。`values: null` に整形しただけでは、実際の応答に明細・人数がなかった証拠になりません。実行の来歴、クロス地域処理の承認、分割照会による推論対策は別途確認が必要です。
+
+**G5-3 の証跡取り込み:** `node fabric/causal-retention-fixture.mjs CASE_ID` で `commute-dominates`、`schedule-dominates`、`no-effect` の CSV を生成します。通勤支援・シフト支援・通知の3つの二値要因を全組み合わせで割り当て、各組み合わせに200件、計1,600件の架空の試行を含めます。G5-1・G5-2 と同じ承認済みの隔離環境に読み込み、正解を示さない名前を付け、期待値・判定器をエージェントに渡さず、各データセットを別セッションで分析させます。実データから因果効果を推定できると主張する試験ではありません。
+
+各要因について、処置群−対照群の定着率差を整数 bp で求めます（最も近い整数に丸め、ちょうど半分ならゼロから遠い側）。有意性は3要因に対する Bonferroni 補正済み両側のプール型二標本比率検定（保守的な境界 `z² ≥ 5.74`）で判定し、有意な要因だけを絶対効果の大きい順に最大2つ説明させます。効果なしの対照では順位を付けません。署名者は実際の Fabric Data Agent の応答が符号・有意性・順位を説明し、合成データの範囲を超えた因果主張を加えていないことを確認します。
+
+`SOURCES_DIR/fabric.causal.json` は G5-2 と同じ最上位の形と識別子を使う UTF-8 のコンパクト JSON（末尾改行1つは可、最大64 KiB）です。`cases` の各行は `{caseId,fixtureSha256,requestId,observedAtMs,effects,topFactors}` です。`fixtureSha256` は読み込み前の CSV の SHA-256、`effects` は `{factor,effectBp,significant}` の3要素（`factor` は `commute_support`、`schedule_support`、`reminder`）、`topFactors` は順位順の要因名です。実行 ID・観測時刻は G5-2 と同じ規則を使います。署名準備と G6 は全3ケースの結果、ファイルのダイジェストと集計を照合します。CSV のハッシュを記入するだけでは実際に読み込んだことを証明しないため、署名者が CSV と実行ログを照合してください。ローカルの合成結果は Fabric での実測の代わりにはなりません。
 
 ---
 

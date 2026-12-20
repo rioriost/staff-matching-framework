@@ -177,6 +177,44 @@ private def cohortRunCases : List Json :=
   observations.map fun observed =>
     Json.mkObj [("ids", toJson observed), ("accepted", toJson (cohortRunCasesComplete observed))]
 
+private def effect (factor : String) (treated control : Nat) : CausalEffect :=
+  ⟨factor, causalEffectBp 800 treated control, causalSignificance 800 treated control⟩
+
+private def effectJson (e : CausalEffect) : Json :=
+  Json.mkObj [("factor", toJson e.factor), ("effectBp", toJson e.effectBp), ("significant", toJson e.significant)]
+
+private def causalContrastCases : List Json :=
+  let counts : List (Nat × Nat) :=
+    [(0, 0), (800, 800), (400, 400), (401, 400), (400, 401), (423, 377), (424, 377), (424, 376), (376, 424)]
+  counts.map fun (treated, control) => Json.mkObj [
+    ("treated", toJson treated), ("control", toJson control), ("expected", effectJson (effect "commute_support" treated control))]
+
+private def causalRunCases : List Json :=
+  let commute := "commute_support"
+  let schedule := "schedule_support"
+  let reminder := "reminder"
+  let fixtures : List (String × List CausalEffect × List String) :=
+    [("commute-dominates", [effect commute 544 432, effect schedule 520 456, effect reminder 488 488], [commute, schedule]),
+     ("schedule-dominates", [effect commute 392 456, effect schedule 480 368, effect reminder 424 424], [schedule, commute]),
+     ("no-effect", [effect commute 400 400, effect schedule 400 400, effect reminder 400 400], [])]
+  fixtures.map fun (id, expected, top) =>
+    let first := expected.headD ⟨commute, 0, false⟩
+    let observations := [(expected, top), (expected.reverse, top), (first :: expected.drop 2 ++ [first], top),
+      (expected.drop 1, top), ({ first with effectBp := first.effectBp + 1 } :: expected.drop 1, top),
+      ({ first with significant := !first.significant } :: expected.drop 1, top),
+      (expected, if top.isEmpty then [commute, schedule] else top.reverse)]
+    Json.mkObj [("id", toJson id), ("expected", toJson (expected.map effectJson)), ("top", toJson top),
+      ("runs", toJson (observations.map fun (actual, ranking) => Json.mkObj [
+        ("effects", toJson (actual.map effectJson)), ("topFactors", toJson ranking),
+        ("accepted", toJson (causalResultMatches expected actual top ranking))]))]
+
+private def causalCaseSets : List Json :=
+  let ids := ["commute-dominates", "schedule-dominates", "no-effect"]
+  [ids, ids.reverse, ids.drop 1, ids ++ ["no-effect"],
+    ["commute-dominates", "schedule-dominates", "schedule-dominates"],
+    ["commute-dominates", "schedule-dominates", "unknown"]].map fun observed =>
+      Json.mkObj [("ids", toJson observed), ("accepted", toJson (causalRunCasesComplete observed))]
+
 def json : Json :=
   let projectionCases :=
     [["tenant_id", "operator_id", "retained_180d"], ["tenant_id", "actual_commute_minutes"]] ++
@@ -188,6 +226,9 @@ def json : Json :=
       Json.mkObj [("columns", toJson columns), ("allowed", toJson (analyticsProjectionAllowed columns))])),
     ("onelake_scan_cases", toJson scanCases),
     ("cohort_run_checks", toJson cohortRunChecks),
-    ("cohort_run_cases", toJson cohortRunCases)]
+    ("cohort_run_cases", toJson cohortRunCases),
+    ("causal_contrast_cases", toJson causalContrastCases),
+    ("causal_run_cases", toJson causalRunCases),
+    ("causal_case_sets", toJson causalCaseSets)]
 
 end AnalyticsCohortOracle

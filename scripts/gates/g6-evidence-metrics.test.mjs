@@ -155,9 +155,11 @@ test("signed Fabric metrics require exact lowercase digests for every original",
     rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "A".repeat(64); }, diagnostic);
     rejects((m) => { m.prerequisites.fabric.scan_sha256[name] = "a".repeat(63); }, diagnostic);
   }
-  const cohortPath = /prerequisites\.fabric\.cohort_sha256/;
-  rejects((m) => { delete m.prerequisites.fabric.cohort_sha256; }, cohortPath);
-  for (const invalid of ["A".repeat(64), "a".repeat(63), { cohorts: "a".repeat(64) }]) {
-    rejects((m) => { m.prerequisites.fabric.cohort_sha256 = invalid; }, cohortPath);
+  for (const field of ["cohort_sha256", "causal_sha256"]) {
+    const diagnostic = new RegExp(`prerequisites\\.fabric\\.${field}`);
+    rejects((m) => { delete m.prerequisites.fabric[field]; }, diagnostic);
+    for (const invalid of ["A".repeat(64), "a".repeat(63), { digest: "a".repeat(64) }]) {
+      rejects((m) => { m.prerequisites.fabric[field] = invalid; }, diagnostic);
+    }
   }
 });

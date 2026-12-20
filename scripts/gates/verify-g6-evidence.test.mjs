@@ -4,7 +4,10 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
-import { syntheticFabricCohorts, syntheticHorizonDbSource, syntheticOneLakeScan, syntheticQualifiedLoadEvidence, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { maxFabricCausalRunBytes } from "../../fabric/verify-causal-run.mjs";
+import {
+  syntheticFabricCausal, syntheticFabricCohorts, syntheticHorizonDbSource, syntheticOneLakeScan, syntheticQualifiedLoadEvidence, validMetrics,
+} from "./g6-evidence-metrics-fixture.mjs";
 import { hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
 import { evidenceAdmitted, releaseAdmitted, schemaVersion, verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
@@ -13,12 +16,15 @@ const now = Date.parse("2026-01-08T00:00:00Z");
 const loadEvidence = syntheticQualifiedLoadEvidence("synthetic/load", Date.parse("2026-01-07T00:10:00Z"), commit);
 const fabricScan = syntheticOneLakeScan(commit);
 const fabricCohorts = syntheticFabricCohorts(commit);
+const fabricCausal = syntheticFabricCausal(commit);
 const artifact = Buffer.from("synthetic release artifact\0\n");
 const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const rawDigests = (originals) =>
   Object.fromEntries(Object.entries(originals).map(([name, bytes]) => [name, artifactDigest(bytes)]));
 const evaluationFiles = { actors: "load.actors.csv", before: "load.before.json", after: "load.after.json" };
-const fabricFiles = { inventory: "fabric.inventory.json", scan: "fabric.scan.json", cohorts: "fabric.cohorts.json" };
+const fabricFiles = {
+  inventory: "fabric.inventory.json", scan: "fabric.scan.json", cohorts: "fabric.cohorts.json", causal: "fabric.causal.json",
+};
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const policy = {
   schema_version: 1,
@@ -52,6 +58,7 @@ const options = (report, overrides) => ({
   readLoadEvaluations: () => loadEvidence.evaluations,
   readFabricScan: () => fabricScan,
   readFabricCohorts: () => fabricCohorts,
+  readFabricCausal: () => fabricCausal,
   sourceDigests: (name) => report.metrics[name].source_sha256, ...overrides,
 });
 const encode = (report) => Buffer.from(JSON.stringify(report));
@@ -63,7 +70,7 @@ const verifySigned = (report, overrides) => {
 test("accepts a complete synthetic signed report only after proof and raw source binding", () => {
   const report = fixture();
   const checks = verifySigned(report);
-  for (const name of ["fabric_scan_matches", "fabric_cohorts_match"]) {
+  for (const name of ["fabric_scan_matches", "fabric_cohorts_match", "fabric_causal_matches"]) {
     const { [name]: actual, ...remaining } = checks;
     assert.equal(actual, true);
     for (const invalid of [{}, { [name]: false }, { [name]: "true" }]) {
@@ -152,6 +159,9 @@ test("binds the signature to exact candidate identity, purpose and source runs",
   const v10 = { ...fixture(), schema_version: 10 };
   delete v10.metrics.prerequisites.fabric.cohort_sha256;
   assert.throws(() => verifySigned(v10), /version or purpose/);
+  const v11 = { ...fixture(), schema_version: 11 };
+  delete v11.metrics.prerequisites.fabric.causal_sha256;
+  assert.throws(() => verifySigned(v11), /version or purpose/);
   assert.throws(() => verifySigned({ ...report, source_runs: { ...report.source_runs, load: "" } }), /source run reference/);
   assert.throws(() => verifySigned({ ...report, public_key_pem: policy.public_key_pem }), /version or purpose/);
 });
@@ -222,7 +232,7 @@ function signingFixture(t, { replaceDuringProof, proofPasses, hostedOptions } = 
   mkdirSync(bin);
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
-  for (const name of ["verify-onelake-scan.mjs", "verify-cohort-run.mjs"]) {
+  for (const name of ["verify-onelake-scan.mjs", "verify-cohort-run.mjs", "verify-causal-run.mjs", "causal-retention-fixture.mjs"]) {
     cpSync(new URL(`../../fabric/${name}`, import.meta.url), join(cwd, "fabric", name));
   }
   if (replaceDuringProof || proofPasses !== undefined) {
@@ -281,6 +291,7 @@ console.log(JSON.stringify(routes[endpoint]));
   delete observations.metrics.load.evaluation_sha256;
   delete observations.metrics.prerequisites.fabric.scan_sha256;
   delete observations.metrics.prerequisites.fabric.cohort_sha256;
+  delete observations.metrics.prerequisites.fabric.causal_sha256;
   for (const [name, bytes] of Object.entries(load.evaluations)) {
     writeFileSync(evaluationPath(name), bytes, { mode: 0o600 });
   }
@@ -288,6 +299,7 @@ console.log(JSON.stringify(routes[endpoint]));
     writeFileSync(fabricPath(name), bytes, { mode: 0o600 });
   }
   writeFileSync(fabricPath("cohorts"), syntheticFabricCohorts(revision, current - 45_000), { mode: 0o600 });
+  writeFileSync(fabricPath("causal"), syntheticFabricCausal(revision, current - 45_000), { mode: 0o600 });
   for (const [name, section] of Object.entries(observations.metrics)) {
     delete section.source_sha256;
     writeFileSync(rawPath(name), name === "horizondb"
@@ -315,6 +327,7 @@ console.log(JSON.stringify(routes[endpoint]));
     readFabricScan: () =>
       Object.fromEntries(["inventory", "scan"].map((name) => [name, readFileSync(fabricPath(name))])),
     readFabricCohorts: () => readFileSync(fabricPath("cohorts")),
+    readFabricCausal: () => readFileSync(fabricPath("causal")),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
   const gate = (name, bytes, ...args) => {
@@ -371,10 +384,11 @@ test("prepares signable hashes for the sources, evaluation originals, and Fabric
   const bytes = result.stdout;
   const report = JSON.parse(bytes);
   assert.deepEqual(bytes, encode(report));
-  assert.equal(report.schema_version, 11);
+  assert.equal(report.schema_version, 12);
   assert.deepEqual(report.metrics.load.evaluation_sha256, rawDigests(context.readLoadEvaluations()));
   assert.deepEqual(report.metrics.prerequisites.fabric.scan_sha256, rawDigests(context.readFabricScan()));
   assert.equal(report.metrics.prerequisites.fabric.cohort_sha256, artifactDigest(context.readFabricCohorts()));
+  assert.equal(report.metrics.prerequisites.fabric.causal_sha256, artifactDigest(context.readFabricCausal()));
   const signature = sign(null, bytes, privateKey);
   assert.doesNotThrow(() => verifyG6Evidence(bytes, signature, policy, context));
   assert.throws(() => verifyG6Evidence(bytes, Buffer.alloc(64), policy, context), /signature/);
@@ -407,6 +421,9 @@ test("does not prepare payloads for stale or failing observations, ambiguous cla
   const suppliedFabricCohorts = structuredClone(observations);
   suppliedFabricCohorts.metrics.prerequisites.fabric.cohort_sha256 = artifactDigest(context.readFabricCohorts());
   bad(suppliedFabricCohorts, /prerequisites\.fabric.*must not supply cohort_sha256/);
+  const suppliedFabricCausal = structuredClone(observations);
+  suppliedFabricCausal.metrics.prerequisites.fabric.causal_sha256 = artifactDigest(context.readFabricCausal());
+  bad(suppliedFabricCausal, /prerequisites\.fabric.*must not supply causal_sha256/);
   const failed = structuredClone(observations);
   failed.metrics.prerequisites.wasm.macos.fuzz.exit_code = 1;
   bad(failed, /wasm\.macos\.fuzz/);
@@ -558,7 +575,7 @@ test("requires every Fabric original for both preparation and signed admission",
   const { prepare, final, artifactPath, fabricPath, context } = signingFixture(t, { proofPasses: true });
   const prepared = prepare();
   assert.equal(prepared.status, 0, prepared.stderr);
-  const originals = { ...context.readFabricScan(), cohorts: context.readFabricCohorts() };
+  const originals = { ...context.readFabricScan(), cohorts: context.readFabricCohorts(), causal: context.readFabricCausal() };
   for (const [name, original] of Object.entries(originals)) {
     unlinkSync(fabricPath(name));
     for (const result of [prepare(), final(prepared.stdout, artifactPath)]) {
@@ -568,23 +585,31 @@ test("requires every Fabric original for both preparation and signed admission",
     }
     writeFileSync(fabricPath(name), original);
   }
-});
-
-test("rejects cohort bytes changed before verification or during proof", (t) => {
-  const { prepare, final, artifactPath, fabricPath, context } = signingFixture(t, { replaceDuringProof: "cohorts" });
-  const prepared = prepare();
-  assert.equal(prepared.status, 0, prepared.stderr);
-  const original = context.readFabricCohorts();
-  writeFileSync(fabricPath("cohorts"), Buffer.concat([original, Buffer.from("\n")]));
-  const beforeProof = final(prepared.stdout, artifactPath);
-  writeFileSync(fabricPath("cohorts"), original);
-  const afterProof = final(prepared.stdout, artifactPath);
-  for (const result of [beforeProof, afterProof]) {
+  truncateSync(fabricPath("causal"), maxFabricCausalRunBytes + 1);
+  for (const result of [prepare(), final(prepared.stdout, artifactPath)]) {
     assert.equal(result.status, 1);
     assert.equal(result.stdout.length, 0);
-    assert.match(result.stderr, /G6 Fabric cohorts raw evidence digest does not match/);
+    assert.match(result.stderr, /G6 Fabric causal raw evidence: expected a bounded regular file/);
   }
 });
+
+for (const name of ["cohorts", "causal"]) {
+  test(`rejects Fabric ${name} bytes changed before verification or during proof`, (t) => {
+    const { prepare, final, artifactPath, fabricPath } = signingFixture(t, { replaceDuringProof: name });
+    const prepared = prepare();
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const original = readFileSync(fabricPath(name));
+    writeFileSync(fabricPath(name), Buffer.concat([original, Buffer.from("\n")]));
+    const beforeProof = final(prepared.stdout, artifactPath);
+    writeFileSync(fabricPath(name), original);
+    const afterProof = final(prepared.stdout, artifactPath);
+    for (const result of [beforeProof, afterProof]) {
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout.length, 0);
+      assert.match(result.stderr, new RegExp(`G6 Fabric ${name} raw evidence digest does not match`));
+    }
+  });
+}
 
 test("preparation and a valid signature reject wrongly scoped, timed, or unsuppressed cohorts", (t) => {
   const { prepare, final, observations, artifactPath, fabricPath, context } = signingFixture(t, { proofPasses: true });
@@ -615,11 +640,53 @@ test("preparation and a valid signature reject wrongly scoped, timed, or unsuppr
   }
 });
 
-test("preparation and a valid signature reject asserted counts that disagree with verified cohorts", (t) => {
+test("preparation and a valid signature reject wrong causal outcomes or a receipt outside the verified scope", (t) => {
+  const { prepare, final, observations, artifactPath, fabricPath, context } = signingFixture(t, { proofPasses: true });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const inWindow = context.now - 45_000;
+  const otherLocation = "00000000-0000-0000-0000-000000000091";
+  const wrongEffect = JSON.parse(context.readFabricCausal());
+  wrongEffect.cases[0].effects[0].significant = !wrongEffect.cases[0].effects[0].significant;
+  const scopeDiagnostic = /Fabric causal: .*differs from the cohort run/;
+  const windowDiagnostic = /Fabric causal: .*outside the observation window/;
+  for (const [description, bytes, diagnostic] of [
+    ["candidate", syntheticFabricCausal(commit, inWindow), scopeDiagnostic],
+    ...["workspaceId", "lakehouseId", "semanticModelId", "dataAgentId"].map((field) =>
+      [field, syntheticFabricCausal(context.commit, inWindow, { [field]: otherLocation }), scopeDiagnostic]),
+    ["before window", syntheticFabricCausal(context.commit, Date.parse(observations.observed_from) - 1), windowDiagnostic],
+    ["after window", syntheticFabricCausal(context.commit, Date.parse(observations.observed_until) + 1), windowDiagnostic],
+    ["wrong significance", encode(wrongEffect), /Fabric causal: .*effect or significance differs from the reference/],
+  ]) {
+    writeFileSync(fabricPath("causal"), bytes);
+    const report = JSON.parse(prepared.stdout);
+    report.metrics.prerequisites.fabric.causal_sha256 = artifactDigest(bytes);
+    for (const result of [prepare(), final(encode(report), artifactPath)]) {
+      assert.equal(result.status, 1, description);
+      assert.equal(result.stdout.length, 0, description);
+      assert.match(result.stderr, diagnostic, description);
+    }
+  }
+
+  const scope = { semanticModelId: otherLocation, dataAgentId: "00000000-0000-0000-0000-000000000092" };
+  writeFileSync(fabricPath("cohorts"), encode({ ...JSON.parse(context.readFabricCohorts()), ...scope }));
+  writeFileSync(fabricPath("causal"), syntheticFabricCausal(context.commit, inWindow, scope));
+  const sameScope = prepare();
+  assert.equal(sameScope.status, 0, sameScope.stderr);
+  const result = final(sameScope.stdout, artifactPath);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("preparation and a valid signature reject asserted counts that disagree with verified Fabric receipts", (t) => {
   const { prepare, final, observations, artifactPath } = signingFixture(t, { proofPasses: true });
   const prepared = prepare();
   assert.equal(prepared.status, 0, prepared.stderr);
-  for (const [name, delta] of [["small_cohort_checks", 1], ["isolation_checks", -1]]) {
+  const cohortDiagnostic = /G6 Fabric cohorts must match the signed small-cohort and isolation counts/;
+  const causalDiagnostic = /G6 Fabric causal evidence must match the signed live causal count/;
+  for (const [name, delta, diagnostic] of [
+    ["small_cohort_checks", 1, cohortDiagnostic], ["isolation_checks", -1, cohortDiagnostic],
+    ["live_causal_checks", -1, causalDiagnostic], ["live_causal_checks", 1, causalDiagnostic],
+  ]) {
     const draft = structuredClone(observations);
     const report = JSON.parse(prepared.stdout);
     const measured = report.metrics.prerequisites.fabric[name].total;
@@ -629,7 +696,7 @@ test("preparation and a valid signature reject asserted counts that disagree wit
     for (const result of [prepare(draft), final(encode(report), artifactPath)]) {
       assert.equal(result.status, 1, name);
       assert.equal(result.stdout.length, 0, name);
-      assert.match(result.stderr, /G6 Fabric cohorts must match the signed small-cohort and isolation counts/, name);
+      assert.match(result.stderr, diagnostic, name);
     }
   }
 });

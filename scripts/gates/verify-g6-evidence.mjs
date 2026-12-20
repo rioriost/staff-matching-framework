@@ -3,6 +3,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { maxFabricCausalRunBytes, verifyFabricCausalRun } from "../../fabric/verify-causal-run.mjs";
 import { maxFabricCohortRunBytes, verifyFabricCohortRun } from "../../fabric/verify-cohort-run.mjs";
 import { maxOneLakeScanBytes, verifyOneLakeScan } from "../../fabric/verify-onelake-scan.mjs";
 import { maxActorFixtureBytes } from "./audit-g6-load.mjs";
@@ -15,7 +16,7 @@ import { maxLoadSourceBytes, verifyLoadSource } from "./verify-load-source.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
-export const schemaVersion = 11;
+export const schemaVersion = 12;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
@@ -25,7 +26,7 @@ const observationKeys = [
 ];
 const admissionChecks = ["signature_valid", "subject_matches", "artifact_matches", "fresh", "proof_passed",
   "horizondb_source_matches", "load_source_matches", "load_evaluations_match", "fabric_scan_matches", "fabric_cohorts_match",
-  ...requiredReports];
+  "fabric_causal_matches", ...requiredReports];
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digestPattern = /^(?!0+$)[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -103,6 +104,11 @@ export function fabricCohortsMatch({ small_cohort_checks, isolation_checks, obse
   return matches(small_cohort_checks, observed_small_cohort) && matches(isolation_checks, observed_isolation);
 }
 
+export function fabricCausalMatches({ live_causal_checks: { passed, total }, observed_causal }) {
+  return Number.isSafeInteger(observed_causal) && observed_causal > 0 &&
+    passed === observed_causal && total === observed_causal;
+}
+
 function evaluationDigests(evaluations) {
   return Object.fromEntries(["actors", "before", "after"].map((name) => [name, sha256(evaluations[name])]));
 }
@@ -113,7 +119,7 @@ function fabricScanDigests({ inventory, scan }) {
 
 function verifyObservations(evidence, policy, {
   commit, readArtifactDigest, readHorizonDbSource, readLoadSource, readLoadEvaluations, readFabricScan, readFabricCohorts,
-  sourceDigests, now,
+  readFabricCausal, sourceDigests, now,
 }) {
   requireCheck(typeof commit === "string" && commitPattern.test(commit), "Invalid candidate commit");
   const subject_matches = evidence.commit === commit && evidence.repository === policy.repository &&
@@ -165,14 +171,21 @@ function verifyObservations(evidence, policy, {
   const rawCohorts = readFabricCohorts();
   requireCheck(sha256(rawCohorts) === fabric.cohort_sha256,
     "G6 Fabric cohorts raw evidence digest does not match the signed report");
-  const { smallCohort, isolation } = verifyFabricCohortRun(rawCohorts, {
+  const fabricScope = {
     candidateRevision: commit, workspaceId: measured.workspaceId, lakehouseId: measured.lakehouseId,
     startMs: start, endMs: end,
-  });
+  };
+  const { smallCohort, isolation, semanticModelId, dataAgentId } = verifyFabricCohortRun(rawCohorts, fabricScope);
   const fabric_cohorts_match = fabricCohortsMatch({ ...fabric, observed_small_cohort: smallCohort, observed_isolation: isolation });
   requireCheck(fabric_cohorts_match, "G6 Fabric cohorts must match the signed small-cohort and isolation counts");
+  const rawCausal = readFabricCausal();
+  requireCheck(sha256(rawCausal) === fabric.causal_sha256,
+    "G6 Fabric causal raw evidence digest does not match the signed report");
+  const observed_causal = verifyFabricCausalRun(rawCausal, { ...fabricScope, semanticModelId, dataAgentId });
+  const fabric_causal_matches = fabricCausalMatches({ ...fabric, observed_causal });
+  requireCheck(fabric_causal_matches, "G6 Fabric causal evidence must match the signed live causal count");
   return { subject_matches, artifact_matches, fresh, horizondb_source_matches: true, load_source_matches: true, load_evaluations_match,
-    fabric_scan_matches, fabric_cohorts_match, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
+    fabric_scan_matches, fabric_cohorts_match, fabric_causal_matches, ...Object.fromEntries(requiredReports.map((name) => [name, true])) };
 }
 
 function verifyReports(payload, signature, policy, context) {
@@ -227,7 +240,7 @@ function readContext(policyPath, artifactPath) {
 }
 
 function sourceReaders(sourcesDir) {
-  let horizonDbSource, loadSource, loadEvaluations, fabricScan, fabricCohorts;
+  let horizonDbSource, loadSource, loadEvaluations, fabricScan, fabricCohorts, fabricCausal;
   const readHorizonDbSource = () => horizonDbSource ??= readBounded(join(sourcesDir, "horizondb.evidence"),
     maxHorizonDbSourceBytes, "G6 horizondb raw evidence");
   const readLoadSource = () => loadSource ??= readBounded(join(sourcesDir, "load.evidence"), maxLoadSourceBytes, "G6 load raw evidence");
@@ -242,6 +255,8 @@ function sourceReaders(sourcesDir) {
   };
   const readFabricCohorts = () => fabricCohorts ??= readBounded(join(sourcesDir, "fabric.cohorts.json"),
     maxFabricCohortRunBytes, "G6 Fabric cohorts raw evidence");
+  const readFabricCausal = () => fabricCausal ??= readBounded(join(sourcesDir, "fabric.causal.json"),
+    maxFabricCausalRunBytes, "G6 Fabric causal raw evidence");
   const digests = new Map();
   const sourceDigests = (name) => {
     if (!digests.has(name)) {
@@ -249,7 +264,7 @@ function sourceReaders(sourcesDir) {
     }
     return digests.get(name);
   };
-  return { readHorizonDbSource, readLoadSource, readLoadEvaluations, readFabricScan, readFabricCohorts, sourceDigests };
+  return { readHorizonDbSource, readLoadSource, readLoadEvaluations, readFabricScan, readFabricCohorts, readFabricCausal, sourceDigests };
 }
 
 export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir, artifactPath) {
@@ -279,8 +294,10 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
       requireCheck(fabric && typeof fabric === "object" && !Array.isArray(fabric) && !Object.hasOwn(fabric, "scan_sha256"),
         "G6 observations: prerequisites.fabric must be an object without supplied scan_sha256");
       requireCheck(!Object.hasOwn(fabric, "cohort_sha256"), "G6 observations: prerequisites.fabric must not supply cohort_sha256");
+      requireCheck(!Object.hasOwn(fabric, "causal_sha256"), "G6 observations: prerequisites.fabric must not supply causal_sha256");
       return [name, { ...section, source_sha256, fabric: {
-        ...fabric, scan_sha256: fabricScanDigests(sources.readFabricScan()), cohort_sha256: sha256(sources.readFabricCohorts()),
+        ...fabric, scan_sha256: fabricScanDigests(sources.readFabricScan()),
+        cohort_sha256: sha256(sources.readFabricCohorts()), causal_sha256: sha256(sources.readFabricCausal()),
       } }];
     }
     return [name, { ...section, source_sha256 }];

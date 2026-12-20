@@ -32,6 +32,12 @@ const sourceChecks = new Map([
     usesOracle: true,
     evidence: /^\[OK\] Fabric cohort-run evidence: [1-9]\d* Lean suite cases and [1-9]\d* required controls\.$/m,
   }],
+  ["fabric-causal-evidence", {
+    args: ["fabric/verify-causal-run.test.mjs", "--lean-oracle"],
+    selfTests: ["--test", "fabric/verify-causal-run.test.mjs"],
+    usesOracle: true,
+    evidence: /^\[OK\] Fabric causal-run evidence: [1-9]\d* Lean oracle cases\.$/m,
+  }],
   ["recovery-inventory", {
     args: ["scripts/gates/collect-recovery-inventory.test.mjs", "--lean-oracle"],
     usesOracle: true,

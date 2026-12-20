@@ -19,6 +19,7 @@ structure Evidence where
   prerequisites : Bool
   fabric_scan_matches : Bool
   fabric_cohorts_match : Bool
+  fabric_causal_matches : Bool
 
 /-- The verifier supplies observations: a valid signature, an exact signed subject,
     a matching artifact digest, a fresh signed window, required proof and implementation
@@ -26,7 +27,8 @@ structure Evidence where
 def admits (e : Evidence) : Bool :=
   e.signature_valid && e.subject_matches && e.artifact_matches && e.fresh && e.proof_passed &&
     e.coverage && e.load && e.load_source_matches && e.load_evaluations_match && e.stamp && e.pitr && e.horizondb &&
-    e.horizondb_source_matches && e.prerequisites && e.fabric_scan_matches && e.fabric_cohorts_match
+    e.horizondb_source_matches && e.prerequisites && e.fabric_scan_matches && e.fabric_cohorts_match &&
+    e.fabric_causal_matches
 
 theorem admission_iff (e : Evidence) :
     admits e = true ↔
@@ -34,7 +36,7 @@ theorem admission_iff (e : Evidence) :
       e.proof_passed = true ∧ e.coverage = true ∧ e.load = true ∧ e.load_source_matches = true ∧
       e.load_evaluations_match = true ∧ e.stamp = true ∧
       e.pitr = true ∧ e.horizondb = true ∧ e.horizondb_source_matches = true ∧ e.prerequisites = true ∧
-      e.fabric_scan_matches = true ∧ e.fabric_cohorts_match = true := by
+      e.fabric_scan_matches = true ∧ e.fabric_cohorts_match = true ∧ e.fabric_causal_matches = true := by
   simp [admits, Bool.and_eq_true, and_assoc]
 
 theorem rejects_iff_any_missing (e : Evidence) :
@@ -43,7 +45,7 @@ theorem rejects_iff_any_missing (e : Evidence) :
       e.proof_passed = false ∨ e.coverage = false ∨ e.load = false ∨ e.load_source_matches = false ∨
       e.load_evaluations_match = false ∨ e.stamp = false ∨
       e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false ∨
-      e.fabric_scan_matches = false ∨ e.fabric_cohorts_match = false := by
+      e.fabric_scan_matches = false ∨ e.fabric_cohorts_match = false ∨ e.fabric_causal_matches = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
 def releasePasses (e : Evidence) (hostedLeanPassed : Bool) : Bool :=
@@ -537,5 +539,13 @@ theorem fabric_cohorts_match_iff (small isolation : CheckCounts) (observedSmall 
       0 < observedSmall ∧ small.passed = observedSmall ∧ small.total = observedSmall ∧
       0 < observedIsolation ∧ isolation.passed = observedIsolation ∧ isolation.total = observedIsolation := by
   simp [fabricCohortsMatch]
+
+def fabricCausalMatches (checks : CheckCounts) (observed : Nat) : Bool :=
+  decide (0 < observed ∧ checks.passed = observed ∧ checks.total = observed)
+
+theorem fabric_causal_matches_iff (checks : CheckCounts) (observed : Nat) :
+    fabricCausalMatches checks observed = true ↔
+      0 < observed ∧ checks.passed = observed ∧ checks.total = observed := by
+  simp [fabricCausalMatches]
 
 end StaffMatchingSpec.ReleaseAdmission

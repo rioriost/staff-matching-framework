@@ -90,5 +90,5 @@ export function verifyFabricCohortRun(bytes, { candidateRevision, workspaceId, l
     for (const channel of ["dax", "copilot"]) matchResult(entry[channel], policy, channel, ids[channel], startMs, endMs);
     counts[policy.group] += 1;
   }
-  return counts;
+  return { ...counts, semanticModelId: run.semanticModelId, dataAgentId: run.dataAgentId };
 }

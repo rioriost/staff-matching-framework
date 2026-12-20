@@ -346,11 +346,12 @@ function verifyPrerequisites(metrics, commit) {
   const checks = ["small_cohort_checks", "isolation_checks", "live_causal_checks"];
   const fabricPath = `${path}.fabric`;
   const fabric = record(prerequisites.fabric, fabricPath, [
-    "partitions_total", "partitions_scanned", "pii_findings", "scan_sha256", "cohort_sha256", ...checks,
+    "partitions_total", "partitions_scanned", "pii_findings", "scan_sha256", "cohort_sha256", "causal_sha256", ...checks,
   ]);
   const scanDigests = record(fabric.scan_sha256, `${fabricPath}.scan_sha256`, ["inventory", "scan"]);
   for (const name of ["inventory", "scan"]) digest(scanDigests[name], `${fabricPath}.scan_sha256.${name}`);
   digest(fabric.cohort_sha256, `${fabricPath}.cohort_sha256`);
+  digest(fabric.causal_sha256, `${fabricPath}.causal_sha256`);
   integer(fabric.partitions_total, `${fabricPath}.partitions_total`, 1);
   if (fabric.partitions_scanned !== fabric.partitions_total) {
     fail(`${fabricPath}.partitions_scanned`, "must equal partitions_total");

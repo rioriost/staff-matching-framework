@@ -13,6 +13,10 @@ const context = {
 };
 const observedAtMs = 2000;
 const fixture = () => cohortRunFixture({ ...context, observedAtMs });
+const location = () => {
+  const { semanticModelId, dataAgentId } = fixture();
+  return { semanticModelId, dataAgentId };
+};
 const encode = (run) => Buffer.from(JSON.stringify(run));
 const verify = (run) => verifyFabricCohortRun(encode(run), context);
 
@@ -44,6 +48,7 @@ if (process.argv.includes("--lean-oracle")) {
       assert.deepEqual(verify(run), {
         smallCohort: checks.filter(({ group }) => group === "smallCohort").length,
         isolation: checks.filter(({ group }) => group === "isolation").length,
+        ...location(),
       });
     } else {
       assert.throws(() => verify(run), /missing or extra cases|unknown or duplicate case/);
@@ -54,7 +59,7 @@ if (process.argv.includes("--lean-oracle")) {
   test("derives both counts from the exact unordered set of distinct controls", () => {
     const example = fixture();
     example.cases.reverse();
-    assert.deepEqual(verify(example), { smallCohort: 3, isolation: 6 });
+    assert.deepEqual(verify(example), { smallCohort: 3, isolation: 6, ...location() });
     example.cases[0] = example.cases[1];
     assert.throws(() => verify(example), /unknown or duplicate case/);
     example.cases.pop();
