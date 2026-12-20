@@ -49,6 +49,9 @@ FROM oracle_cases c
 JOIN oracle_tenants t ON t.tenant_id = c.principal_id
 CROSS JOIN LATERAL generate_series(1, c.used_24h + c.is_quota_case::integer) AS events(event_no);
 
+-- Autovacuum cannot see the history loaded in this transaction.
+ANALYZE pii_vault.pii_access_audit_ledger;
+
 SELECT is(count(*), 0::bigint, 'Each actor starts at the exact oracle count in each rolling window')
 FROM oracle_cases c
 CROSS JOIN LATERAL (

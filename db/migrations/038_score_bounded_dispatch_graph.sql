@@ -110,11 +110,14 @@ CREATE OR REPLACE FUNCTION matching_core.verified_dispatch_edges(
 RETURNS TABLE (order_id uuid, staff_id uuid, score_bp bigint)
 LANGUAGE sql STABLE
 AS $$
+    -- Keep the legal preflight from being inlined into the per-row eligibility filter.
+    WITH preflight AS MATERIALIZED (
+        SELECT matching_core.verified_dispatch_order_ids(p_tenant_id, p_branch_id, p_order_ids) AS order_ids
+    )
     SELECT e.order_id, e.staff_id, e.score_bp
-    FROM matching_core.score_dispatch_candidates(
-        p_tenant_id, p_branch_id,
-        matching_core.verified_dispatch_order_ids(p_tenant_id, p_branch_id, p_order_ids),
-        2147483647, NULL
+    FROM preflight v
+    CROSS JOIN LATERAL matching_core.score_dispatch_candidates(
+        p_tenant_id, p_branch_id, v.order_ids, 2147483647, NULL
     ) e
 $$;
 
