@@ -143,7 +143,7 @@ cd staff-matching-framework
 
 `Release gate: BFF container package` は同じリビジョンの `Dockerfile` を使って配布イメージを作り、外部ネットワークから隔離して起動します。Rust とベースイメージのダイジェストを固定し、ビルドには `Cargo.lock` を必須にします。非 root 実行、デフォルトの本番モード、認証なし・DB 未接続の拒否を配布イメージで確認するチェックです。本番の DB 接続や G6 の運用証跡とは別です。
 
-PR のマージで Lean の結果を強制するには、GitHub の `main` を対象とする有効なリポジトリルールセットに `Release gate: Lean proof and implementation coverage` を登録し、ソースを GitHub Actions に限定して、ブランチを最新に保つ厳格モードを有効にします。バイパスは設定しません。リリース前に、認証済みの `gh` で次を実行します。
+PR のマージで Lean の結果を強制するには、GitHub の `main` を対象とする有効なリポジトリルールセットに `Release gate: Lean proof and implementation coverage` を登録し、ソースを GitHub Actions に限定して、ブランチを最新に保つ厳格モードを有効にします。バイパスは設定しません。最終 `G6` はこの設定を必須とします。先に確認する場合は、認証済みの `gh` で次を実行します。
 
 ```bash
 ./scripts/gates/verify-gate.sh G0-hosted-lean rioriost/staff-matching-framework "$(git rev-parse HEAD)"
@@ -336,7 +336,7 @@ export SERVICE_API_BFF_URI=$(azd env get-value SERVICE_API_BFF_URI)
 ./scripts/gates/verify-gate.sh production-smoke
 ```
 
-最終リリース判定は、候補コミットをクリーンに checkout した隔離環境で実行します。`STAFFMATCH_G6_TRUST_POLICY` には、リリース管理者が checkout の外に配置した信頼ポリシーを指定します。署名者の公開鍵・対象リポジトリ・環境・成果物の SHA-256 を、証跡の提出者ではなく管理側で固定します。[証跡の形式と署名前の確認事項](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-evidence)を参照してください。
+最終リリース判定は、候補コミットをクリーンに checkout した隔離環境で実行します。`STAFFMATCH_G6_TRUST_POLICY` には、リリース管理者が checkout の外に配置した信頼ポリシーを指定します。署名者の公開鍵・対象リポジトリ・環境・成果物の SHA-256 を、証跡の提出者ではなく管理側で固定します。`G6` は署名済み証跡とローカルの Lean 100% に加え、認証済み `gh` の読み取りで、信頼ポリシーのリポジトリの `main` に同じ SHA の Lean 必須チェックが適用され、成功していることを要求します。[証跡の形式と署名前の確認事項](./docs/implementation-plan/03-phases-and-quality-gates.html#g6-evidence)を参照してください。
 
 署名前は `node scripts/gates/prepare-g6-evidence.mjs OBSERVATIONS_JSON SOURCES_DIR ARTIFACT_FILE` で、実測値と元ファイルから署名対象の JSON を生成します。`ARTIFACT_FILE` は配布する実ファイル、またはダイジェストで配布する OCI イメージの未加工マニフェストです。両コマンドは実バイト列の SHA-256 を信頼ポリシーと署名対象に照合します。準備時は同じ信頼ポリシーを指定し、標準出力を checkout 外の新しいファイルに保存します。これは署名、証跡の出所確認、Lean 検証、リリース判定の代わりではありません。
 
@@ -345,7 +345,7 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
   ./scripts/gates/verify-gate.sh G6 report.json report.sig /managed/release/evidence /managed/release/candidate.tar
 ```
 
-このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。署名付き報告書はスキーマ 6 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
+このコマンドは候補を判定するだけで、デプロイやタグ付けを行いません。オフライン調査には、同じ引数で `G6-evidence` を使用できます。署名・原本・成果物・ローカル Lean を検証しますが、成功してもリリース合格にはなりません。署名付き報告書はスキーマ 6 を使用します。HorizonDB は公開アクセス無効、対象クラスタに結び付いた承認済みの読み書き用 Private Endpoint、実行環境からのプライベート接続確認が必須です。署名したネットワーク設定は `horizondb.evidence` 内の ARM 応答と照合します。現行の公開アクセスを有効にするテンプレートのままでは本番判定を通りません。
 
 Linux・macOS それぞれについて、同じ候補 SHA の `hook_timing` JSON と、未加工のファジングログ・終了コードを提出します。ファジングは100万回以上の完了記録が集計と一致し、終了コードが0で、終了時も含めて異常報告がないことが必要です。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。証跡の出所、抑制なしでのサニタイザー実行、集計と原本の対応は署名者が確認します。通常の CI や合成テストを本番証跡の代わりにはできません。
 

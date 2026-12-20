@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { readBounded, readRegular } from "./read-regular-file.mjs";
 import { verifyHorizonDbSource } from "./verify-horizondb-source.mjs";
+import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
@@ -65,8 +66,12 @@ function trustKey(policy) {
   return key;
 }
 
-export function releaseAdmitted(checks) {
+export function evidenceAdmitted(checks) {
   return admissionChecks.every((name) => Object.hasOwn(checks, name) && checks[name] === true);
+}
+
+export function releaseAdmitted(checks) {
+  return evidenceAdmitted(checks) && Object.hasOwn(checks, "hosted_lean_passed") && checks.hosted_lean_passed === true;
 }
 
 export function windowAllowed({ start_ms, end_ms, now_ms }) {
@@ -120,9 +125,10 @@ function verifyReports(payload, signature, policy, context) {
 }
 
 export function verifyG6Evidence(payload, signature, policy, { proofPassed, now = Date.now(), ...context }) {
-  const checks = verifyReports(payload, signature, policy, { ...context, now });
-  requireCheck(releaseAdmitted({ ...checks, proof_passed: proofPassed }),
+  const checks = { ...verifyReports(payload, signature, policy, { ...context, now }), proof_passed: proofPassed };
+  requireCheck(evidenceAdmitted(checks),
     "G6 requires the full Lean proof and implementation gate on the candidate");
+  return checks;
 }
 
 function digestFile(path, maximum, label) {
@@ -203,11 +209,12 @@ function runProof(command, args) {
   requireCheck(result.status === 0, "G6 candidate proof and implementation checks did not pass");
 }
 
-function main([reportPath, signaturePath, sourcesDir, artifactPath, ...extra]) {
+function main([mode, reportPath, signaturePath, sourcesDir, artifactPath, ...extra]) {
   const policyPath = process.env.STAFFMATCH_G6_TRUST_POLICY;
-  requireCheck(extra.length === 0, "Usage: verify-gate.sh G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]");
+  requireCheck((mode === "G6" || mode === "G6-evidence") && extra.length === 0,
+    "Usage: verify-gate.sh {G6|G6-evidence} REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE");
   if (!reportPath || !signaturePath || !sourcesDir || !artifactPath || !policyPath) {
-    console.error("[NOT VERIFIED] G6 requires separate evidence: supply a signed report, source files, the release artifact and STAFFMATCH_G6_TRUST_POLICY.");
+    console.error(`[NOT VERIFIED] ${mode} requires separate evidence: supply a signed report, source files, the release artifact and STAFFMATCH_G6_TRUST_POLICY.`);
     process.exitCode = 1;
     return;
   }
@@ -217,10 +224,17 @@ function main([reportPath, signaturePath, sourcesDir, artifactPath, ...extra]) {
   verifyReports(payload, signature, policy, { ...context, ...sourceReaders(sourcesDir), now: Date.now() });
   runProof("bash", ["scripts/gates/verify-gate.sh", "G0-proof-coverage"]);
   runProof(process.execPath, ["scripts/gates/verify-lean-coverage.mjs", "scope", "--require-full"]);
-  verifyG6Evidence(payload, signature, policy, { ...context, ...sourceReaders(sourcesDir), proofPassed: true });
+  const hosted = mode === "G6" ? verifyHostedLean(policy.repository, context.commit) : null;
+  const checks = verifyG6Evidence(payload, signature, policy, { ...context, ...sourceReaders(sourcesDir), proofPassed: true });
   requireCheck(cleanCheckout() && git(["rev-parse", "--verify", "HEAD"]) === context.commit,
-    "G6 candidate checkout changed during proof verification");
-  console.log(`[PASS] G6: qualified candidate ${context.commit} passed the full Lean gate and signed release evidence checks (artifact sha256:${policy.artifact_sha256}).`);
+    "G6 candidate checkout changed during verification");
+  if (mode === "G6-evidence") {
+    console.log(`[PASS] G6-evidence: ${context.commit} passed local Lean and signed evidence checks (artifact sha256:${policy.artifact_sha256}). Hosted enforcement was not checked; this is not release admission.`);
+    return;
+  }
+  requireCheck(releaseAdmitted({ ...checks, hosted_lean_passed: hosted !== null }),
+    "G6 requires both signed evidence and hosted Lean enforcement");
+  console.log(`[PASS] G6: ${policy.repository} ${context.commit} passed the full Lean gate, signed evidence and hosted enforcement (artifact sha256:${policy.artifact_sha256}; ruleset ${hosted.rulesetId}, workflow run ${hosted.runId}, attempt ${hosted.attempt}).`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

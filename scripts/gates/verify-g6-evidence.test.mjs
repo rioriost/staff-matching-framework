@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { syntheticHorizonDbSource, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
+import { hostedLeanFixture, repository } from "./hosted-lean-fixture.mjs";
 import { verifyG6Evidence } from "./verify-g6-evidence.mjs";
 
 const commit = "1".repeat(40);
@@ -15,7 +16,7 @@ const artifactDigest = (bytes) => createHash("sha256").update(bytes).digest("hex
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const policy = {
   schema_version: 1,
-  repository: "example/framework",
+  repository,
   environment: "qualification",
   artifact_sha256: artifactDigest(artifact),
   public_key_pem: publicKey.export({ type: "spki", format: "pem" }),
@@ -133,26 +134,28 @@ test("the shell gate does not certify G6 when evidence is missing", () => {
   assert.doesNotMatch(result.stdout, /\[PASS\] G6/);
 });
 
-function signingFixture(t, { replaceDuringProof } = {}) {
+function signingFixture(t, { replaceDuringProof, proofPasses, hostedOptions } = {}) {
   const base = mkdtempSync(join(tmpdir(), "staffmatch-g6-prepare-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const cwd = join(base, "candidate");
+  const bin = join(base, "bin");
   const sources = join(base, "sources");
   const policyPath = join(base, "trust.json");
   const input = join(base, "observations.json");
   const artifactPath = join(base, "release.bin");
   const rawPath = (name) => join(sources, `${name}.evidence`);
   mkdirSync(join(cwd, "scripts"), { recursive: true });
+  mkdirSync(bin);
   mkdirSync(sources);
   cpSync(new URL("./", import.meta.url), join(cwd, "scripts/gates"), { recursive: true });
-  if (replaceDuringProof) {
-    const replacedPath = replaceDuringProof === "artifact" ? artifactPath : rawPath(replaceDuringProof);
+  if (replaceDuringProof || proofPasses !== undefined) {
+    const replacedPath = replaceDuringProof === "artifact" ? artifactPath : replaceDuringProof && rawPath(replaceDuringProof);
     const shellGate = join(cwd, "scripts/gates/verify-gate.sh");
     writeFileSync(shellGate, 'if [[ "$1" == G0-proof-coverage ]]; then exit 0; fi\n' + readFileSync(shellGate, "utf8"));
     writeFileSync(join(cwd, "scripts/gates/verify-lean-coverage.mjs"), `
 import { writeFileSync } from "node:fs";
-if (process.argv.slice(2).join(" ") !== "scope --require-full") process.exit(1);
-writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verification");
+if (process.argv.slice(2).join(" ") !== "scope --require-full" || ${proofPasses === false}) process.exit(1);
+${replacedPath ? `writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verification");` : ""}
 `);
   }
   writeFileSync(policyPath, encode(policy));
@@ -167,6 +170,18 @@ writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verificatio
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture");
   const revision = git("rev-parse", "HEAD");
+  const { routes } = hostedLeanFixture(hostedOptions, revision);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const expected = ["api", "--method", "GET", "--hostname", "github.com", "-H", "Accept: application/vnd.github+json",
+  "-H", "X-GitHub-Api-Version: 2022-11-28"];
+const routes = ${JSON.stringify(routes)};
+const endpoint = args.at(-1);
+if (!expected.every((arg, i) => args[i] === arg) || !Object.hasOwn(routes, endpoint)) process.exit(1);
+const flags = args.slice(expected.length, -1);
+if (flags.join(" ") !== (Array.isArray(routes[endpoint]) ? "--paginate --slurp" : "")) process.exit(1);
+console.log(JSON.stringify(routes[endpoint]));
+`, { mode: 0o700 });
   const current = Date.now();
   const timestamp = (offset) => new Date(current + offset).toISOString().slice(0, 19) + "Z";
   const report = fixture();
@@ -185,7 +200,10 @@ writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verificatio
       : Buffer.from(`synthetic ${name}\0\n`));
   }
   const run = (command, args, trust = policyPath) => {
-    const result = spawnSync(command, args, { cwd, env: { ...process.env, STAFFMATCH_G6_TRUST_POLICY: trust }, timeout: 10_000 });
+    const result = spawnSync(command, args, {
+      cwd, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, STAFFMATCH_G6_TRUST_POLICY: trust },
+      timeout: 10_000,
+    });
     assert.ifError(result.error);
     return { ...result, stderr: result.stderr.toString() };
   };
@@ -198,15 +216,50 @@ writeFileSync(${JSON.stringify(replacedPath)}, "changed during proof verificatio
     readHorizonDbSource: () => readFileSync(rawPath("horizondb")),
     sourceDigests: (name) => artifactDigest(readFileSync(rawPath(name))),
   };
-  const final = (bytes, ...args) => {
+  const gate = (name, bytes, ...args) => {
     const reportPath = join(base, "report.json");
     const sigPath = join(base, "report.sig");
     writeFileSync(reportPath, bytes);
     writeFileSync(sigPath, sign(null, bytes, privateKey));
-    return run("bash", ["scripts/gates/verify-gate.sh", "G6", reportPath, sigPath, sources, ...args]);
+    return run("bash", ["scripts/gates/verify-gate.sh", name, reportPath, sigPath, sources, ...args]);
   };
-  return { cwd, observations, prepare, context, rawPath, final, artifactPath };
+  return { cwd, observations, prepare, context, rawPath, artifactPath,
+    final: (...args) => gate("G6", ...args), offline: (...args) => gate("G6-evidence", ...args) };
 }
+
+test("final G6 passes only after verifying the signed candidate on hosted main", (t) => {
+  const { prepare, final, context, artifactPath } = signingFixture(t, { proofPasses: true });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const result = final(prepared.stdout, artifactPath);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout.toString(), new RegExp(`\\[PASS\\] G6: ${policy.repository} ${context.commit} .*ruleset 73, workflow run 19, attempt 2`));
+});
+
+test("signed evidence passes offline but cannot substitute for the hosted Lean result", (t) => {
+  const { prepare, final, offline, artifactPath } = signingFixture(t, {
+    proofPasses: true, hostedOptions: { proof_steps_passed: false },
+  });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const local = offline(prepared.stdout, artifactPath);
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(local.stdout.toString(), /\[PASS\] G6-evidence:.*not release admission/);
+  const result = final(prepared.stdout, artifactPath);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Lean job is missing a successful/);
+  assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6:/);
+});
+
+test("a successful hosted check cannot substitute for mandatory local proof coverage", (t) => {
+  const { prepare, final, artifactPath } = signingFixture(t, { proofPasses: false });
+  const prepared = prepare();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const result = final(prepared.stdout, artifactPath);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /candidate proof and implementation checks did not pass/);
+  assert.doesNotMatch(result.stdout.toString(), /\[PASS\] G6:/);
+});
 
 test("prepares exact signable bytes with hashes of all six original files without granting admission", (t) => {
   const { prepare, context, rawPath } = signingFixture(t);

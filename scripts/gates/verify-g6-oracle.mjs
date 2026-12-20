@@ -4,7 +4,7 @@ import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metr
 import { syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
 import { syntheticMutationEvidence } from "./rust-mutations-fixture.mjs";
-import { drillInWindow, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
+import { drillInWindow, evidenceAdmitted, releaseAdmitted, windowAllowed } from "./verify-g6-evidence.mjs";
 import { verifyHostedLean } from "./verify-hosted-lean.mjs";
 
 const oracle = JSON.parse(readFileSync(0, "utf8"));
@@ -33,7 +33,8 @@ function validates(edit) {
   }
 }
 
-check("admission", releaseAdmitted);
+check("admission", evidenceAdmitted);
+check("release", releaseAdmitted);
 check("hosted_lean", (observations) => {
   try {
     verifyHostedLean(hostedRepository, hostedCommit, hostedLeanFixture(observations).api);

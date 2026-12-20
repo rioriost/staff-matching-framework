@@ -229,7 +229,8 @@ case "$GATE" in
   G4-2|g4-2) run_g4_browser ;;
   G5|g5) run_g5 ;;
   G5-local|g5-local) run_g5_local ;;
-  G6|g6) run_g6 "${@:2}" ;;
+  G6|g6) run_g6 G6 "${@:2}" ;;
+  G6-evidence|g6-evidence) run_g6 G6-evidence "${@:2}" ;;
   production-smoke) run_production_smoke ;;
   all|ALL)
     run_g0
@@ -240,11 +241,12 @@ case "$GATE" in
     run_g5_local
     status=0
     run_g5 || status=1
-    run_g6 || status=1
+    run_g6 G6 || status=1
     exit "$status"
     ;;
   *)
-    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G0-hosted-lean OWNER/REPO FULL_COMMIT_SHA|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6 [REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE]|production-smoke|all}"
+    echo "Usage: $0 {G0|G0-2|G0-3|G0-proof-coverage|G0-hosted-lean OWNER/REPO FULL_COMMIT_SHA|G1|G2|G3|G3-4 <benchmark.json>|G4|G4-2|G5-local|G5|G6|G6-evidence|production-smoke|all}"
+    echo "G6 and G6-evidence arguments: REPORT SIGNATURE SOURCES_DIR ARTIFACT_FILE"
     exit 1
     ;;
 esac

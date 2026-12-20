@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 212,
+  "theorems_count": 213,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -486,7 +486,19 @@
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
       "description": "The read-only hosted preflight requires an active strict rule with no bypass actors, successful proof steps on the unchanged main candidate, and a successful GitHub Actions check run bound to the quality workflow's suite. Lean tests the decision against simulated GitHub responses, not GitHub's enforcement.",
-      "ci_gates": ["G0", "G0-hosted-lean"]
+      "ci_gates": ["G0", "G0-hosted-lean", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-38",
+      "name": "final_release_requires_signed_evidence_and_same_candidate_hosted_lean",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.release_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.releasePasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "Final G6 requires both signed evidence with full local proof coverage and successful hosted Lean enforcement on the same candidate in the trusted repository. Offline evidence verification and hosted preflight are not release admission. Lean checks the composition; the CLI exercises it with simulated GitHub responses and signed fixtures.",
+      "ci_gates": ["G0", "G6"]
     },
     {
       "id": "INV-AUDIT-21",

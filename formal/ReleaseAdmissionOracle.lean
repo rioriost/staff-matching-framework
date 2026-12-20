@@ -7,27 +7,36 @@ namespace ReleaseAdmissionOracle
 
 open Lean StaffMatchingSpec.ReleaseAdmission
 
-private def admissionCases : List Json :=
+private def evidenceObservations : List Evidence :=
   let pass : Evidence := {
     signature_valid := true, subject_matches := true, artifact_matches := true, fresh := true, proof_passed := true,
     coverage := true, load := true, stamp := true, pitr := true, horizondb := true, horizondb_source_matches := true,
     prerequisites := true
   }
-  let cases := [
+  [
     pass, { pass with signature_valid := false }, { pass with subject_matches := false },
     { pass with artifact_matches := false },
     { pass with fresh := false }, { pass with proof_passed := false },
     { pass with coverage := false }, { pass with load := false }, { pass with stamp := false },
     { pass with pitr := false }, { pass with horizondb := false }, { pass with horizondb_source_matches := false },
     { pass with prerequisites := false }]
-  cases.map fun e => Json.mkObj [
+
+private def evidenceFields (e : Evidence) : List (String × Json) :=
+  [
     ("signature_valid", toJson e.signature_valid), ("subject_matches", toJson e.subject_matches),
     ("artifact_matches", toJson e.artifact_matches),
     ("fresh", toJson e.fresh), ("proof_passed", toJson e.proof_passed),
     ("coverage", toJson e.coverage), ("load", toJson e.load), ("stamp", toJson e.stamp),
     ("pitr", toJson e.pitr), ("horizondb", toJson e.horizondb), ("prerequisites", toJson e.prerequisites),
-    ("horizondb_source_matches", toJson e.horizondb_source_matches),
-    ("allowed", toJson (admits e))]
+    ("horizondb_source_matches", toJson e.horizondb_source_matches)]
+
+private def admissionCases : List Json :=
+  evidenceObservations.map fun e => Json.mkObj (evidenceFields e ++ [("allowed", toJson (admits e))])
+
+private def releaseCases : List Json :=
+  evidenceObservations.flatMap fun e =>
+    [true, false].map fun hosted => Json.mkObj (evidenceFields e ++ [
+      ("hosted_lean_passed", toJson hosted), ("allowed", toJson (releasePasses e hosted))])
 
 private def hostedLeanCases : List Json :=
   let pass : HostedLeanObservation := ⟨true, true, true, true, true, true, true, true, true, true⟩
@@ -288,7 +297,7 @@ def json : Json :=
     ("wasm", toJson wasmCases), ("wasm_fuzz", toJson wasmFuzzCases), ("wasm_timing", toJson wasmTimingCases),
     ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
     ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json),
-    ("hosted_lean", toJson hostedLeanCases)]
+    ("hosted_lean", toJson hostedLeanCases), ("release", toJson releaseCases)]
 
 def main : IO Unit :=
   IO.println json.compress

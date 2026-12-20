@@ -37,6 +37,13 @@ theorem rejects_iff_any_missing (e : Evidence) :
       e.pitr = false ∨ e.horizondb = false ∨ e.horizondb_source_matches = false ∨ e.prerequisites = false := by
   simp only [admits, Bool.and_eq_false_iff, or_assoc]
 
+def releasePasses (e : Evidence) (hostedLeanPassed : Bool) : Bool :=
+  admits e && hostedLeanPassed
+
+theorem release_passes_iff (e : Evidence) (hostedLeanPassed : Bool) :
+    releasePasses e hostedLeanPassed = true ↔ admits e = true ∧ hostedLeanPassed = true := by
+  simp [releasePasses, Bool.and_eq_true]
+
 structure HostedLeanObservation where
   main_matches : Bool
   active_strict_rule : Bool
