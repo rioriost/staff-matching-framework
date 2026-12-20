@@ -26,6 +26,7 @@ export function validMetrics(commit) {
   const scope = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-synthetic/providers/Microsoft.HorizonDb";
   const cluster = `${scope}/clusters/synthetic-cluster`;
   const pool = `${cluster}/pools/synthetic-pool`;
+  const endpoint = "/subscriptions/01234567-89ab-cdef-0123-456789abcdef/resourceGroups/g6-network/providers/Microsoft.Network/privateEndpoints/synthetic-endpoint";
   const coverage = (covered) => ({ covered, total: 100 });
   const complete = () => ({ passed: 1, total: 1 });
   return {
@@ -84,7 +85,8 @@ export function validMetrics(commit) {
         pool,
         parameter_group: `${scope}/parameterGroups/synthetic-cluster-pg17`,
         password_method: `${cluster}/authentications/passwordMethod`,
-        firewall_rule: `${pool}/firewallRules/synthetic-rule`,
+        private_endpoint_connection: `${cluster}/privateEndpointConnections/synthetic-connection`,
+        private_endpoint: endpoint,
       },
       cluster_state: "Ready",
       pool_state: "Ready",
@@ -94,6 +96,15 @@ export function validMetrics(commit) {
       all_candidate_mcmf_verified: true,
       three_party_ledger_verified: true,
       production_smoke_verified: true,
+      network: {
+        public_access: "Disabled",
+        connection_status: "Approved",
+        endpoint_state: "Succeeded",
+        connection_endpoint_id: endpoint,
+        endpoint_service_id: cluster,
+        endpoint_group_ids: ["synthetic-cluster"],
+        runtime_private_path_verified: true,
+      },
     },
     prerequisites: {
       source_sha256: "f".repeat(64),

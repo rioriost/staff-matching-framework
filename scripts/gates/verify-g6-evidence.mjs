@@ -8,6 +8,7 @@ import { readBounded, readRegular } from "./read-regular-file.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const purpose = "staffmatch-g6-ga-release";
+const schemaVersion = 5;
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 const maxG6ReportBytes = 64 * 1024 ** 2;
 const maxG6ArtifactBytes = 4 * 1024 ** 3;
@@ -107,7 +108,7 @@ function verifyReports(payload, signature, policy, context) {
   requireCheck(Buffer.from(JSON.stringify(evidence)).equals(payload),
     "G6 evidence must use compact JSON without duplicate keys or trailing bytes");
   requireCheck(exactKeys(evidence, ["schema_version", "purpose", ...observationKeys]) &&
-    evidence.schema_version === 4 && evidence.purpose === purpose, "G6 evidence has the wrong schema version or purpose");
+    evidence.schema_version === schemaVersion && evidence.purpose === purpose, "G6 evidence has the wrong schema version or purpose");
   return { ...verifyObservations(evidence, policy, context), signature_valid };
 }
 
@@ -168,7 +169,7 @@ export function prepareG6SigningPayload(observationsPath, policyPath, sourcesDir
       !Object.hasOwn(section, "source_sha256"), `G6 observations: ${name} must be an object without a supplied source digest`);
     return [name, { ...section, source_sha256: context.sourceDigests(name) }];
   }));
-  const evidence = { schema_version: 4, purpose, ...observations, metrics };
+  const evidence = { schema_version: schemaVersion, purpose, ...observations, metrics };
   verifyObservations(evidence, policy, { ...context, now: Date.now() });
   const payload = Buffer.from(JSON.stringify(evidence));
   requireCheck(payload.length <= maxG6ReportBytes, "G6 prepared report exceeds the verifier size limit");

@@ -155,7 +155,10 @@ private def horizonDbCases : List Json :=
     preloaded_libraries := ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"],
     schemas := ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"],
     all_candidate_mcmf_verified := true, three_party_ledger_verified := true,
-    production_smoke_verified := true, resource_hierarchy_verified := true
+    production_smoke_verified := true, resource_hierarchy_verified := true,
+    cluster_name := "synthetic-cluster", public_access := "Disabled", connection_status := "Approved",
+    endpoint_state := "Succeeded", endpoint_group_ids := ["synthetic-cluster"],
+    private_endpoint_links_verified := true, runtime_private_path_verified := true
   }
   let cases := [
     pass,
@@ -170,7 +173,12 @@ private def horizonDbCases : List Json :=
     { pass with schemas := "unexpected" :: pass.schemas },
     { pass with schemas := "industry_master" :: pass.schemas.drop 1 },
     { pass with all_candidate_mcmf_verified := false }, { pass with three_party_ledger_verified := false },
-    { pass with production_smoke_verified := false }, { pass with resource_hierarchy_verified := false }]
+    { pass with production_smoke_verified := false }, { pass with resource_hierarchy_verified := false },
+    { pass with public_access := "Enabled" }, { pass with connection_status := "Pending" },
+    { pass with endpoint_state := "Failed" }, { pass with endpoint_group_ids := [] },
+    { pass with endpoint_group_ids := ["synthetic-pool"] },
+    { pass with endpoint_group_ids := ["synthetic-cluster", "synthetic-pool"] },
+    { pass with private_endpoint_links_verified := false }, { pass with runtime_private_path_verified := false }]
   cases.map fun o => Json.mkObj [
     ("cluster_state", toJson o.cluster_state), ("pool_state", toJson o.pool_state),
     ("parameters_sync_status", toJson o.parameters_sync_status),
@@ -179,6 +187,11 @@ private def horizonDbCases : List Json :=
     ("three_party_ledger_verified", toJson o.three_party_ledger_verified),
     ("production_smoke_verified", toJson o.production_smoke_verified),
     ("resource_hierarchy_verified", toJson o.resource_hierarchy_verified),
+    ("private_endpoint_links_verified", toJson o.private_endpoint_links_verified),
+    ("network", Json.mkObj [
+      ("public_access", toJson o.public_access), ("connection_status", toJson o.connection_status),
+      ("endpoint_state", toJson o.endpoint_state), ("endpoint_group_ids", toJson o.endpoint_group_ids),
+      ("runtime_private_path_verified", toJson o.runtime_private_path_verified)]),
     ("allowed", toJson (horizonDbPasses o))]
 
 private def wasmCases : List Json :=

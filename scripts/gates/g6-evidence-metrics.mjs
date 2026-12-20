@@ -20,7 +20,7 @@ const COVERAGE_PERCENT = {
 const PITR_SYSTEMS = ["control_plane", "horizondb", "blob", "onelake"];
 const PRELOADED_LIBRARIES = ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"];
 const SCHEMAS = ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"];
-const ARM_SCOPE = /^(\/subscriptions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/resourceGroups\/([^/]+)\/providers\/Microsoft\.HorizonDb)\/(.+)$/i;
+const ARM_SCOPE = /^(\/subscriptions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/resourceGroups\/([^/]+)\/providers\/([a-z.]+))\/(.+)$/i;
 const ARM_GROUP = /^[\p{L}\p{N}_.()-]{1,90}$/u;
 const ARM_NAME = /^[a-z0-9_-](?:[a-z0-9_.-]{0,126}[a-z0-9_-])?$/i;
 
@@ -198,35 +198,37 @@ function verifyPitr(metrics) {
   }
 }
 
-function armId(value, path, types) {
+function armId(value, path, provider, types) {
   const match = typeof value === "string" && ARM_SCOPE.exec(value);
-  if (!match || !ARM_GROUP.test(match[2]) || match[2].endsWith(".")) {
-    fail(path, "expected a resource-group scoped Microsoft.HorizonDb ARM ID");
+  if (!match || !ARM_GROUP.test(match[2]) || match[2].endsWith(".") ||
+      match[3].toLowerCase() !== provider.toLowerCase()) {
+    fail(path, `expected a resource-group scoped ${provider} ARM ID`);
   }
-  const parts = match[3].split("/");
+  const parts = match[4].split("/");
   if (parts.length !== types.length * 2 ||
       types.some((type, index) => parts[index * 2].toLowerCase() !== type || !ARM_NAME.test(parts[index * 2 + 1])) ||
       (types.at(-1) === "authentications" && parts.at(-1).toLowerCase() !== "passwordmethod")) {
-    fail(path, `expected a Microsoft.HorizonDb ${types.join("/")} resource ID`);
+    fail(path, `expected a ${provider} ${types.join("/")} resource ID`);
   }
-  return { scope: match[1].toLowerCase(), id: value.toLowerCase() };
+  return { scope: match[1].toLowerCase(), id: value.toLowerCase(), name: parts.at(-1).toLowerCase() };
 }
 
 function verifyHorizonDb(metrics) {
   const horizon = section(metrics, "horizondb", [
     "resources", "cluster_state", "pool_state", "parameters_sync_status", "preloaded_libraries",
-    "schemas", "all_candidate_mcmf_verified", "three_party_ledger_verified", "production_smoke_verified",
+    "schemas", "all_candidate_mcmf_verified", "three_party_ledger_verified", "production_smoke_verified", "network",
   ]);
   const path = "metrics.horizondb";
   const resourcesPath = `${path}.resources`;
   const resources = record(horizon.resources, resourcesPath,
-    ["cluster", "pool", "parameter_group", "password_method", "firewall_rule"]);
-  const id = (key, ...types) => armId(resources[key], `${resourcesPath}.${key}`, types);
+    ["cluster", "pool", "parameter_group", "password_method", "private_endpoint_connection", "private_endpoint"]);
+  const id = (key, ...types) => armId(resources[key], `${resourcesPath}.${key}`, "Microsoft.HorizonDb", types);
   const cluster = id("cluster", "clusters");
   const pool = id("pool", "clusters", "pools");
   const parameters = id("parameter_group", "parametergroups");
   const password = id("password_method", "clusters", "authentications");
-  const firewall = id("firewall_rule", "clusters", "pools", "firewallrules");
+  const connection = id("private_endpoint_connection", "clusters", "privateendpointconnections");
+  const endpoint = armId(resources.private_endpoint, `${resourcesPath}.private_endpoint`, "Microsoft.Network", ["privateendpoints"]);
   if (parameters.scope !== cluster.scope) {
     fail(`${resourcesPath}.parameter_group`, "must share the cluster's subscription and resource group");
   }
@@ -236,8 +238,8 @@ function verifyHorizonDb(metrics) {
   if (!password.id.startsWith(`${cluster.id}/authentications/`)) {
     fail(`${resourcesPath}.password_method`, "must belong to the declared cluster");
   }
-  if (!firewall.id.startsWith(`${pool.id}/firewallrules/`)) {
-    fail(`${resourcesPath}.firewall_rule`, "must belong to the declared pool");
+  if (!connection.id.startsWith(`${cluster.id}/privateendpointconnections/`)) {
+    fail(`${resourcesPath}.private_endpoint_connection`, "must belong to the declared cluster");
   }
   exact(horizon.cluster_state, `${path}.cluster_state`, "Ready");
   exact(horizon.pool_state, `${path}.pool_state`, "Ready");
@@ -247,6 +249,26 @@ function verifyHorizonDb(metrics) {
   exact(horizon.all_candidate_mcmf_verified, `${path}.all_candidate_mcmf_verified`, true);
   exact(horizon.three_party_ledger_verified, `${path}.three_party_ledger_verified`, true);
   exact(horizon.production_smoke_verified, `${path}.production_smoke_verified`, true);
+  const networkPath = `${path}.network`;
+  const network = record(horizon.network, networkPath, [
+    "public_access", "connection_status", "endpoint_state", "connection_endpoint_id",
+    "endpoint_service_id", "endpoint_group_ids", "runtime_private_path_verified",
+  ]);
+  exact(network.public_access, `${networkPath}.public_access`, "Disabled");
+  exact(network.connection_status, `${networkPath}.connection_status`, "Approved");
+  exact(network.endpoint_state, `${networkPath}.endpoint_state`, "Succeeded");
+  exact(network.runtime_private_path_verified, `${networkPath}.runtime_private_path_verified`, true);
+  const connectionEndpoint = armId(network.connection_endpoint_id, `${networkPath}.connection_endpoint_id`,
+    "Microsoft.Network", ["privateendpoints"]);
+  if (connectionEndpoint.id !== endpoint.id) {
+    fail(`${networkPath}.connection_endpoint_id`, "must match the declared private endpoint");
+  }
+  const endpointService = armId(network.endpoint_service_id, `${networkPath}.endpoint_service_id`,
+    "Microsoft.HorizonDb", ["clusters"]);
+  if (endpointService.id !== cluster.id) {
+    fail(`${networkPath}.endpoint_service_id`, "must match the declared cluster");
+  }
+  exactSet(network.endpoint_group_ids, `${networkPath}.endpoint_group_ids`, [cluster.name]);
 }
 
 // Match the workload policy in verify-gate.sh G3-4 without requiring fields it ignores.

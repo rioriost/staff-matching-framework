@@ -179,14 +179,24 @@ structure HorizonDbObservation where
   three_party_ledger_verified : Bool
   production_smoke_verified : Bool
   resource_hierarchy_verified : Bool
+  cluster_name : String
+  public_access : String
+  connection_status : String
+  endpoint_state : String
+  endpoint_group_ids : List String
+  private_endpoint_links_verified : Bool
+  runtime_private_path_verified : Bool
 
-/-- The ARM parser and resource hierarchy checks supply `resource_hierarchy_verified`. -/
+/-- ARM validation supplies the normalized cluster name and both resource-binding verdicts. -/
 def horizonDbPasses (o : HorizonDbObservation) : Bool :=
   decide (o.cluster_state = "Ready" ∧ o.pool_state = "Ready" ∧ o.parameters_sync_status = "InSync" ∧
     o.preloaded_libraries.Perm ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"] ∧
     o.schemas.Perm ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"] ∧
     o.all_candidate_mcmf_verified = true ∧ o.three_party_ledger_verified = true ∧
-    o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true)
+    o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true ∧
+    o.public_access = "Disabled" ∧ o.connection_status = "Approved" ∧ o.endpoint_state = "Succeeded" ∧
+    o.endpoint_group_ids = [o.cluster_name] ∧ o.private_endpoint_links_verified = true ∧
+    o.runtime_private_path_verified = true)
 
 theorem horizondb_passes_iff (o : HorizonDbObservation) :
     horizonDbPasses o = true ↔
@@ -194,7 +204,10 @@ theorem horizondb_passes_iff (o : HorizonDbObservation) :
       o.preloaded_libraries.Perm ["vector", "pg_search", "age", "postgis", "pg_durable", "azure_ai"] ∧
       o.schemas.Perm ["saas_control", "industry_master", "contract_finance", "matching_core", "pii_vault"] ∧
       o.all_candidate_mcmf_verified = true ∧ o.three_party_ledger_verified = true ∧
-      o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true := by
+      o.production_smoke_verified = true ∧ o.resource_hierarchy_verified = true ∧
+      o.public_access = "Disabled" ∧ o.connection_status = "Approved" ∧ o.endpoint_state = "Succeeded" ∧
+      o.endpoint_group_ids = [o.cluster_name] ∧ o.private_endpoint_links_verified = true ∧
+      o.runtime_private_path_verified = true := by
   simp [horizonDbPasses]
 
 structure WasmObservation where

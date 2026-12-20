@@ -19,6 +19,8 @@ test("accepts complete observations at the passing boundaries without mutating t
   assert.equal(verifySolverBenchmark(metrics.prerequisites.solver_benchmark, commit), 1_799_999);
 
   metrics.horizondb.resources.pool = metrics.horizondb.resources.pool.toUpperCase();
+  metrics.horizondb.network.connection_endpoint_id = metrics.horizondb.resources.private_endpoint.toUpperCase();
+  metrics.horizondb.network.endpoint_service_id = metrics.horizondb.resources.cluster.toUpperCase();
   assert.doesNotThrow(() => verifyG6Metrics(metrics, commit));
 });
 
@@ -82,10 +84,28 @@ test("HorizonDB verifies ARM resource types and their declared parent hierarchy"
   rejects((m) => { m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "other-cluster"); }, /pool: must belong/);
   rejects((m) => { m.horizondb.resources.parameter_group = m.horizondb.resources.parameter_group.replace("01234567-", "89abcdef-"); }, /parameter_group: must share/);
   rejects((m) => { m.horizondb.resources.password_method = m.horizondb.resources.password_method.replace("passwordMethod", "entra"); }, /resources\.password_method: expected/);
-  rejects((m) => { m.horizondb.resources.firewall_rule = m.horizondb.resources.firewall_rule.replace("synthetic-pool", "other-pool"); }, /firewall_rule: must belong/);
+  rejects((m) => {
+    const resources = m.horizondb.resources;
+    resources.private_endpoint_connection = resources.private_endpoint_connection.replace("synthetic-cluster", "other-cluster");
+  }, /private_endpoint_connection: must belong/);
   rejects((m) => { m.horizondb.preloaded_libraries.pop(); }, /preloaded_libraries/);
   rejects((m) => { m.horizondb.schemas.pop(); }, /schemas/);
   rejects((m) => { m.horizondb.production_smoke_verified = false; }, /production_smoke_verified/);
+});
+
+test("HorizonDB requires a ready, approved read-write private endpoint that the runtime actually uses", () => {
+  rejects((m) => { delete m.horizondb.network; }, /horizondb\.network: required field/);
+  rejects((m) => { m.horizondb.resources.private_endpoint = m.horizondb.resources.cluster; }, /private_endpoint: expected.*Microsoft.Network/);
+  for (const [field, invalid] of [
+    ["public_access", "Enabled"], ["connection_status", "Pending"], ["endpoint_state", "Failed"],
+    ["endpoint_group_ids", ["synthetic-pool"]], ["endpoint_group_ids", ["synthetic-cluster", "synthetic-pool"]],
+    ["runtime_private_path_verified", false],
+  ]) {
+    rejects((m) => { m.horizondb.network[field] = invalid; }, new RegExp(`horizondb\\.network\\.${field}:`));
+  }
+  for (const field of ["connection_endpoint_id", "endpoint_service_id"]) {
+    rejects((m) => { m.horizondb.network[field] += "-other"; }, new RegExp(`${field}: must match`));
+  }
 });
 
 test("G3-4 rejects stale SHA, a pruned workload, and incorrect or boundary p95", () => {

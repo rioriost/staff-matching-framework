@@ -434,7 +434,7 @@
       "sub_theorems": [],
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
-      "description": "Lean models the required resource-alignment verdicts, lifecycle states, libraries, schemas and live functional observations. Native tests exercise parsing and alignment of actual ARM ID shapes.",
+      "description": "Lean requires ready HorizonDB resources and live functional observations, disabled public access, an approved and provisioned private endpoint linked to the cluster's read-write group, and verified runtime private connectivity. Native tests exercise the ARM ID shapes and link alignment.",
       "ci_gates": ["G0", "G6"]
     },
     {

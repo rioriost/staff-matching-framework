@@ -47,9 +47,11 @@ check("stamp", (fields) => validates((m) => Object.assign(m.stamp, fields)));
 check("pitr", pitrAllowed);
 check("pitr_window", drillInWindow);
 check("pitr_systems", ({ systems }) => validates((m) => { m.pitr.systems = systems; }));
-check("horizondb", ({ resource_hierarchy_verified, ...fields }) => validates((m) => {
+check("horizondb", ({ resource_hierarchy_verified, private_endpoint_links_verified, network, ...fields }) => validates((m) => {
   Object.assign(m.horizondb, fields);
+  Object.assign(m.horizondb.network, network);
   if (!resource_hierarchy_verified) m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "another-cluster");
+  if (!private_endpoint_links_verified) m.horizondb.network.connection_endpoint_id += "-other";
 }));
 for (const platform of ["linux", "macos"]) {
   check(`wasm.${platform}`, (fields) => validates((m) => {
