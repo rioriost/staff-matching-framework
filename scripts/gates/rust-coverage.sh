@@ -13,6 +13,7 @@ case "$#:$*" in
     : "${STAFFMATCH_TEST_DB_AI_EXECUTE_GRANT_URL:?set the AI approval-grant TLS URL for the current-schema fixture}"
     : "${STAFFMATCH_TEST_DB_PRE_011_URL:?set the restricted TLS URL for the pre-011 fixture}"
     : "${STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH:?set the generated Lean runtime-membership oracle path}"
+    : "${STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH:?set the generated Lean production-candidate-search oracle path}"
     : "${STAFFMATCH_STAMP_GENERATION_ORACLE_PATH:?set the generated Lean Stamp-generation oracle path}"
     : "${STAFFMATCH_STAMP_ROUTING_ORACLE_PATH:?set the generated Lean Stamp-routing oracle path}"
     : "${STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH:?set the generated Lean audit-chain oracle path}"

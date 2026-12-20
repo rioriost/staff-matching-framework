@@ -283,7 +283,9 @@ psql -v ON_ERROR_STOP=1 -v runtime_role=staffmatch_runtime -f db/grants/producti
 
 本番 BFF の接続ロールは、テナントの状態・配置・所属を参照するだけにします。`saas_control.tenants`、`tenant_placements`、`tenant_user_roles` の所有ロール所属や、テーブルまたは列への書き込み権限がある場合、準備確認と DB を使う API は接続を拒否します。配置の変更は管理用の別資格情報で行います。
 
-本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照と `/api/v1/matching/global-mcmf` を提供します。BFF は起動時に運用者が指定した TLS 接続先だけを使い、署名付きトークンから接続先を選びません。DB は、有効なテナント・所属ロールに加えて、署名済みの `stamp_id`（共有では `shared`、専用では移行先の正規 UUID）と配置世代を照合し、参照トランザクション終了までロックを保持します。専用 DB は有効化済みの対象テナントだけを受け付けます。従来の v1 トークンは世代 1 に固定され、配置変更後は再発行が必要です。テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
+本番 API は `/api/v1/health`、`/api/v1/readyz`、支店で絞った求人・スタッフ参照、求人別候補検索と `/api/v1/matching/global-mcmf` を提供します。BFF は起動時に運用者が指定した TLS 接続先だけを使い、署名付きトークンから接続先を選びません。DB は、有効なテナント・所属ロールに加えて、署名済みの `stamp_id`（共有では `shared`、専用では移行先の正規 UUID）と配置世代を照合し、参照トランザクション終了までロックを保持します。専用 DB は有効化済みの対象テナントだけを受け付けます。従来の v1 トークンは世代 1 に固定され、配置変更後は再発行が必要です。テナント管理・PII 開示・所見の投稿と学習・デモ UI は本番では公開しません。
+
+本番の `GET /api/v1/jobs/{job_id}/candidates` は担当支店の募集中求人を対象に、割当と同じ SQL の適格性判定とスコアを使います。Operator と BranchManager に限り、適格者の総数とマスク済み候補をスコア降順・同点ならスタッフ ID 昇順で返します。`limit` は既定 500、1～1,000 件に制限し、適格者が 25,000 人を超える場合は採点せず `422 CANDIDATE_SEARCH_LIMIT_EXCEEDED` を返します。禁止条件に該当する募集中求人は空の候補を返します。この API は不適格理由の列挙、推薦、個人別学習、ピン指定を提供しません。
 
 デモの PII 開示ではテナント ID の完全一致が必要です。Deployment Stamp のスタッフは、スタッフに設定された Stamp ID が呼び出し元の Stamp ID と一致する場合に限り開示判定を続けます。Stamp ID が欠けている場合は既定値で補いません。
 
@@ -403,7 +405,7 @@ bash scripts/gates/verify-gate.sh G4-2
 
 Rust カバレッジを判定するには、`rustup toolchain install nightly-2026-12-19 --profile minimal --component llvm-tools-preview` で計測用ツールチェーンを用意し、`cargo-llvm-cov` 0.9.1 と `jq` が利用できる環境で `bash scripts/gates/rust-coverage.sh` を実行します。製品コードの行・分岐について、ワークスペース全体は 90%・85%、セキュリティは 95%・90%、割当ソルバは 92%・88%、API BFF は 88%・82% を判定します。独立した Wasm ホストは行 90% を判定します。基準未達でも `target/staffmatch-rust-coverage.json` に結果を残します。
 
-TLS 統合テストも計測するには `db/tests/production_api_fixture.sql` で最新と 010 までの隔離 DB を用意し、[CI の接続先変数](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成します。`bash scripts/gates/verify-database-fixture.sh stamp-cutover target/differential-oracles/stamp-cutover.json --with-tls` で作成した移行元・移行先の制限付き接続先を `STAFFMATCH_TEST_STAMP_SOURCE_URL` と `STAFFMATCH_TEST_STAMP_TARGET_URL` に設定します。`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH`、`STAFFMATCH_STAMP_GENERATION_ORACLE_PATH`、`STAFFMATCH_STAMP_ROUTING_ORACLE_PATH`、`STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH` に対応する JSON を指定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。共有 RLS の PII 照合は `STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合のみ含まれます。この計測に本番 DB は使用しません。
+TLS 統合テストも計測するには `db/tests/production_api_fixture.sql` で最新と 010 までの隔離 DB を用意し、[CI の接続先変数](.github/workflows/quality.yml) と `HORIZONDB_CA_CERT` を設定します。`node scripts/gates/verify-lean-coverage.mjs generate target/differential-oracles` でオラクルを生成します。`bash scripts/gates/verify-database-fixture.sh stamp-cutover target/differential-oracles/stamp-cutover.json --with-tls` で作成した移行元・移行先の制限付き接続先を `STAFFMATCH_TEST_STAMP_SOURCE_URL` と `STAFFMATCH_TEST_STAMP_TARGET_URL` に設定します。`STAFFMATCH_RUNTIME_MEMBERSHIP_ORACLE_PATH`、`STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH`、`STAFFMATCH_STAMP_GENERATION_ORACLE_PATH`、`STAFFMATCH_STAMP_ROUTING_ORACLE_PATH`、`STAFFMATCH_AUDIT_CHAIN_ORACLE_PATH` に対応する JSON を指定し、`bash scripts/gates/rust-coverage.sh --with-tls` を実行します。共有 RLS の PII 照合は `STAFFMATCH_SHARED_PII_ORACLE_PATH` を設定した場合のみ含まれます。この計測に本番 DB は使用しません。
 
 G2-3 のセキュリティクレートと G3-2 の割当ソルバの変異スコアは、`cargo-mutants` 27.1.0 と Node.js を用意して判定します。
 

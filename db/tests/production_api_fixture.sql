@@ -214,5 +214,51 @@ WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
 \if :production_runtime_fixture_unfenced
 \else
 \ir stamp_generation_fixture.sql
+
+-- A reproducible scored shortlist uses both lexical evidence and a current published vector.
+UPDATE matching_core.job_orders SET search_query_text = 'fixturehybrid'
+WHERE order_id = 'd743ec31-5d0e-d886-4585-52f9f7ad5e6d';
+UPDATE matching_core.staff_profiles SET resume_search_text = 'fixturehybrid'
+WHERE branch_id = 'b0000000-0000-0000-0000-000000000003' AND display_code = 'LIMIT-STAFF-25';
+INSERT INTO matching_core.job_order_ai_staging
+    (tenant_id, order_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score, gate_status)
+SELECT tenant_id, order_id, revision, '{"contains_discriminatory_terms":false}',
+       ARRAY[1.0, 0.0]::float8[], true, 0.95, 'auto_approved'
+FROM matching_core.job_orders WHERE order_id = 'd743ec31-5d0e-d886-4585-52f9f7ad5e6d';
+INSERT INTO matching_core.staff_ai_staging
+    (tenant_id, staff_id, source_revision, extracted_json, embedding_vec, schema_valid, confidence_score, gate_status)
+SELECT tenant_id, staff_id, revision, '{}', ARRAY[1.0, 0.0]::float8[], true, 0.95, 'auto_approved'
+FROM matching_core.staff_profiles
+WHERE branch_id = 'b0000000-0000-0000-0000-000000000003' AND display_code = 'LIMIT-STAFF-25';
+
+-- A dedicated branch tests one more eligible candidate than a search can rank.
+INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code, assigned_branch_ids)
+VALUES ('11111111-1111-1111-1111-111111111111', '00000000-0000-0000-0000-000000000093',
+        '00000000-0000-0000-0000-000000000093', 'tenant_operator',
+        '{b0000000-0000-0000-0000-000000000008}'::uuid[]);
+
+INSERT INTO matching_core.job_orders (
+    tenant_id, order_id, branch_id, client_id, org_unit_id, job_code, title,
+    work_station_cd, occupation_cd, min_pay_rate, max_pay_rate, bill_rate,
+    start_date, end_date, contract_days, required_qual_codes, search_query_text, workplace_id,
+    dispatch_permitted, minimum_shift_rest_hours
+)
+SELECT o.tenant_id, 'cccccccc-0001-0001-0001-000000000004', 'b0000000-0000-0000-0000-000000000008',
+       o.client_id, o.org_unit_id, 'SEARCH-LIMIT-JOB', 'Search boundary fixture',
+       o.work_station_cd, o.occupation_cd, o.min_pay_rate, o.max_pay_rate, o.bill_rate,
+       o.start_date, o.end_date, o.contract_days, o.required_qual_codes, o.search_query_text,
+       o.workplace_id, o.dispatch_permitted, o.minimum_shift_rest_hours
+FROM matching_core.job_orders o
+WHERE o.order_id = 'cccccccc-0001-0001-0001-000000000001';
+
+INSERT INTO matching_core.staff_profiles (
+    tenant_id, staff_id, branch_id, display_code, masked_name, nearest_station_cd,
+    station_walk_minutes, max_commute_minutes, desired_min_wage, available_from, verified_qual_codes
+)
+SELECT s.tenant_id, md5('search-limit-staff-' || n)::uuid, 'b0000000-0000-0000-0000-000000000008',
+       'SEARCH-LIMIT-STAFF-' || n, 'Search boundary fixture', s.nearest_station_cd,
+       s.station_walk_minutes, s.max_commute_minutes, s.desired_min_wage, s.available_from, s.verified_qual_codes
+FROM matching_core.staff_profiles s CROSS JOIN generate_series(1, 25001) AS staff(n)
+WHERE s.staff_id = 'aaaaaaaa-0001-0001-0001-000000000001';
 \endif
 \unset production_runtime_fixture_unfenced

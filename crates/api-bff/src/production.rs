@@ -24,6 +24,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/readyz", get(readyz_handler))
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/{id}", get(job))
+        .route("/api/v1/jobs/{id}/candidates", get(job_candidates))
         .route("/api/v1/staff", get(staff))
         .route("/api/v1/staff/{id}", get(staff_member))
         .route(
@@ -50,6 +51,12 @@ fn unavailable(err: impl std::fmt::Display) -> Response {
 fn forbidden() -> Response {
     RequestError(StatusCode::FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED").into_response()
 }
+
+fn resource_not_found() -> Response {
+    RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
+}
+
+const MAX_DISPATCH_EDGES: i64 = 25_000;
 
 fn graph_limit_exceeded() -> Response {
     RequestError(
@@ -91,6 +98,23 @@ fn authorize(
         user,
         generation,
     })
+}
+
+fn authorize_matching_actor(
+    state: &AppState,
+    headers: &HeaderMap,
+    tenant: Option<&str>,
+    operator: Option<&str>,
+) -> Result<TenantPrincipal, Response> {
+    let principal = authorize(state, headers, tenant)?;
+    if !matches!(
+        principal.claims.role,
+        AppRole::Operator | AppRole::BranchManager
+    ) || operator.is_some_and(|id| id != principal.claims.principal_id)
+    {
+        return Err(forbidden());
+    }
+    Ok(principal)
 }
 
 async fn tenant_transaction<'a>(
@@ -234,9 +258,7 @@ async fn read(
         return items
             .next()
             .map(|item| Json(json!({(key): item})))
-            .ok_or_else(|| {
-                RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
-            });
+            .ok_or_else(resource_not_found);
     }
     Ok(Json(
         json!({(key): items.collect::<Vec<_>>(), "limit": limit, "offset": offset}),
@@ -278,6 +300,102 @@ async fn staff_member(
 }
 
 #[derive(Deserialize)]
+struct CandidateQuery {
+    tenant_id: Option<String>,
+    operator_id: Option<String>,
+    limit: Option<i64>,
+    include_ineligible: Option<bool>,
+    pins: Option<String>,
+}
+
+fn candidate_search_window(eligible: i64, requested: Option<i64>) -> Option<(i64, i64)> {
+    let limit = requested.unwrap_or(500).clamp(1, 1000);
+    (eligible <= MAX_DISPATCH_EDGES).then_some((limit, eligible.min(limit)))
+}
+
+async fn job_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(req): Query<CandidateQuery>,
+    Path(job): Path<Uuid>,
+) -> ApiResult {
+    let principal = authorize_matching_actor(
+        &state,
+        &headers,
+        req.tenant_id.as_deref(),
+        req.operator_id.as_deref(),
+    )?;
+    if req.include_ineligible == Some(true)
+        || req.pins.as_ref().is_some_and(|pins| !pins.is_empty())
+    {
+        return Err(RequestError(
+            StatusCode::BAD_REQUEST,
+            "PRODUCTION_CANDIDATE_OPTION_UNSUPPORTED",
+        )
+        .into_response());
+    }
+    state
+        .horizon_repo
+        .with_runtime_client(state.execution_mode, |mut client| async move {
+            let (tx, branches) = tenant_transaction(&mut client, &principal).await?;
+            let tenant = principal.tenant;
+            let branch: Uuid = tx
+                .query_opt(
+                    "SELECT branch_id FROM matching_core.job_orders
+                     WHERE tenant_id = $1 AND order_id = $2 AND branch_id = ANY($3) AND status = 'open'",
+                    &[&tenant, &job, &branches],
+                )
+                .await
+                .map_err(unavailable)?
+                .ok_or_else(resource_not_found)?
+                .try_get(0)
+                .map_err(unavailable)?;
+            let orders = vec![job];
+            let eligible: i64 = tx.query_one(
+                "SELECT count(*) FROM (
+                    SELECT 1 FROM matching_core.eligible_candidate_pairs($1, $2,
+                        matching_core.verified_dispatch_order_ids($1, $2, $3))
+                    LIMIT $4
+                 ) bounded",
+                &[&tenant, &branch, &orders, &(MAX_DISPATCH_EDGES + 1)],
+            ).await.map_err(unavailable)?.try_get(0).map_err(unavailable)?;
+            let (limit, expected) = candidate_search_window(eligible, req.limit).ok_or_else(|| {
+                RequestError(StatusCode::UNPROCESSABLE_ENTITY, "CANDIDATE_SEARCH_LIMIT_EXCEEDED")
+                    .into_response()
+            })?;
+            let candidates = if eligible == 0 {
+                Vec::new()
+            } else {
+                let rows = tx.query(
+                    "SELECT jsonb_build_object('staff_id', e.staff_id, 'staff_code', s.display_code,
+                        'staff_masked_name', s.masked_name, 'score_bp', e.score_bp)
+                     FROM (
+                        SELECT staff_id, score_bp FROM matching_core.verified_dispatch_edges($1, $2, $3, $4)
+                        ORDER BY score_bp DESC, staff_id LIMIT $5
+                     ) e
+                     JOIN matching_core.staff_profiles s ON s.tenant_id = $1 AND s.branch_id = $2 AND s.staff_id = e.staff_id
+                     ORDER BY e.score_bp DESC, e.staff_id",
+                    &[&tenant, &branch, &principal.user, &orders, &limit],
+                ).await.map_err(unavailable)?;
+                if rows.len() as i64 != expected {
+                    return Err(unavailable("Scored candidate rows do not match the admitted search"));
+                }
+                rows.iter().map(|row| row.try_get::<_, Value>(0)).collect::<Result<Vec<_>, _>>().map_err(unavailable)?
+            };
+            tx.commit().await.map_err(unavailable)?;
+            Ok(Json(json!({
+                "job": { "job_id": job, "tenant_id": tenant },
+                "evaluation_scope": "verified_eligible_only",
+                "eligible_count": eligible,
+                "limit": limit,
+                "candidates": candidates
+            })))
+        })
+        .await
+        .map_err(unavailable)?
+}
+
+#[derive(Deserialize)]
 struct AllocationRequest {
     tenant_id: Option<String>,
     operator_id: Option<String>,
@@ -291,17 +409,12 @@ async fn allocate(
     Json(req): Json<AllocationRequest>,
 ) -> ApiResult {
     let start = std::time::Instant::now();
-    let principal = authorize(&state, &headers, req.tenant_id.as_deref())?;
-    if !matches!(
-        principal.claims.role,
-        AppRole::Operator | AppRole::BranchManager
-    ) || req
-        .operator_id
-        .as_ref()
-        .is_some_and(|id| id != &principal.claims.principal_id)
-    {
-        return Err(forbidden());
-    }
+    let principal = authorize_matching_actor(
+        &state,
+        &headers,
+        req.tenant_id.as_deref(),
+        req.operator_id.as_deref(),
+    )?;
     let permit = allocation_slot.try_acquire_owned().map_err(|_| {
         let mut response =
             RequestError(StatusCode::SERVICE_UNAVAILABLE, "ALLOCATION_BUSY").into_response();
@@ -401,14 +514,9 @@ async fn load_allocation_graph(
         jobs.push((order, row.get::<_, String>(3), row.get::<_, String>(4)));
     }
     let target_index = delta_job_id
-        .map(|id| {
-            job_index.get(&id).copied().ok_or_else(|| {
-                RequestError(StatusCode::NOT_FOUND, "RESOURCE_NOT_FOUND").into_response()
-            })
-        })
+        .map(|id| job_index.get(&id).copied().ok_or_else(resource_not_found))
         .transpose()?;
 
-    const MAX_EDGES: i64 = 25_000;
     let order_ids: Vec<_> = jobs.iter().map(|(id, _, _)| *id).collect();
     let eligible_edges: i64 = tx
         .query_one(
@@ -425,12 +533,12 @@ async fn load_allocation_graph(
                  CROSS JOIN LATERAL matching_core.eligible_candidate_pairs($1, v.branch_id, v.order_ids)
                  LIMIT $3
              ) bounded",
-            &[&tenant, &order_ids, &(MAX_EDGES + 1)],
+            &[&tenant, &order_ids, &(MAX_DISPATCH_EDGES + 1)],
         )
         .await
         .map_err(unavailable)?
         .get(0);
-    if eligible_edges > MAX_EDGES {
+    if eligible_edges > MAX_DISPATCH_EDGES {
         return Err(graph_limit_exceeded());
     }
 
@@ -536,6 +644,169 @@ mod tests {
             String::from_utf8_lossy(&body)
         );
         serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the generated Lean search oracle and disposable production TLS fixture"]
+    async fn lean4_production_candidate_search_matches_tls_router() {
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            eligible: i64,
+            requested: Option<i64>,
+            expected: Option<(i64, i64)>,
+            route: Option<String>,
+        }
+
+        let oracle = std::env::var_os("STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH")
+            .expect("set STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH");
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+        let url = std::env::var("STAFFMATCH_TEST_DB_URL").expect("set STAFFMATCH_TEST_DB_URL");
+        let repo = HorizonDbRepository::with_connection_config(Some(url), "require");
+        let app = build_app(AppState::new_production(repo, SECRET).unwrap());
+        let mut seen = std::collections::HashSet::new();
+        let mut route_cases = 0;
+        for case in cases {
+            assert!(seen.insert((case.eligible, case.requested)));
+            assert_eq!(
+                candidate_search_window(case.eligible, case.requested),
+                case.expected,
+                "{case:?}"
+            );
+            let Some(route) = case.route.as_deref() else {
+                continue;
+            };
+            let (actor, job) = match route {
+                "ranked" => (
+                    "00000000-0000-0000-0000-000000000095",
+                    "d743ec31-5d0e-d886-4585-52f9f7ad5e6d",
+                ),
+                "prohibited" => (
+                    "00000000-0000-0000-0000-000000000099",
+                    "cccccccc-0001-0001-0001-000000000003",
+                ),
+                "oversized" => (
+                    "00000000-0000-0000-0000-000000000093",
+                    "cccccccc-0001-0001-0001-000000000004",
+                ),
+                _ => panic!("unexpected oracle route: {route}"),
+            };
+            let token = issue_signed_principal_token(
+                SECRET,
+                actor,
+                TENANT,
+                "shared",
+                AppRole::Operator,
+                u64::MAX,
+            );
+            route_cases += 1;
+            let filter = case
+                .requested
+                .map_or_else(String::new, |limit| format!("&limit={limit}"));
+            let req = Request::get(format!(
+                "/api/v1/jobs/{job}/candidates?tenant_id={TENANT}&operator_id={actor}{filter}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+            let Some((limit, count)) = case.expected else {
+                let body = error_response(&app, req, StatusCode::UNPROCESSABLE_ENTITY).await;
+                assert_eq!(body, json!({"error": "CANDIDATE_SEARCH_LIMIT_EXCEEDED"}));
+                continue;
+            };
+            let response = app.clone().oneshot(req).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{case:?}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["evaluation_scope"], "verified_eligible_only");
+            assert_eq!(body["job"], json!({"job_id": job, "tenant_id": TENANT}));
+            assert_eq!(body["limit"], limit);
+            assert_eq!(body["eligible_count"], case.eligible);
+            let candidates = body["candidates"].as_array().unwrap();
+            assert_eq!(candidates.len() as i64, count);
+            if route == "ranked" {
+                assert_eq!(candidates[0]["staff_code"], "LIMIT-STAFF-25");
+                if let Some(next) = candidates.get(1) {
+                    assert!(
+                        candidates[0]["score_bp"].as_i64().unwrap()
+                            > next["score_bp"].as_i64().unwrap()
+                    );
+                }
+            }
+            assert!(candidates.windows(2).all(|pair| {
+                let a = pair[0]["score_bp"].as_i64().unwrap();
+                let b = pair[1]["score_bp"].as_i64().unwrap();
+                a > b
+                    || (a == b
+                        && pair[0]["staff_id"].as_str().unwrap()
+                            < pair[1]["staff_id"].as_str().unwrap())
+            }));
+            assert!(candidates
+                .iter()
+                .all(|row| row.as_object().unwrap().len() == 4
+                    && row["staff_code"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("LIMIT-STAFF-")));
+        }
+        assert_eq!(seen.len(), 11);
+        assert_eq!(route_cases, 10);
+
+        let actor = "00000000-0000-0000-0000-000000000099";
+        let token = issue_signed_principal_token(
+            SECRET,
+            actor,
+            TENANT,
+            "shared",
+            AppRole::Operator,
+            u64::MAX,
+        );
+        for (job, query, status, code) in [
+            (
+                "cccccccc-0001-0001-0001-000000000002",
+                "",
+                StatusCode::NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
+            ),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                "",
+                StatusCode::NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
+            ),
+            (
+                "cccccccc-0001-0001-0001-000000000001",
+                "?operator_id=00000000-0000-0000-0000-000000000095",
+                StatusCode::FORBIDDEN,
+                "TENANT_MEMBERSHIP_REQUIRED",
+            ),
+            (
+                "cccccccc-0001-0001-0001-000000000001",
+                "?include_ineligible=true",
+                StatusCode::BAD_REQUEST,
+                "PRODUCTION_CANDIDATE_OPTION_UNSUPPORTED",
+            ),
+            (
+                "cccccccc-0001-0001-0001-000000000001",
+                "?pins=aaaaaaaa-0001-0001-0001-000000000001",
+                StatusCode::BAD_REQUEST,
+                "PRODUCTION_CANDIDATE_OPTION_UNSUPPORTED",
+            ),
+        ] {
+            let request = Request::get(format!("/api/v1/jobs/{job}/candidates{query}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                error_response(&app, request, status).await,
+                json!({"error": code})
+            );
+        }
     }
 
     #[tokio::test]

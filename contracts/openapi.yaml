@@ -345,7 +345,15 @@ paths:
   /api/v1/jobs/{job_id}/candidates:
     get:
       operationId: evaluateJobCandidates
-      summary: Evaluate all tenant staff for a selected job requisition (returns recommended, eligible, and ineligible candidates with legal/qualification reasons, 5-axis radar breakdown, commute geometry, and operator pins)
+      summary: Search verified eligible candidates for one open job
+      description: >-
+        Production uses the current signed Operator or BranchManager membership and an assigned branch.
+        It ranks staff that pass the same SQL eligibility and scoring path as allocation.
+        Production returns only masked eligible candidates, not recommendations, ineligible reasons,
+        personalized scores, pins, or feedback. Demo mode retains its full evaluation response.
+      security:
+        - signedPrincipal: []
+        - {}
       parameters:
         - name: job_id
           in: path
@@ -355,35 +363,58 @@ paths:
         - name: operator_id
           in: query
           required: false
-          description: The demo uses personalized weights only for an operator in the selected tenant; otherwise it uses the standard demo weights.
+          description: In production this must match the signed actor if supplied. In demo mode it selects personalized weights only for an operator in the selected tenant.
           schema:
             type: string
         - name: pins
           in: query
           required: false
-          description: Comma-separated staff IDs pinned by the operator
+          description: Comma-separated staff IDs pinned by the operator in demo mode only; production rejects nonempty values.
           schema:
             type: string
         - name: include_ineligible
           in: query
           required: false
+          description: Demo only; production rejects true.
           schema:
             type: boolean
         - name: limit
           in: query
           required: false
-          description: Maximum candidate rows returned, including ineligible candidates. Summary counts reflect the full evaluation. The effective limit is clamped to 1–1000.
+          description: The effective limit is clamped to 1–1000. Production counts all verified eligible staff before applying the limit. The demo limit includes ineligible rows.
           schema:
             type: integer
-            minimum: 0
+            format: int64
             default: 500
+        - name: tenant_id
+          in: query
+          required: false
+          description: If supplied to production, must match the authenticated tenant.
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
-          description: Per-job candidate evaluation list
+          description: A masked production shortlist or demo candidate evaluation
           content:
             application/json:
               schema:
-                type: object
+                oneOf:
+                  - $ref: "#/components/schemas/ProductionCandidateSearch"
+                  - type: object
+                    required: [job, summary, candidates]
+        "400":
+          description: Invalid input or unsupported production candidate options
+        "401":
+          description: Production requires a valid signed principal
+        "403":
+          $ref: "#/components/responses/ProductionReadForbidden"
+        "404":
+          description: No open job with this ID is visible to the production actor
+        "422":
+          description: More than 25,000 verified eligible staff; production rejects the search without scoring
+        "503":
+          description: The production database or consistent scored results are unavailable
   /api/v1/operators:
     get:
       operationId: listDemoTenantOperators
@@ -905,6 +936,39 @@ components:
         Production read access is not authorized. A signed `stamp_id` other than `shared`
         returns `{"error":"TENANT_MEMBERSHIP_REQUIRED"}` before database setup.
   schemas:
+    ProductionCandidateSearch:
+      type: object
+      required: [job, evaluation_scope, eligible_count, limit, candidates]
+      properties:
+        job:
+          type: object
+          required: [job_id, tenant_id]
+          properties:
+            job_id: { type: string, format: uuid }
+            tenant_id: { type: string, format: uuid }
+        evaluation_scope:
+          type: string
+          enum: [verified_eligible_only]
+        eligible_count:
+          type: integer
+          minimum: 0
+          maximum: 25000
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        candidates:
+          type: array
+          description: Sorted by score descending, then staff ID ascending. An open job that fails the dispatch preflight returns an empty list.
+          maxItems: 1000
+          items:
+            type: object
+            required: [staff_id, staff_code, staff_masked_name, score_bp]
+            properties:
+              staff_id: { type: string, format: uuid }
+              staff_code: { type: string }
+              staff_masked_name: { type: string }
+              score_bp: { type: integer, format: int64 }
     HealthStatus:
       type: object
       required: [status, execution_mode]

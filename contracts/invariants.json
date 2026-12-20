@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 215,
+  "theorems_count": 216,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -93,6 +93,22 @@
         "db/tests/pgtap/joint/short_dispatch_oracle.sql"
       ],
       "ci_gates": ["G0", "G1", "G3"]
+    },
+    {
+      "id": "INV-SEARCH-41",
+      "name": "production_candidate_search_returns_bounded_verified_windows",
+      "lean_module": "StaffMatchingSpec.CandidateEligibility",
+      "lean_theorem": "production_candidate_search_admits_only_bounded_complete_windows",
+      "lean_definitions": ["productionCandidateSearchWindow"],
+      "sub_theorems": [],
+      "proof_suites": ["production-candidate-search", "production-candidate", "runtime-membership", "matching-feature-score"],
+      "requires_tls": true,
+      "requires_postgres": true,
+      "description": "Lean specifies when a single open job's eligible population can be ranked and the exact number of rows the requested window must return. A mandatory TLS test drives the signed production router and its restricted SQL role with generated cases. Other bound suites verify the underlying membership, candidate eligibility and scoring policies.",
+      "rust_target": "crates/api-bff::production::{job_candidates,candidate_search_window}",
+      "rust_tests": ["crates/api-bff::production::tests::lean4_production_candidate_search_matches_tls_router"],
+      "sql_tests": ["db/tests/production_api_fixture.sql"],
+      "ci_gates": ["G0", "G1", "G6"]
     },
     {
       "id": "INV-LEARN-04",
@@ -875,6 +891,12 @@
     "production-candidate": {
       "oracle": ["--production-candidate"],
       "postgres": { "file": "db/tests/pgtap/joint/candidate_eligibility.sql", "variable": "production_candidate_file", "assertions": 139 }
+    },
+    "production-candidate-search": {
+      "tls": true,
+      "oracle": ["--production-candidate-search"],
+      "oracle_env": "STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH",
+      "rust": {"staff-matching-api-bff": ["production::tests::lean4_production_candidate_search_matches_tls_router"]}
     },
     "feedback": {
       "oracle": ["--count", "10000"],

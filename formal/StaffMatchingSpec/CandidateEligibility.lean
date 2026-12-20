@@ -76,4 +76,29 @@ theorem production_candidate_requires_available_qualified_staff_and_applicable_w
   cases commuteMinutes <;> simp [productionCandidateEligible, Bool.and_eq_true, List.all_eq_true,
     List.contains_iff_mem, and_assoc]
 
+def productionCandidateSearchWindow (eligible : Nat) (requested : Option Int) :
+    Option (Int × Nat) :=
+  if eligible ≤ 25000 then
+    let limit := min 1000 (max 1 (requested.getD 500))
+    some (limit, min eligible limit.toNat)
+  else none
+
+theorem production_candidate_search_admits_only_bounded_complete_windows
+    (eligible : Nat) (requested : Option Int) (limit : Int) (returned : Nat) :
+    productionCandidateSearchWindow eligible requested = some (limit, returned) ↔
+      eligible ≤ 25000 ∧ limit = min 1000 (max 1 (requested.getD 500)) ∧
+      returned = min eligible limit.toNat := by
+  by_cases h : eligible ≤ 25000
+  · change (if eligible ≤ 25000 then
+          some (min 1000 (max 1 (requested.getD 500)),
+            min eligible (min 1000 (max 1 (requested.getD 500))).toNat)
+        else none) = _ ↔ _
+    rw [if_pos h, Option.some.injEq, Prod.mk.injEq, iff_true_intro h, true_and]
+    constructor
+    · rintro ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl⟩
+    · rintro ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl⟩
+  · simp [productionCandidateSearchWindow, h]
+
 end StaffMatchingSpec
