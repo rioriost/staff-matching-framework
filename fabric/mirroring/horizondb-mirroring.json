@@ -17,7 +17,9 @@
       "mobile_phone",
       "email",
       "my_number",
-      "bank_account_number"
+      "bank_account_number",
+      "operator_name",
+      "early_termination_reason"
     ]
   },
   "mirroredTables": [
@@ -69,8 +71,7 @@
         "end_date",
         "retained_180d",
         "actual_commute_minutes",
-        "actual_monthly_overtime_min",
-        "early_termination_reason"
+        "actual_monthly_overtime_min"
       ]
     },
     {
@@ -94,7 +95,6 @@
       "includedColumns": [
         "tenant_id",
         "operator_id",
-        "operator_name",
         "skill_weight_bp",
         "graph_weight_bp",
         "commute_weight_bp",

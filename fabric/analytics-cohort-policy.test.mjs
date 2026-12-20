@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertCohortOracle, assertDeclaredCohortConstants, compileCohortPolicy } from "./analytics-cohort-policy.mjs";
+import {
+  assertAnalyticsProjections,
+  assertCohortOracle,
+  assertDeclaredCohortConstants,
+  compileCohortPolicy,
+} from "./analytics-cohort-policy.mjs";
 
 const source = JSON.parse(readFileSync(new URL("semantic-model/model.bim", import.meta.url), "utf8"));
+const mirror = JSON.parse(readFileSync(new URL("mirroring/horizondb-mirroring.json", import.meta.url), "utf8"));
+const grounding = JSON.parse(readFileSync(new URL("copilot-iq/copilot-grounding.json", import.meta.url), "utf8"));
 const firstMeasure = (bim) => bim.model.tables[0].measures[0];
 const deltaMeasure = (bim) => bim.model.tables[0].measures[3];
 const change = (getMeasure, from, to) => (bim) => {
@@ -37,6 +44,33 @@ for (const [name, mutate, error] of [
     assert.throws(() => compileCohortPolicy(mutated), error);
   });
 }
+
+test("rejects exclusion drift and reintroduction of sensitive mirror, model or grounding fields", () => {
+  assertAnalyticsProjections(mirror, source, grounding);
+  const missingExclusion = structuredClone(mirror);
+  missingExclusion.securityPolicy.excludedColumnsGlobal =
+    missingExclusion.securityPolicy.excludedColumnsGlobal.filter((name) => name !== "operator_name");
+  assert.throws(() => assertAnalyticsProjections(missingExclusion, source, grounding), /Missing required mirror exclusion/);
+
+  const unsafeMirror = structuredClone(mirror);
+  unsafeMirror.mirroredTables.find(({ targetDeltaTable }) => targetDeltaTable === "DimOperator")
+    .includedColumns.push("Operator_Name");
+  assert.throws(() => assertAnalyticsProjections(unsafeMirror, source, grounding), /Prohibited or missing mirror projection: DimOperator/);
+
+  const unsafeModel = structuredClone(source);
+  unsafeModel.model.tables.find(({ name }) => name === "FactPlacements")
+    .columns.push({ name: "EARLY_TERMINATION_REASON", dataType: "string" });
+  assert.throws(() => assertAnalyticsProjections(mirror, unsafeModel, grounding), /Prohibited model projection: FactPlacements/);
+
+  const unsafeGrounding = structuredClone(grounding);
+  unsafeGrounding.goldenAnalyticalScenarios[0].exampleDaxQuery = unsafeGrounding.goldenAnalyticalScenarios[0]
+    .exampleDaxQuery.replace("[operator_id]", "[ Operator_Name ]");
+  assert.throws(() => assertAnalyticsProjections(mirror, source, unsafeGrounding), /Prohibited analytical example projection/);
+
+  const unsafeSynonyms = structuredClone(grounding);
+  unsafeSynonyms.linguisticSynonyms["オペレータ"].push("DimOperator[operator_name]");
+  assert.throws(() => assertAnalyticsProjections(mirror, source, unsafeSynonyms), /Prohibited grounding synonym/);
+});
 
 test("checks source-derived threshold and scaling against expected results", () => {
   const baseline = compileCohortPolicy(source);

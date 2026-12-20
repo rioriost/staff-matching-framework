@@ -30,6 +30,46 @@ const factColumns = { tenant_id: "string", operator_id: "string", staff_id: "str
   ...Object.fromEntries(baseMeasures.map(({ field, type }) => [field, type])) };
 const dimensionColumns = { tenant_id: "string", operator_id: "string" };
 
+const prohibitedAnalyticsColumns = [
+  "encrypted_pii_class_a", "encrypted_pii_class_b", "legal_full_name", "mobile_phone", "email",
+  "my_number", "bank_account_number", "operator_name", "early_termination_reason",
+];
+const prohibited = new Set(prohibitedAnalyticsColumns);
+const projectionAllowed = (columns) => columns.every((name) => !prohibited.has(name.toLowerCase()));
+
+export function assertAnalyticsProjections(mirroring, bim, grounding) {
+  const exclusions = new Set(mirroring.securityPolicy.excludedColumnsGlobal.map((name) => name.toLowerCase()));
+  for (const column of prohibitedAnalyticsColumns) {
+    assert.ok(exclusions.has(column), `Missing required mirror exclusion: ${column}`);
+  }
+  for (const { sourceSchema, targetDeltaTable, includedColumns } of mirroring.mirroredTables) {
+    assert.ok(!["pii_vault", "tenant_pii_vault"].includes(sourceSchema.toLowerCase()),
+      `PII vault schema "${sourceSchema}" configured as a mirroring source`);
+    assert.ok(Array.isArray(includedColumns) && includedColumns.length > 0 &&
+      projectionAllowed(includedColumns) && includedColumns.every((name) => !exclusions.has(name.toLowerCase())),
+    `Prohibited or missing mirror projection: ${targetDeltaTable}`);
+  }
+  for (const table of bim.model.tables) {
+    assert.ok(projectionAllowed(table.columns.map(({ name }) => name)),
+      `Prohibited model projection: ${table.name}`);
+  }
+  const fieldNames = (text) => Array.from(text.matchAll(/\[\s*([A-Za-z_]\w*)\s*\]/g), (match) => match[1]);
+  const synonyms = Object.values(grounding.linguisticSynonyms).flat();
+  assert.ok(projectionAllowed(synonyms.flatMap(fieldNames)), "Prohibited grounding synonym");
+  for (const scenario of grounding.goldenAnalyticalScenarios) {
+    assert.ok(projectionAllowed(fieldNames(scenario.exampleDaxQuery)),
+      `Prohibited analytical example projection: ${scenario.scenarioId}`);
+  }
+}
+
+export function assertAnalyticsProjectionOracle(oracle) {
+  assert.deepEqual(oracle.prohibited_columns, prohibitedAnalyticsColumns, "Lean and JavaScript column exclusions differ");
+  assert.ok(Array.isArray(oracle.projection_cases) && oracle.projection_cases.length > 0, "Missing Lean projection cases");
+  for (const { columns, allowed } of oracle.projection_cases) {
+    assert.equal(projectionAllowed(columns), allowed, `Analytics projection oracle mismatch: ${columns.join(", ")}`);
+  }
+}
+
 // This is a whole-expression recognizer, not a general DAX interpreter. Quoted names and bracketed
 // identifiers are single tokens; unknown operators, comments and unconsumed tokens are rejected.
 function tokens(source, label) {

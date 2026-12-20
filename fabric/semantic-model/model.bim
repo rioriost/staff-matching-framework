@@ -16,8 +16,7 @@
           { "name": "staff_id", "dataType": "string" },
           { "name": "retained_180d", "dataType": "int64" },
           { "name": "actual_commute_minutes", "dataType": "double" },
-          { "name": "actual_monthly_overtime_min", "dataType": "double" },
-          { "name": "early_termination_reason", "dataType": "string" }
+          { "name": "actual_monthly_overtime_min", "dataType": "double" }
         ],
         "measures": [
           {
@@ -47,7 +46,6 @@
         "columns": [
           { "name": "tenant_id", "dataType": "string" },
           { "name": "operator_id", "dataType": "string" },
-          { "name": "operator_name", "dataType": "string" },
           { "name": "skill_weight_bp", "dataType": "int64" },
           { "name": "graph_weight_bp", "dataType": "int64" },
           { "name": "commute_weight_bp", "dataType": "int64" },

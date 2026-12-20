@@ -99,7 +99,13 @@ private def caseJson (name : String) (context : Context) (rows : List Placement)
   ]
 
 def json : Json :=
+  let projectionCases :=
+    [["tenant_id", "operator_id", "retained_180d"], ["tenant_id", "actual_commute_minutes"]] ++
+      prohibitedAnalyticsColumns.flatMap fun column => [[column], ["tenant_id", column.toUpper]]
   Json.mkObj [("schema_version", toJson (1 : Nat)), ("case_count", toJson cases.length),
-    ("cases", toJson (cases.map fun (name, context, rows) => caseJson name context rows))]
+    ("cases", toJson (cases.map fun (name, context, rows) => caseJson name context rows)),
+    ("prohibited_columns", toJson prohibitedAnalyticsColumns),
+    ("projection_cases", toJson (projectionCases.map fun columns =>
+      Json.mkObj [("columns", toJson columns), ("allowed", toJson (analyticsProjectionAllowed columns))]))]
 
 end AnalyticsCohortOracle

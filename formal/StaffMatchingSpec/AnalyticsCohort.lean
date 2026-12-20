@@ -77,6 +77,18 @@ def retentionDelta (ctx : Context) (rows : List Placement) : Option Amount :=
   guardedDelta (guardedAggregate .retention ctx.tenantId (operatorScope ctx) rows)
     (guardedAggregate .retention ctx.tenantId (tenantScope ctx) rows)
 
+def prohibitedAnalyticsColumns : List String :=
+  ["encrypted_pii_class_a", "encrypted_pii_class_b", "legal_full_name", "mobile_phone", "email",
+    "my_number", "bank_account_number", "operator_name", "early_termination_reason"]
+
+def analyticsProjectionAllowed (columns : List String) : Bool :=
+  columns.all fun column => !prohibitedAnalyticsColumns.contains column.toLower
+
+theorem analytics_projection_allowed_iff (columns : List String) :
+    analyticsProjectionAllowed columns = true ↔
+      ∀ column ∈ columns, column.toLower ∉ prohibitedAnalyticsColumns := by
+  simp [analyticsProjectionAllowed, List.all_eq_true]
+
 theorem retention_observed_iff (row : Placement) (value : Int) :
     observedValue .retention row = some value ↔
       row.retained = some value ∧ (value = 0 ∨ value = 1) := by

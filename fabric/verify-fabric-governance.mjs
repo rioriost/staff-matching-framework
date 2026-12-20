@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  assertAnalyticsProjectionOracle,
+  assertAnalyticsProjections,
   assertCohortOracle,
   assertDeclaredCohortConstants,
   compileCohortPolicy,
@@ -30,18 +32,7 @@ if (
   throw new Error("Missing SecurityControl=Ignore or CostControl=Ignore in horizondb-mirroring.json");
 }
 
-// 2. Check configured vault and column exclusions, not mirrored data.
-const forbiddenCols = new Set(mirroring.securityPolicy.excludedColumnsGlobal);
-for (const table of mirroring.mirroredTables) {
-  if (["pii_vault", "tenant_pii_vault"].includes(table.sourceSchema.toLowerCase())) {
-    throw new Error(`PII vault schema "${table.sourceSchema}" configured as a mirroring source`);
-  }
-  for (const col of table.includedColumns) {
-    if (forbiddenCols.has(col)) {
-      throw new Error(`Forbidden PII column "${col}" found in mirrored table ${table.targetDeltaTable}`);
-    }
-  }
-}
+assertAnalyticsProjections(mirroring, modelBim, copilotIq);
 
 // 3. Recognize complete DAX definitions and their model/RLS context, then optionally run the Lean oracle.
 const policy = compileCohortPolicy(modelBim);
@@ -49,6 +40,7 @@ const oraclePath = process.env.STAFFMATCH_ANALYTICS_COHORT_ORACLE_PATH;
 const oracleSource = args.length ? 0 : oraclePath;
 if (oracleSource !== undefined) {
   const oracle = JSON.parse(fs.readFileSync(oracleSource, "utf8"));
+  assertAnalyticsProjectionOracle(oracle);
   const checked = assertCohortOracle(policy, oracle);
   console.log(`[OK] Analytics cohort source conformance: ${checked} Lean oracle cases against model.bim.`);
 } else if (process.env.STAFFMATCH_REQUIRE_LEAN_ORACLES === "1") {

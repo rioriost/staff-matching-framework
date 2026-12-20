@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 227,
+  "theorems_count": 228,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -649,7 +649,8 @@
       "lean_definitions": [
         "AnalyticsCohort.OperatorKey", "AnalyticsCohort.observedValue", "AnalyticsCohort.contributingRows",
         "AnalyticsCohort.contributingStaff", "AnalyticsCohort.operatorScope", "AnalyticsCohort.tenantScope",
-        "AnalyticsCohort.guardedAggregate", "AnalyticsCohort.guardedDelta", "AnalyticsCohort.retentionDelta"
+        "AnalyticsCohort.guardedAggregate", "AnalyticsCohort.guardedDelta", "AnalyticsCohort.retentionDelta",
+        "AnalyticsCohort.prohibitedAnalyticsColumns", "AnalyticsCohort.analyticsProjectionAllowed"
       ],
       "sub_theorems": [
         "AnalyticsCohort.retention_observed_iff", "AnalyticsCohort.operator_scope_iff",
@@ -657,11 +658,12 @@
         "AnalyticsCohort.contributing_staff_iff", "AnalyticsCohort.contributing_staff_nodup",
         "AnalyticsCohort.duplicate_staff_cannot_raise_count",
         "AnalyticsCohort.guarded_aggregate_ignores_ineligible_row",
-        "AnalyticsCohort.guarded_delta_blank_iff", "AnalyticsCohort.retention_delta_suppressed_iff"
+        "AnalyticsCohort.guarded_delta_blank_iff", "AnalyticsCohort.retention_delta_suppressed_iff",
+        "AnalyticsCohort.analytics_projection_allowed_iff"
       ],
       "proof_suites": ["analytics-cohort"],
       "requires_source_check": "analytics-cohort",
-      "description": "Lean specifies tenant and operator scoping, distinct staff with observed values, the five-contributor threshold and blank dependent retention deltas. A fail-closed recognizer reads the actual model source and compares the supported DAX subset with generated cases. Native DAX execution, deployed authorization and multi-query inference are separate checks.",
+      "description": "Lean specifies tenant and operator scoping, distinct staff with observed values, the five-contributor threshold, blank dependent retention deltas and the exclusion of designated analytics columns. Generated examples check the actual model source and its mirror projections. Native DAX execution, live PII scans, deployed authorization and multi-query inference remain separate checks.",
       "ci_gates": ["G0", "G5-local"]
     },
     {
