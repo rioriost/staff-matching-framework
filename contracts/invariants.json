@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 213,
+  "theorems_count": 214,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -498,6 +498,18 @@
       "proof_suites": ["release-admission"],
       "requires_source_check": "release-admission",
       "description": "Final G6 requires both signed evidence with full local proof coverage and successful hosted Lean enforcement on the same candidate in the trusted repository. Offline evidence verification and hosted preflight are not release admission. Lean checks the composition; the CLI exercises it with simulated GitHub responses and signed fixtures.",
+      "ci_gates": ["G0", "G6"]
+    },
+    {
+      "id": "INV-RELEASE-39",
+      "name": "horizondb_runtime_probe_requires_exact_dns_and_verified_connection",
+      "lean_module": "StaffMatchingSpec.ReleaseAdmission",
+      "lean_theorem": "ReleaseAdmission.horizondb_runtime_probe_passes_iff",
+      "lean_definitions": ["ReleaseAdmission.horizonDbRuntimeProbePasses"],
+      "sub_theorems": [],
+      "proof_suites": ["release-admission"],
+      "requires_source_check": "release-admission",
+      "description": "The optional runtime probe requires at least one DNS answer, all resolving to the expected Private Endpoint address, and success from a read-only query over certificate-verified TLS pinned to that address. Oracle cases exercise the collector, not DNS, certificate, or ARM provenance.",
       "ci_gates": ["G0", "G6"]
     },
     {

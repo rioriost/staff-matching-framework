@@ -245,6 +245,17 @@ theorem horizondb_passes_iff (o : HorizonDbObservation) :
       o.runtime_private_path_verified = true := by
   simp [horizonDbPasses]
 
+/-- The connection verdict is observed using certificate-verified TLS to the pinned address. -/
+def horizonDbRuntimeProbePasses (expected : String) (resolved : List String)
+    (connected : Bool) : Bool :=
+  decide (resolved ≠ [] ∧ (∀ addr ∈ resolved, addr = expected) ∧ connected = true)
+
+theorem horizondb_runtime_probe_passes_iff (expected : String) (resolved : List String)
+    (connected : Bool) :
+    horizonDbRuntimeProbePasses expected resolved connected = true ↔
+      resolved ≠ [] ∧ (∀ addr ∈ resolved, addr = expected) ∧ connected = true := by
+  simp [horizonDbRuntimeProbePasses]
+
 structure WasmObservation where
   iterations : Nat
   crashes : Nat

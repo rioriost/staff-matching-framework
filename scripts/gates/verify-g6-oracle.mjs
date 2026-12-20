@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { collectHorizonDbRuntime } from "./collect-horizondb-runtime.mjs";
 import { loadSloAllowed, pitrAllowed, verifyG6Metrics } from "./g6-evidence-metrics.mjs";
 import { syntheticWasmFuzzLog, validMetrics } from "./g6-evidence-metrics-fixture.mjs";
 import { commit as hostedCommit, hostedLeanFixture, repository as hostedRepository } from "./hosted-lean-fixture.mjs";
@@ -65,6 +66,30 @@ check("horizondb", ({ resource_hierarchy_verified, private_endpoint_links_verifi
   if (!resource_hierarchy_verified) m.horizondb.resources.pool = m.horizondb.resources.pool.replace("synthetic-cluster", "another-cluster");
   if (!private_endpoint_links_verified) m.horizondb.network.connection_endpoint_id += "-other";
 }));
+const probeCases = oracle.horizondb_runtime_probe;
+assert.ok(probeCases.some((c) => c.allowed === true) && probeCases.some((c) => c.allowed === false),
+  "horizondb_runtime_probe: expected accepting and rejecting Lean cases");
+for (const [index, { expected, resolved, connected, allowed }] of probeCases.entries()) {
+  let calls = 0;
+  let actual = true;
+  try {
+    await collectHorizonDbRuntime(commit, "g6-cluster.rw.id.japaneast.horizondb.azure.com", expected, {
+      env: { PGUSER: "probe", PGDATABASE: "test", PGSSLROOTCERT: "/fixture/root.crt", PGPASSFILE: "/fixture/pgpass" },
+      resolve: async () => resolved.map((address) => ({ address })),
+      run: () => {
+        calls++;
+        return connected ? { status: 0, stdout: "1\n" } : { status: 2, stdout: "" };
+      },
+    });
+  } catch (error) {
+    assert.match(error.message, /^(?:The runtime resolver must |PostgreSQL verify-full probe failed )/);
+    actual = false;
+  }
+  assert.equal(typeof allowed, "boolean");
+  assert.equal(actual, allowed, `horizondb_runtime_probe Lean case ${index}`);
+  assert.equal(calls, resolved.length > 0 && resolved.every((address) => address === expected) ? 1 : 0);
+  count++;
+}
 for (const platform of ["linux", "macos"]) {
   check(`wasm.${platform}`, (fields) => validates((m) => {
     const stability = m.prerequisites.wasm[platform];

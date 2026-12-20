@@ -351,6 +351,8 @@ STAFFMATCH_G6_TRUST_POLICY=/managed/release/trust.json \
 
 `horizondb.evidence` を作るには、保存済みの ARM 応答3件と運用記録を用意し、`node scripts/gates/prepare-horizondb-source.mjs OBSERVATIONS_JSON CLUSTER_JSON CONNECTION_JSON ENDPOINT_JSON OPERATIONS_TXT SOURCES_DIR` を実行します。応答と観測値が一致する場合だけ新規作成し、既存の証跡は上書きしません。Azure には接続せず、応答の出所や実環境の DNS・TLS は署名者が別途確認します。
 
+候補の実行環境から接続結果を記録するには、`node scripts/gates/collect-horizondb-runtime.mjs FULL_SHA READ_WRITE_FQDN PRIVATE_ENDPOINT_IPV4` を実行します。読み書き用 FQDN と Private Endpoint の NIC に割り当てられた IPv4 を Azure の記録から取得してください。接続には `psql` と `PGUSER`、`PGDATABASE`、`PGSSLROOTCERT`（信頼する CA ファイル）、`PGPASSFILE`（権限 `0600` のパスワードファイル）が必要です。両ファイルは絶対パスで指定し、ポートが 5432 以外の場合は `PGPORT` も指定します。名前解決がその IPv4 のみを返し、同じ IPv4 への `verify-full` と `SELECT 1` が成功した場合だけ、認証情報を含まない JSON を標準出力に出します。出力は運用記録に添付できますが、ARM の出所確認や独立署名の代わりにはなりません。
+
 Linux・macOS それぞれについて、同じ候補 SHA の `hook_timing` JSON と、未加工のファジングログ・終了コードを提出します。ファジングは100万回以上の完了記録が集計と一致し、終了コードが0で、終了時も含めて異常報告がないことが必要です。4条件の生サンプルから最大値と 5 ms 超過件数を再計算し、集計との不一致や1件でも超過があれば拒否します。証跡の出所、抑制なしでのサニタイザー実行、集計と原本の対応は署名者が確認します。通常の CI や合成テストを本番証跡の代わりにはできません。
 
 性能回帰の参考値は `RAYON_NUM_THREADS=8 cargo run --locked --release -p staff-matching-api-bff --example allocation_benchmark -- 30` で採取できます。Nightly CI は分割済みソルバー、枝刈りなしの単一連結成分、候補を絞るデモ処理の全サンプルと p50/p95/p99 を JSON に保存します。単一連結成分では、合成済みの 25,000 辺をすべて使い、成分分解と厳密解を計測します。全割当と総スコアを既知の最適解と照合し、照合自体は計測時間に含めません。対象の 8 vCPU ワーカー上の計測や、DB を含む G6 の本番負荷試験とは別です。

@@ -221,6 +221,15 @@ private def horizonDbCases : List Json :=
       ("runtime_private_path_verified", toJson o.runtime_private_path_verified)]),
     ("allowed", toJson (horizonDbPasses o))]
 
+private def horizonDbRuntimeProbeCases : List Json :=
+  let expected := "10.1.2.3"
+  let other := "10.1.2.4"
+  let answers := [[], [expected], [expected, expected], [other], [expected, other],
+    [other, expected], [expected, "2001:db8::1"]]
+  answers.flatMap fun resolved => [true, false].map fun connected => Json.mkObj [
+    ("expected", toJson expected), ("resolved", toJson resolved), ("connected", toJson connected),
+    ("allowed", toJson (horizonDbRuntimeProbePasses expected resolved connected))]
+
 private def wasmCases : List Json :=
   let pass : WasmObservation := ⟨1000000, 0, 0, 0⟩
   let cases := [
@@ -296,6 +305,7 @@ def json : Json :=
     ("pitr", toJson pitrCases), ("coverage", toJson coverageCases), ("stamp", toJson stampCases),
     ("window", toJson windowCases), ("load_workload", toJson loadWorkloadCases),
     ("pitr_systems", toJson pitrSystemsCases), ("horizondb", toJson horizonDbCases),
+    ("horizondb_runtime_probe", toJson horizonDbRuntimeProbeCases),
     ("wasm", toJson wasmCases), ("wasm_fuzz", toJson wasmFuzzCases), ("wasm_timing", toJson wasmTimingCases),
     ("fabric", toJson fabricCases), ("pitr_window", toJson drillCases),
     ("solver_benchmark", SolverBenchmarkPolicyOracle.json), ("mutations", MutationGateOracle.json),
