@@ -788,7 +788,7 @@ paths:
   /api/v1/tenants/{tenant_id}/evaluations:
     post:
       operationId: submitOperatorEvaluation
-      summary: Submit operator evaluation (valid / invalid + reason codes + note) and update personalized weights Δw_u
+      summary: Planned operator evaluation and personalized learning (not served by the current BFF)
       parameters:
         - name: tenant_id
           in: path

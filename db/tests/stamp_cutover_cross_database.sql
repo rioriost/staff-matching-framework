@@ -166,7 +166,9 @@ DECLARE
     copied_manifest bytea;
     data_text text;
     source_membership jsonb;
+    source_candidate_snapshot jsonb;
     member CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000004';
+    candidate_snapshot CONSTANT uuid := 'fcd20000-0000-0000-0000-000000000005';
     snapshot_query CONSTANT text := format('SELECT saas_control.stamp_copy_manifest(%L)', transfer);
     activate text;
     target_generation bigint;
@@ -248,6 +250,14 @@ BEGIN
         INSERT INTO saas_control.tenant_user_roles (tenant_id, user_id, entra_object_id, role_code)
         VALUES (%L,%L,%L,'tenant_operator')
     $membership$, tenant, member, member));
+    PERFORM dblink_exec('source_owner', format($snapshot$
+        INSERT INTO matching_core.candidate_score_snapshots (
+            tenant_id, snapshot_id, branch_id, order_id, order_revision,
+            staff_id, staff_revision, operator_id, model_version, score_bp, observations, hybrid_rrf_score
+        ) VALUES (%L, %L, 'b0000000-0000-0000-0000-000000000001', %L, 1,
+            'aaaaaaaa-0001-0001-0001-000000000001', 1, %L, 'dispatch-rrf-graph-v1', 5000,
+            ARRAY[0.5, 1.2, 0.5, 0.5, 0.5], 0.02)
+    $snapshot$, tenant, candidate_snapshot, sample_order, member));
 
     PERFORM dblink_connect('old_client', source_dsn);
     PERFORM dblink_connect('old_writer', source_dsn);
@@ -384,6 +394,15 @@ BEGIN
     PERFORM dblink_exec('target_owner', format(
         'INSERT INTO saas_control.tenant_user_roles SELECT * FROM jsonb_populate_record(NULL::saas_control.tenant_user_roles, %L)',
         source_membership));
+    PERFORM pg_temp.reject_stamp('target_owner', format(
+        'SELECT saas_control.verify_stamp_target(%L,%L,%L)::text', transfer, source_receipt, manifest));
+    SELECT row_data INTO STRICT source_candidate_snapshot FROM dblink('source_owner', format(
+        'SELECT to_jsonb(s) FROM matching_core.candidate_score_snapshots s WHERE tenant_id = %L AND snapshot_id = %L',
+        tenant, candidate_snapshot)) AS r(row_data jsonb);
+    PERFORM dblink_exec('target_owner', format(
+        'INSERT INTO matching_core.candidate_score_snapshots SELECT *
+         FROM jsonb_populate_record(NULL::matching_core.candidate_score_snapshots, %L)',
+        source_candidate_snapshot));
     PERFORM dblink_exec('target_owner', format(
         'UPDATE matching_core.job_orders SET title = %L WHERE tenant_id = %L', 'Neighbor need not match', neighbor));
     PERFORM dblink_exec('target_owner', 'SET TIME ZONE ''Asia/Tokyo''');

@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 216,
+  "theorems_count": 218,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -108,6 +108,20 @@
       "rust_target": "crates/api-bff::production::{job_candidates,candidate_search_window}",
       "rust_tests": ["crates/api-bff::production::tests::lean4_production_candidate_search_matches_tls_router"],
       "sql_tests": ["db/tests/production_api_fixture.sql"],
+      "ci_gates": ["G0", "G1", "G6"]
+    },
+    {
+      "id": "INV-SEARCH-42",
+      "name": "private_candidate_score_capture_is_scoped_and_immutable",
+      "lean_module": "StaffMatchingSpec.CandidateEligibility",
+      "lean_theorem": "candidate_capture_requires_scope_and_eligible_population",
+      "lean_definitions": ["candidateScoreCapture"],
+      "sub_theorems": ["candidate_capture_replay_requires_same_key_owner_and_pair"],
+      "proof_suites": ["candidate-score-capture", "production-candidate", "stamp-routing"],
+      "requires_postgres": true,
+      "description": "A private capture can insert only for an authorized candidate in an admitted population. A retry of the same operator and pair returns the existing snapshot; a conflicting key never overwrites it. PostgreSQL compares the actual invoker capture, persisted score bytes and the restricted production grants against the generated oracle.",
+      "db_target": "db/migrations/036_capture_candidate_score_snapshots.sql::matching_core.capture_candidate_score_snapshot",
+      "sql_tests": ["db/tests/pgtap/joint/candidate_score_snapshots.sql"],
       "ci_gates": ["G0", "G1", "G6"]
     },
     {
@@ -897,6 +911,10 @@
       "oracle": ["--production-candidate-search"],
       "oracle_env": "STAFFMATCH_PRODUCTION_SEARCH_ORACLE_PATH",
       "rust": {"staff-matching-api-bff": ["production::tests::lean4_production_candidate_search_matches_tls_router"]}
+    },
+    "candidate-score-capture": {
+      "oracle": ["--candidate-score-capture"],
+      "postgres": { "file": "db/tests/pgtap/joint/candidate_score_snapshots.sql", "variable": "snapshot_cases_file", "assertions": 20 }
     },
     "feedback": {
       "oracle": ["--count", "10000"],

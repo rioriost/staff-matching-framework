@@ -563,6 +563,18 @@ private def productionCandidateSearchOracle : Json := Id.run do
     ("expected", toJson (productionCandidateSearchWindow eligible requested)),
     ("route", toJson route)])
 
+open Lean in
+private def candidateScoreCaptureOracle : Json := Id.run do
+  let cases : List (String × Bool × Option Bool × Nat × Bool) :=
+    [ ("fresh", true, none, 1, true), ("replay", true, some true, 1, true),
+      ("wrong_actor", true, some false, 1, true), ("wrong_pair", true, some false, 1, true),
+      ("stale", false, none, 1, true), ("stamp", false, none, 1, true),
+      ("tenant", false, none, 1, true), ("unassigned", false, none, 1, true),
+      ("prohibited", true, none, 0, false), ("unqualified", true, none, 1, false),
+      ("oversized", true, none, 25001, true) ]
+  return toJson (cases.map fun (id, authorized, prior, population, scored) => Json.mkObj [
+    ("id", toJson id), ("expected", toJson (candidateScoreCapture authorized prior population scored))])
+
 private def demoPiiClassName : DemoPiiClass → String
   | .classA => "ClassA"
   | .classB => "ClassB"
@@ -772,6 +784,7 @@ def main (args : List String) : IO Unit := do
   | ["--demo-candidate"] => IO.println demoCandidateOracle.compress
   | ["--production-candidate"] => IO.println productionCandidateOracle.compress
   | ["--production-candidate-search"] => IO.println productionCandidateSearchOracle.compress
+  | ["--candidate-score-capture"] => IO.println candidateScoreCaptureOracle.compress
   | ["--publication-history"] => IO.println publicationHistoryOracle.compress
   | ["--ai-review"] => IO.println aiReviewOracle.compress
   | ["--allocation"] => IO.println allocationOracle.compress
@@ -780,4 +793,4 @@ def main (args : List String) : IO Unit := do
     match value.toNat? with
     | some count => BoundaryOracle.run count
     | none => throw (IO.userError "--count requires a positive decimal integer")
-  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --publication-history | --ai-review | --allocation | --demo-placement]")
+  | _ => throw (IO.userError "Usage: lake exe oracle-gen [--stdout | --count N | --shared-pii | --dispatch | --short-dispatch | --feedback-batch | --feedback-note | --wasm-host-admission | --governance-tags | --analytics-cohort | --audit-chain | --matching-feature-score | --stamp-generation | --stamp-cutover | --stamp-routing | --stamp-publication | --allocation-certificate | --recovery-reconciliation | --release-admission | --production-policy | --runtime-membership | --token-claims | --demo-pii | --pii-authorization | --demo-candidate | --production-candidate | --production-candidate-search | --candidate-score-capture | --publication-history | --ai-review | --allocation | --demo-placement]")

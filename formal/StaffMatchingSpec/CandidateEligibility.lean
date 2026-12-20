@@ -101,4 +101,25 @@ theorem production_candidate_search_admits_only_bounded_complete_windows
       exact ⟨rfl, rfl⟩
   · simp [productionCandidateSearchWindow, h]
 
+/-- `none`: refuse; `some false`: return the unchanged snapshot; `some true`: insert. -/
+def candidateScoreCapture (authorized : Bool) (prior : Option Bool) (population : Nat)
+    (scored : Bool) : Option Bool :=
+  if !authorized then none
+  else match prior with
+    | some true => some false
+    | some false => none
+    | none => if 0 < population ∧ population ≤ 25000 ∧ scored = true then some true else none
+
+theorem candidate_capture_requires_scope_and_eligible_population
+    (authorized : Bool) (prior : Option Bool) (population : Nat) (scored : Bool) :
+    candidateScoreCapture authorized prior population scored = some true ↔
+      authorized = true ∧ prior = none ∧ 0 < population ∧ population ≤ 25000 ∧ scored = true := by
+  cases authorized <;> cases prior <;> simp [candidateScoreCapture] <;> split <;> simp_all
+
+theorem candidate_capture_replay_requires_same_key_owner_and_pair
+    (authorized : Bool) (prior : Option Bool) (population : Nat) (scored : Bool) :
+    candidateScoreCapture authorized prior population scored = some false ↔
+      authorized = true ∧ prior = some true := by
+  cases authorized <;> cases prior <;> simp [candidateScoreCapture] <;> split <;> simp_all
+
 end StaffMatchingSpec
