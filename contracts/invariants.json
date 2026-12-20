@@ -4,7 +4,7 @@
     "SecurityControl": "Ignore",
     "CostControl": "Ignore"
   },
-  "theorems_count": 228,
+  "theorems_count": 229,
   "invariants": [
     {
       "id": "INV-TENANT-01",
@@ -667,6 +667,18 @@
       "ci_gates": ["G0", "G5-local"]
     },
     {
+      "id": "INV-ANALYTICS-47",
+      "name": "onelake_scan_observations_match_the_independent_inventory",
+      "lean_module": "StaffMatchingSpec.AnalyticsCohort",
+      "lean_theorem": "AnalyticsCohort.onelake_scan_evidence_accepted_iff",
+      "lean_definitions": ["AnalyticsCohort.oneLakeScanEvidenceAccepted"],
+      "sub_theorems": [],
+      "proof_suites": ["onelake-scan-evidence"],
+      "requires_source_check": "onelake-scan-evidence",
+      "description": "Each independent inventory unit must have one complete zero-finding observation at the same Delta snapshot and row count, with no extras, a matching schema for every partition and nonempty observed data. Generated cases exercise the offline verifier, not deployed OneLake provenance or scanner accuracy.",
+      "ci_gates": ["G0"]
+    },
+    {
       "id": "INV-TAGS-19",
       "name": "mandatory_governance_tags_and_metadata",
       "lean_module": "StaffMatchingSpec.GovernanceTags",
@@ -1050,6 +1062,10 @@
     "analytics-cohort": {
       "oracle": ["--analytics-cohort"],
       "source_check": "analytics-cohort"
+    },
+    "onelake-scan-evidence": {
+      "oracle": ["--analytics-cohort"],
+      "source_check": "onelake-scan-evidence"
     },
     "audit-chain": {
       "oracle": ["--audit-chain"],

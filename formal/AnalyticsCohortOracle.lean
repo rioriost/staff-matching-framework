@@ -98,6 +98,55 @@ private def caseJson (name : String) (context : Context) (rows : List Placement)
       ("Operator Retention Delta vs Tenant Avg", amountJson (retentionDelta context rows))])
   ]
 
+private def unitFields (unit : OneLakeScanUnit) : List (String × Json) :=
+  [("tableId", toJson unit.tableId), ("deltaVersion", toJson unit.deltaVersion),
+    ("schemaSha256", toJson unit.schemaSha256), ("partitionSha256", toJson unit.partitionSha256),
+    ("rows", toJson unit.rows)]
+
+private def resultJson (result : OneLakeScanResult) : Json :=
+  let categories := if result.unit.partitionSha256.isSome then
+    ["names", "phoneNumbers", "emailAddresses", "streetAddresses"]
+    else ["vaultDerivedColumns", "prohibitedColumns"]
+  Json.mkObj (unitFields result.unit ++ [("complete", toJson result.complete),
+    ("findings", Json.mkObj (categories.zipWith (fun key count => (key, toJson count))
+      (result.findings :: List.replicate (categories.length - 1) 0)))])
+
+private def scanCases : List Json :=
+  let hash (c : Char) := String.mk (List.replicate 64 c)
+  let schema : OneLakeScanUnit := ⟨"00000000-0000-0000-0000-000000000001", 7, hash 'a', none, 0⟩
+  let first := { schema with partitionSha256 := some (hash '1'), rows := 42 }
+  let second := { schema with partitionSha256 := some (hash '2'), rows := 9 }
+  let empty := { schema with tableId := "00000000-0000-0000-0000-000000000002", deltaVersion := 0 }
+  let extra := { schema with partitionSha256 := some (hash '3'), rows := 7 }
+  let old := { first with deltaVersion := 6 }
+  let changed := { first with schemaSha256 := hash 'b' }
+  let inventory := [schema, first, second, empty]
+  let good (unit : OneLakeScanUnit) : OneLakeScanResult := ⟨unit, true, 0⟩
+  let clean (units : List OneLakeScanUnit) := units.map good
+  let cases : List (String × List OneLakeScanUnit × List OneLakeScanResult) := [
+    ("complete-in-any-order", inventory, clean inventory.reverse),
+    ("empty-inventory", [], []),
+    ("only-empty-tables", [empty], clean [empty]),
+    ("only-empty-partitions", [schema, { first with rows := 0 }], clean [schema, { first with rows := 0 }]),
+    ("omitted-schema-in-both", [first, second], clean [first, second]),
+    ("duplicate-inventory-unit", first :: inventory, clean inventory),
+    ("duplicate-scan-unit", inventory, good first :: clean inventory),
+    ("unscanned-empty-schema", inventory, clean [schema, first, second]),
+    ("unscanned-partition", inventory, clean [schema, first, empty]),
+    ("unknown-partition", inventory, clean (extra :: inventory)),
+    ("substituted-partition", inventory, clean [schema, first, extra, empty]),
+    ("scanned-old-version", inventory, clean [schema, old, second, empty]),
+    ("conflicting-inventory-versions", [schema, old, second], clean [schema, old, second]),
+    ("scanned-wrong-schema", inventory, clean [schema, changed, second, empty]),
+    ("scanned-fewer-rows", inventory, clean [schema, { first with rows := 41 }, second, empty]),
+    ("incomplete-zero-finding", inventory, ⟨schema, false, 0⟩ :: clean [first, second, empty]),
+    ("schema-finding", inventory, ⟨schema, true, 1⟩ :: clean [first, second, empty]),
+    ("plain-text-finding", inventory, ⟨first, true, 1⟩ :: clean [schema, second, empty])
+  ]
+  cases.map fun (name, expected, actual) =>
+    Json.mkObj [("name", toJson name), ("inventory", toJson (expected.map (Json.mkObj ∘ unitFields))),
+      ("scan", toJson (actual.map resultJson)), ("accepted", toJson (oneLakeScanEvidenceAccepted expected actual))]
+
 def json : Json :=
   let projectionCases :=
     [["tenant_id", "operator_id", "retained_180d"], ["tenant_id", "actual_commute_minutes"]] ++
@@ -106,6 +155,7 @@ def json : Json :=
     ("cases", toJson (cases.map fun (name, context, rows) => caseJson name context rows)),
     ("prohibited_columns", toJson prohibitedAnalyticsColumns),
     ("projection_cases", toJson (projectionCases.map fun columns =>
-      Json.mkObj [("columns", toJson columns), ("allowed", toJson (analyticsProjectionAllowed columns))]))]
+      Json.mkObj [("columns", toJson columns), ("allowed", toJson (analyticsProjectionAllowed columns))])),
+    ("onelake_scan_cases", toJson scanCases)]
 
 end AnalyticsCohortOracle

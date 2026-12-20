@@ -514,6 +514,13 @@ prove --exec 'psql -XqAt -v ON_ERROR_STOP=1 -v joint_feedback_batch_file=target/
 
 `G5` は実環境の証跡がないため非ゼロで終了します。少人数の抑制は、同じスタッフの複数配置、欠測値、観測値のあるスタッフが4人と5人の境界を含むデータで確認する必要があります。OneLake の全パーティションでの PII 検査、テナント・支店境界のテスト、既知の因果効果を持つデータでの分析評価も別途必要です。
 
+**G5-1 の証跡取り込み:** スキャナーとは別に、対象 Lakehouse の全 Delta テーブルを列挙し、テーブルごとにバージョンを固定します。そのスナップショットの生の Delta スキーマと全アクティブパーティションについて、個人データを出力せずに行数を取得し、以下の2つの UTF-8 JSON にまとめます。両方の最上位に `schemaVersion: 1`、`candidateRevision`（候補の完全な SHA）、`workspaceId`、`lakehouseId`、`units`（配列）を指定します。
+
+- **Inventory:** `units` に各テーブルのスキーマ1行と各アクティブパーティション1行を入れます。各要素は安定した Delta テーブル UUID の `tableId`、`deltaVersion`、生のスキーマ文字列の SHA-256 `schemaSha256`、`partitionSha256`、`rows`（非負整数）です。スキーマ行は `partitionSha256: null` と `rows: 0` を使用し、空のテーブルにも必要です。パーティションの ID は、列名をソートした `[列名, 値]` のペア配列を空白なしの UTF-8 JSON にしたものの SHA-256 とし、パーティション列のないテーブルのアクティブデータは `[]` で表します。UUID とダイジェストは小文字で記録します。
+- **Scan:** 同じキーとスナップショットを独立したスキャン結果から記録し、各要素に `complete: true` と `findings` を追加します。スキーマでは `vaultDerivedColumns`（来歴を照合）と `prohibitedColumns`、パーティションでは `names`、`phoneNumbers`、`emailAddresses`、`streetAddresses` をすべて数えます。部分実行や分類不能をゼロに置き換えないでください。最上位には Inventory ファイルの正確なバイト列の SHA-256 `inventorySha256` も指定します。
+
+`node fabric/verify-onelake-scan.mjs INVENTORY.json SCAN.json` は重複・欠落・余剰、バージョン・スキーマ・行数の不一致、未完了、検出件数ゼロ以外、全件空の証跡を拒否します。これはオフラインの整合性検査です。別途、権限を持つ担当者が、プロバイダーから得た列挙・スキャンの原本、アクセス可能な履歴を含む対象範囲、来歴、検出精度を検証してください。パーティションキーのハッシュは匿名化ではありません。個人データを含む原本やキーを証跡の共有先に出力しないでください。JSON が一致しても OneLake を実際に走査した証明にはならず、G5 は合格しません。
+
 ---
 
 ### Step 8: テナント別カスタマイズ（Wasm プラグイン）と UI の差し替え

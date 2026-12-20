@@ -89,6 +89,40 @@ theorem analytics_projection_allowed_iff (columns : List String) :
       ∀ column ∈ columns, column.toLower ∉ prohibitedAnalyticsColumns := by
   simp [analyticsProjectionAllowed, List.all_eq_true]
 
+structure OneLakeScanUnit where
+  tableId : String
+  deltaVersion : Nat
+  schemaSha256 : String
+  partitionSha256 : Option String
+  rows : Nat
+  deriving DecidableEq
+
+structure OneLakeScanResult where
+  unit : OneLakeScanUnit
+  complete : Bool
+  findings : Nat
+
+private def unitKey (unit : OneLakeScanUnit) : String × Option String :=
+  (unit.tableId, unit.partitionSha256)
+
+private def schemaUnit (unit : OneLakeScanUnit) : OneLakeScanUnit :=
+  { unit with partitionSha256 := none, rows := 0 }
+
+def oneLakeScanEvidenceAccepted (inventory : List OneLakeScanUnit) (results : List OneLakeScanResult) : Bool :=
+  let scanned := results.map OneLakeScanResult.unit
+  decide ((inventory.map unitKey).Nodup ∧ (scanned.map unitKey).Nodup) &&
+    inventory.any (fun unit => unit.partitionSha256.isSome && decide (0 < unit.rows)) &&
+    inventory.all (fun unit => decide (schemaUnit unit ∈ inventory ∧ unit ∈ scanned)) &&
+    results.all (fun result => decide (result.unit ∈ inventory) && result.complete && result.findings == 0)
+
+theorem onelake_scan_evidence_accepted_iff (inventory : List OneLakeScanUnit) (results : List OneLakeScanResult) :
+    oneLakeScanEvidenceAccepted inventory results = true ↔
+      (inventory.map unitKey).Nodup ∧ ((results.map OneLakeScanResult.unit).map unitKey).Nodup ∧
+      (∃ unit ∈ inventory, unit.partitionSha256.isSome = true ∧ 0 < unit.rows) ∧
+      (∀ unit ∈ inventory, schemaUnit unit ∈ inventory ∧ unit ∈ results.map OneLakeScanResult.unit) ∧
+      (∀ result ∈ results, result.unit ∈ inventory ∧ result.complete = true ∧ result.findings = 0) := by
+  simp [oneLakeScanEvidenceAccepted, and_assoc]
+
 theorem retention_observed_iff (row : Placement) (value : Int) :
     observedValue .retention row = some value ↔
       row.retained = some value ∧ (value = 0 ∨ value = 1) := by

@@ -20,6 +20,12 @@ const sourceChecks = new Map([
     usesOracle: true,
     evidence: /^\[OK\] Analytics cohort source conformance: [1-9]\d* Lean oracle cases against model\.bim\.$/m,
   }],
+  ["onelake-scan-evidence", {
+    args: ["fabric/verify-onelake-scan.test.mjs", "--lean-oracle"],
+    selfTests: ["--test", "fabric/verify-onelake-scan.test.mjs"],
+    usesOracle: true,
+    evidence: /^\[OK\] OneLake scan evidence completeness: [1-9]\d* Lean oracle cases\.$/m,
+  }],
   ["recovery-inventory", {
     args: ["scripts/gates/collect-recovery-inventory.test.mjs", "--lean-oracle"],
     usesOracle: true,
